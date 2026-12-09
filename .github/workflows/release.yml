@@ -109,7 +109,21 @@ jobs:
         uses: crazy-max/ghaction-virustotal@v4
         with:
           vt_api_key: ${{ secrets.VT_API_KEY }}
-          github_token: ${{ github.token }}
-          update_release_body: true
           files: |
             out/quipu-*
+      # The action edits release notes only on a `release` event; this run
+      # starts from a tag, so the links (one page per file, by its SHA-256)
+      # are added here.
+      - name: VirusTotal links in the release notes
+        if: ${{ env.VT_API_KEY != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body
+            printf '\n### VirusTotal\n\n'
+            while read -r sum name; do
+              printf -- '- [%s](https://www.virustotal.com/gui/file/%s)\n' "$name" "$sum"
+            done < out/SHA256SUMS.txt
+          } > notes.md
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
