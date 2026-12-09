@@ -1,0 +1,267 @@
+//! Models and their call usage: the chain with its rows, the form that adds
+//! a model, the day-by-day calls and the keys the models need.
+use crate::screens::model_ops::{AddForm, Ops};
+use crate::{
+    api,
+    app::{Failed, ctx},
+    fmt,
+    i18n::{tf, tr},
+};
+use leptos::prelude::*;
+use std::collections::BTreeMap;
+
+/// The note above the chain, as the design words it for each condition:
+/// its color and its sentence. Only the models that are in use count: one
+/// switched off by hand is not a backup.
+fn chain_note(models: &[api::Model], waiting: usize) -> Option<(&'static str, String)> {
+    let ready = |m: &&api::Model| m.state == "ready";
+    if models.is_empty() {
+        return None;
+    }
+    if !models.iter().any(|m| m.state == "ready") {
+        return Some((
+            "#FF6B6B",
+            tf(
+                "No model can be reached. {n} captured events are waiting, and nothing is lost",
+                &[("n", fmt::count(waiting as u64))],
+            ),
+        ));
+    }
+    let on: Vec<&api::Model> = models
+        .iter()
+        .filter(|m| m.state != "switched_off")
+        .collect();
+    match on.as_slice() {
+        [_] => Some((
+            "#F5C518",
+            tr("There is no backup. If this model stops answering, sessions wait until it is back")
+                .to_string(),
+        )),
+        [main, rest @ ..] if !ready(main) => {
+            let at = rest.iter().position(ready)?;
+            Some((
+                "#FF8A3D",
+                tf(
+                    if rest[at].hourly_limit.is_some() {
+                        "The main model is not answering. Backup {n} is writing the records, within its hourly limit"
+                    } else {
+                        "The main model is not answering. Backup {n} is writing the records"
+                    },
+                    &[("n", (at + 1).to_string())],
+                ),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The provider's name as the design writes it under a model.
+fn provider(kind: &str) -> String {
+    match kind {
+        "ollama" => "Ollama Cloud".to_string(),
+        "codex" => "Codex".to_string(),
+        "claude" => "Claude".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// One model of the chain. `rank` is its place among the models in use (the
+/// main one is 0) and `None` when it is switched off; `main_down` says the
+/// main model is not answering.
+fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> impl IntoView {
+    let on = rank.is_some();
+    let main = rank == Some(0);
+    let accent = ctx().accent();
+    let role = match rank {
+        None => tr("off").to_string(),
+        Some(0) => tr("main").to_string(),
+        Some(n) => tf("backup {n}", &[("n", n.to_string())]),
+    };
+    let num = rank.map_or("–".to_string(), |n| (n + 1).to_string());
+    let color = if m.state == "ready" {
+        "#3DDC6E"
+    } else {
+        "#FF6B6B"
+    };
+    // The state says what happened and when it is tried again, as the
+    // design's "Timed out, next try 13:20".
+    let by_hand = m.detail.contains("by hand");
+    let next = match (&m.until, by_hand) {
+        (Some(t), false) => Some(fmt::clock(t)),
+        _ => None,
+    };
+    let state = match (m.state.as_str(), &next) {
+        ("ready", _) if main_down && rank == Some(1) => tr("Writing the records now").to_string(),
+        ("ready", _) => tr("Ready").to_string(),
+        ("waiting", Some(time)) => tf("Not answering, next try {time}", &[("time", time.clone())]),
+        ("waiting", None) => tr("Not answering").to_string(),
+        (_, Some(time)) => tf("Switched off, next try {time}", &[("time", time.clone())]),
+        (_, None) => tr("Switched off").to_string(),
+    };
+    let (kind, model_name) = m
+        .name
+        .split_once(':')
+        .map_or(("", m.name.as_str()), |(k, n)| (k, n));
+    let aria = tf("Use {model}", &[("model", model_name.to_string())]);
+    // Under the name: a try on its way, what the last one said, a line set by
+    // hand, why the model is off, or its use this hour.
+    let sub_default = if by_hand {
+        tr("Switched off by hand").to_string()
+    } else if m.state != "ready" && !m.detail.is_empty() {
+        m.detail.clone()
+    } else {
+        format!("{state} · {}", provider(kind))
+    };
+    // This hour: the calls made, against the limit when there is one.
+    let (used, limit) = (m.calls_this_hour, m.hourly_limit.filter(|n| *n != 0));
+    let of = match limit {
+        Some(n) => tf("of {limit}", &[("limit", n.to_string())]),
+        None => tr("no limit").to_string(),
+    };
+    let (bar_used, bar_rest) = match limit {
+        Some(n) => (used.min(n), n.saturating_sub(used)),
+        None => (usize::from(used > 0), usize::from(used == 0)),
+    };
+    let name = m.name.clone();
+    // The place of this line in the config's list, which the buttons move.
+    let place = {
+        let name = name.clone();
+        move || {
+            ops.chain
+                .with(|c| c.lines.iter().position(|l| l.name == name))
+        }
+    };
+    let line = {
+        let (name, fallback) = (name.clone(), m.name.replacen(':', " ", 1));
+        move || {
+            ops.chain
+                .with(|c| {
+                    c.lines
+                        .iter()
+                        .find(|l| l.name == name)
+                        .map(|l| l.text.clone())
+                })
+                .unwrap_or_else(|| fallback.clone())
+        }
+    };
+    let hand = {
+        let name = name.clone();
+        move || {
+            ops.chain
+                .with(|c| c.lines.iter().any(|l| l.name == name && l.custom))
+        }
+    };
+    let sub = {
+        let name = name.clone();
+        move || {
+            let (color, text) = if ops.trying.with(|t| t.contains(&name)) {
+                ("#F2F2F3", tr("Trying…").to_string())
+            } else if let Some((_, ok, text)) = ops
+                .said
+                .with(|s| s.iter().find(|(n, ..)| *n == name).cloned())
+            {
+                (if ok { "#3DDC6E" } else { "#FF6B6B" }, text)
+            } else if hand() {
+                (
+                    "#85868C",
+                    tr("Has options set by hand, kept as they are").to_string(),
+                )
+            } else {
+                ("#85868C", sub_default.clone())
+            };
+            view! { <span style=format!("font-size:12px;color:{color}")>{text}</span> }
+        }
+    };
+    let count = move || ops.chain.with(|c| c.lines.len());
+    let (place_up, place_down, place_rm) = (place.clone(), place.clone(), place);
+    let up_dead = Signal::derive({
+        let place = place_up.clone();
+        move || place().is_none_or(|at| at == 0)
+    });
+    let down_dead = Signal::derive({
+        let place = place_down.clone();
+        move || place().is_none_or(|at| at + 1 == count())
+    });
+    let (name_main, name_probe, name_switch) = (name.clone(), name.clone(), name);
+    let dot = if !on {
+        "border:1px solid #85868C".to_string()
+    } else {
+        format!("background:{color}")
+    };
+    let no_main = Signal::derive(move || ops.busy.get() || main || !on);
+    let icon = |path: &'static str| {
+        view! {
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=path></path></svg>
+        }
+    };
+    view! {
+        <div style=format!("display:grid;grid-template-columns:24px minmax(0,1fr) 190px auto;gap:16px;align-items:center;padding:12px 14px;border-radius:10px;background:#0E0F11;transition:opacity .2s;opacity:{}{}", if on { "1" } else { "0.65" }, if on { "" } else { ";margin-top:8px" })>
+            <span class="mono" style=format!("font-size:12px;width:24px;height:24px;line-height:24px;text-align:center;border-radius:6px;background:{};color:{}", if main { accent } else { "#232428" }, if main { "#0E0F11" } else { "#9A9BA1" })>{num}</span>
+            <span style="display: flex; flex-direction: column; gap: 4px; min-width: 0">
+                <span style="display: flex; align-items: baseline; gap: 8px; min-width: 0">
+                    <span class="mono" style="font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{line}</span>
+                    <span style=format!("font-size:12px;white-space:nowrap;color:{}", if main { accent } else { "#85868C" })>{role}</span>
+                </span>
+                <span style="display: flex; align-items: center; gap: 8px; min-width: 0">
+                    <span style=format!("width:8px;height:8px;border-radius:2px;flex:none;box-sizing:border-box;{dot}")></span>
+                    {sub}
+                </span>
+            </span>
+            <span style="display: flex; flex-direction: column; gap: 6px">
+                <span style="display: flex; align-items: baseline; justify-content: space-between; font-size: 12px">
+                    <span class="t3">{tr("This hour")}</span>
+                    <span style="font-variant-numeric: tabular-nums">{used.to_string()}" "<span class="t3">{of}</span></span>
+                </span>
+                <span aria-hidden="true" style="display: flex; gap: 2px; height: 4px">
+                    <span style=format!("border-radius:2px;flex:{bar_used} 1 0;background:{};min-width:{}", if on { "#F2F2F3" } else { "#85868C" }, if used > 0 { "3px" } else { "0" })></span>
+                    <span style=format!("border-radius:2px;flex:{bar_rest} 1 0;background:rgba(242,242,243,{})", if limit.is_some() { ".16" } else { ".06" })></span>
+                </span>
+            </span>
+            <span style="display: flex; align-items: center; gap: 4px; justify-content: flex-end">
+                <button type="button" class="icn" aria-label=tr("Make main") title=tr("Make main") disabled=move || no_main.get() on:click=move |_| ops.make_main(name_main.clone())>{icon("M5 4h14M12 20V9M7 13l5-5 5 5")}</button>
+                <button type="button" class="icn" aria-label=tr("Move up") title=tr("Move up") disabled=move || ops.busy.get() || up_dead.get() on:click=move |_| { if let Some(at) = place_up() { ops.move_by(at, true) } }>{icon("M12 19V5M6 11l6-6 6 6")}</button>
+                <button type="button" class="icn" aria-label=tr("Move down") title=tr("Move down") disabled=move || ops.busy.get() || down_dead.get() on:click=move |_| { if let Some(at) = place_down() { ops.move_by(at, false) } }>{icon("M12 5v14M6 13l6 6 6-6")}</button>
+                <button type="button" class="icn rmi" aria-label=tr("Remove") title=tr("Remove") disabled=move || ops.busy.get() on:click=move |_| { if let Some(at) = place_rm() { ops.remove(at) } }>{icon("M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13")}</button>
+                <span aria-hidden="true" style="width: 1px; height: 18px; margin: 0 6px; background: #232428"></span>
+                <button type="button" class="btn" disabled=move || ops.busy.get() on:click=move |_| ops.probe(Some(name_probe.clone())) style="height: 28px; padding: 0 10px; font-size: 12px; font-weight: 400; white-space: nowrap">{tr("Probe")}</button>
+                <button type="button" role="switch" aria-checked=if on { "true" } else { "false" } aria-label=aria disabled=move || ops.busy.get() on:click=move |_| ops.switch(name_switch.clone(), !on) style=format!("width:34px;height:20px;border-radius:10px;padding:2px;margin-left:4px;display:flex;justify-content:{};background:{};transition:background .2s", if on { "flex-end" } else { "flex-start" }, if on { "#3DDC6E" } else { "#303136" })>
+                    <span style=format!("width:16px;height:16px;border-radius:50%;background:{}", if on { "#0E0F11" } else { "#85868C" })></span>
+                </button>
+            </span>
+        </div>
+    }
+}
+
+#[component]
+pub fn Models() -> impl IntoView {
+    let ops = Ops::new();
+    let calls = LocalResource::new(|| async { api::get::<api::Calls>("/api/calls").await });
+    view! { <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px"><section class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 16px"><div style="display: flex; align-items: center; gap: 10px"><div style="display: flex; flex-direction: column; gap: 2px; margin-right: auto"><h1 style="margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em">{tr("Models and cost")}</h1><span class="t2">{tr("A model turns each captured session into records. They are tried from the top down, and every change is written at once")}</span></div><button type="button" class="btn" disabled=move || ops.busy.get() on:click=move |_| ops.probe(None) style=move || format!("flex:none;white-space:nowrap;{}", if ops.busy.get() { "opacity:.5;cursor:default" } else { "" })>{move || if ops.probing_all.get() { tr("Probing") } else { tr("Probe all") }}</button></div>
+    {move || ctx().status.get().map(|r| match r { Err(f) => view!{<Failed failure=f/>}.into_any(), Ok(s) => {
+       let empty = s.models.is_empty();
+       let note = chain_note(&s.models, s.capture.waiting);
+       let main_down = s.models.iter().find(|m| m.state != "switched_off").is_some_and(|m| m.state != "ready");
+       // A model switched off by hand has no place in the order of the others.
+       let mut next_rank = 0;
+       let ranked: Vec<(api::Model, Option<usize>)> = s.models.into_iter().map(|m| {
+           let rank = (m.state != "switched_off").then(|| { next_rank += 1; next_rank - 1 });
+           (m, rank)
+       }).collect();
+       let last_on = ranked.iter().rposition(|(_, rank)| rank.is_some());
+       view! {
+           {note.map(|(color, text)| view! { <div role="status" style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 10px; background: #0E0F11"><span style=format!("width:8px;height:8px;border-radius:2px;flex:none;background:{color}")></span><span>{text}</span></div> })}
+           {empty.then(|| view! { <div style="padding: 16px; border-radius: 10px; border: 1px dashed #303136; display: flex; flex-direction: column; gap: 2px"><span>{tr("No model yet")}</span><span class="t2">{tr("Sessions are captured but not turned into records. Add the first model below")}</span></div> })}
+           <div style="display: flex; flex-direction: column">
+               {ranked.into_iter().enumerate().map(|(i, (m, rank))| view! {
+                   {model_row(m, rank, main_down, ops)}
+                   {(rank.is_some() && Some(i) != last_on).then(|| view! { <span class="mono t3" aria-hidden="true" style="padding-left: 27px; font-size: 12px; line-height: 20px"><span style="color: #3A3B41">"│"</span>"  "{tr("if it does not answer")}</span> })}
+               }).collect_view()}
+           </div>
+       }.into_any() } })}
+    <crate::screens::model_second::SecondOpinion ops=ops/>
+    <AddForm ops=ops/>
+    </section>
+    {move || calls.get().map(|r| match r { Err(f) => view!{<Failed failure=f/>}.into_any(), Ok(c) => { let main = ctx().status.with(|s| s.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.models.iter().find(|m| m.role == "main")).map(|m| m.name.clone())).unwrap_or_default(); let today = (js_sys::Date::now() / 86400000.0).floor() as i64; let mut cols = vec![(0u64,0u64);30]; let mut providers = BTreeMap::<String,(u64,u64,u64,u64)>::new(); for d in c.days { let day = (js_sys::Date::parse(&d.day) / 86400000.0).floor() as i64; let i = day - today + 29; if (0..30).contains(&i) { let col = &mut cols[i as usize]; if d.backend == main { col.0 += d.calls; } else { col.1 += d.calls; } } let v = providers.entry(d.backend.split(':').next().unwrap_or("").to_string()).or_default(); v.0 += d.calls; v.1 += d.input_tokens; v.2 += d.output_tokens; v.3 += d.cached_tokens; } let max = cols.iter().map(|(a,b)| a+b).max().unwrap_or(0); let scale = 4u64.max(max.div_ceil(11)); let total: u64 = providers.values().map(|v| v.0).sum(); let first = js_sys::Date::new(&(((today-29) as f64 * 86400000.0).into())).to_iso_string().as_string().unwrap_or_default(); view!{<section class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 12px"><div style="display: flex; align-items: baseline; gap: 10px"><span class="t3 mono" style="font-size: 12px">{tr("[ CALLS PER DAY, 30 DAYS ]")}</span><span class="t2" style="margin-left: auto; display: flex; align-items: center; gap: 8px"><span style="width: 8px; height: 8px; border-radius: 2px; background: #4C8DFF"></span>{tr("main")}<span style="width: 8px; height: 8px; border-radius: 2px; background: #FF8A3D; margin-left: 8px"></span>{tr("backups")}</span></div><div aria-hidden="true" style="display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 4px; align-items: end; height: 96px">{cols.into_iter().enumerate().map(|(d,(a,b))| { let n = (a+b).div_ceil(scale); let main_n = if a+b == 0 {0} else { ((n as f64 * a as f64 / (a+b) as f64).round() as u64).min(n) }; view!{<div style="display: flex; flex-direction: column-reverse; align-items: center; gap: 3px">{(0..n).map(|k| view!{<span class="px" style=format!("width:100%;max-width:14px;height:6px;border-radius:2px;background:{};animation-delay:{}ms", if k < main_n {"#4C8DFF"} else {"#FF8A3D"}, d*18+k as usize*30)></span>}).collect_view()}</div>} }).collect_view()}</div><div class="t3 mono" style="display: flex; justify-content: space-between; font-size: 11px"><span>{fmt::date(&first)}</span><span>{tf("one square is {n} calls", &[("n", scale.to_string())])}</span><span>{tr("today")}</span></div><div style="display: grid; grid-template-columns: minmax(0, 1fr) 80px 96px 112px 96px 72px; gap: 8px 16px; padding-top: 12px; border-top: 1px solid #232428"><span class="t3">{tr("Provider")}</span><span class="t3" style="text-align: right">{tr("Calls")}</span><span class="t3" style="text-align: right">{tr("Tokens in")}</span><span class="t3" style="text-align: right">{tr("From cache")}</span><span class="t3" style="text-align: right">{tr("Tokens out")}</span><span class="t3" style="text-align: right">{tr("Share")}</span>{providers.into_iter().map(|(name,(n,i,o,c))| { let missing = n > 0 && i == 0 && o == 0; let no_cache = c == 0 && matches!(name.as_str(), "ollama" | "codex"); view!{<span>{name}</span><span style="text-align: right">{fmt::count(n)}</span><span class=if missing {"t3"} else {""} style="text-align: right">{if missing {tr("not reported").into()} else {fmt::tokens(i)}}</span><span class=if missing || no_cache {"t3"} else {""} style="text-align: right">{if missing || no_cache { tr("not reported").to_string() } else if i == 0 { "–".to_string() } else { format!("{} ({} %)", fmt::tokens(c), (c as f64 * 100.0 / i as f64).round() as u64) }}</span><span class=if missing {"t3"} else {""} style="text-align: right">{if missing {tr("not reported").into()} else {fmt::tokens(o)}}</span><span style="text-align: right">{format!("{} %", if total == 0 {0} else {(n as f64 * 100.0 / total as f64).round() as u64})}</span>} }).collect_view()}</div></section>}.into_any() } })}
+    <crate::screens::model_keys::ModelKeys version=ops.version/>
+    </div> }
+}

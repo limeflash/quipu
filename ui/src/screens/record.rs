@@ -1,0 +1,150 @@
+//! The record opened over the current screen.
+use crate::{
+    api,
+    app::{Failed, Screen, Text, ctx},
+    fmt,
+    i18n::{tf, tn, tr},
+};
+use leptos::prelude::*;
+
+fn highlights() -> Vec<String> {
+    ctx()
+        .query
+        .get()
+        .split_whitespace()
+        .map(|s| s.to_lowercase())
+        .collect()
+}
+fn short(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+fn field(label: &'static str, value: String) -> impl IntoView {
+    (!value.is_empty()).then(|| view! { <dt class="t3">{tr(label)}</dt><dd class="pre" style="margin: 0; color: #DCDCDF"><Text text=value highlight=highlights()/></dd> })
+}
+fn section(label: &'static str, lines: Vec<String>) -> impl IntoView {
+    (!lines.is_empty()).then(|| view! { <div><span class="t3">{tr(label)}</span><ul style="margin: 4px 0 0; padding-left: 20px">{lines.into_iter().map(|line| view! { <li class="pre"><Text text=line highlight=highlights()/></li> }).collect_view()}</ul></div> })
+}
+const PROJECT_COLORS: [&str; 9] = [
+    "#4C8DFF", "#3DDC6E", "#F2468E", "#9B6BFF", "#22C7D9", "#F5C518", "#A1A1AA", "#FF8A3D",
+    "#FF4D5E",
+];
+fn history(r: &api::Record) -> impl IntoView + use<> {
+    let mut rows: Vec<(String, String, Option<(bool, String)>)> = Vec::new();
+    if let Some(id) = &r.replaced_by {
+        rows.push((
+            String::new(),
+            tf("Replaced by #{id}", &[("id", short(id))]),
+            Some((false, id.clone())),
+        ));
+    }
+    if r.recorded_again > 0 {
+        rows.push((
+            fmt::date(&r.written_at),
+            tn(
+                "Same fact recorded again, {n} time|Same fact recorded again, {n} times",
+                r.recorded_again as u64,
+            ),
+            None,
+        ));
+    }
+    if r.origin == "agent" {
+        rows.push((
+            fmt::date(&r.written_at),
+            tr("Written by hand with quipu add").into(),
+            None,
+        ));
+    } else if !r.session.is_empty() {
+        rows.push((
+            fmt::date(&r.written_at),
+            tf("Captured from session {id}", &[("id", short(&r.session))]),
+            Some((true, r.session.clone())),
+        ));
+    }
+    for id in &r.replaces {
+        rows.push((
+            String::new(),
+            tf("Replaced #{id}", &[("id", short(id))]),
+            Some((false, id.clone())),
+        ));
+    }
+    let len = rows.len();
+    view! { <div style="display: flex; flex-direction: column"><span class="t3 mono" style="font-size: 11px; padding-bottom: 8px">{tr("[ HISTORY ]")}</span>{rows.into_iter().enumerate().map(|(i, (date, text, target))| {
+        let clickable = target.is_some();
+        view! { <button type="button" on:click=move |_| if let Some((session, id)) = &target { if *session { ctx().session.set(Some(id.clone())); ctx().record.set(None); } else { ctx().record.set(Some(id.clone())); } } style=format!("display:grid;grid-template-columns:20px 52px minmax(0,1fr);align-items:baseline;width:100%;cursor:{}", if clickable { "pointer" } else { "default" })><span class="mono" style=format!("color:{}", if i == 0 { "#F2F2F3" } else { "#85868C" })>{if i == 0 { "●" } else { "○" }}</span><span class="t3 mono" style="font-size: 12px">{date}</span><span style=if clickable { "color:#F2F2F3;text-decoration:underline;text-decoration-color:#5C5D63;text-underline-offset:3px" } else { "color:#C9CACE" }>{text}</span></button>{(i + 1 < len).then(|| view! { <span class="mono" aria-hidden="true" style="color: #3A3B41; line-height: 12px">"│"</span> })} }
+    }).collect_view()}</div> }
+}
+fn memory_strip(map: api::Map, r: api::Record) -> impl IntoView {
+    let found = map.dots.iter().find(|d| d.5 == r.short_id).map(|d| d.0);
+    found.and_then(|pi| {
+        let dots: Vec<_> = map.dots.iter().filter(|d| d.0 == pi).collect();
+        let pos = dots.iter().position(|d| d.5 == r.short_id)?;
+        let start = pos.saturating_sub(200).min(dots.len().saturating_sub(400));
+        let color = PROJECT_COLORS[pi % PROJECT_COLORS.len()];
+        let key = r.project.clone();
+        let bars = dots.iter().enumerate().skip(start).take(400).map(|(j, d)| {
+            let style = if j == pos { format!("height:4px;animation:none;border-radius:1px;background:#FFFFFF;box-shadow:0 0 0 2px {color},0 0 10px {color};animation-delay:{}ms;position:relative;z-index:1", 300 + j) } else { format!("height:4px;border-radius:1px;background:{color};opacity:{};animation-delay:{}ms", if js_sys::Date::now() / 1000.0 - d.3 < 604800.0 { "0.9" } else { "0.28" }, (j as f64 * 0.8).round() as usize) };
+            view! { <span class="px" style=style></span> }
+        }).collect_view();
+        Some(view! { <div style="display: flex; flex-direction: column; gap: 10px"><div style="display: flex; align-items: baseline; gap: 8px"><span class="t3 mono" style="font-size: 11px">{tr("[ IN MEMORY ]")}</span><span class="t2" style="font-size: 12px">{tf("One of {n} in {project}", &[("n", fmt::count(dots.len() as u64)), ("project", fmt::project(&r.project))])}</span><button type="button" on:click=move |_| { ctx().map_focus.set(Some(key.clone())); ctx().record.set(None); ctx().go(Screen::Overview); } class="t2" style="margin-left: auto; font-size: 12px">{tr("See on the map →")}</button></div><div aria-hidden="true" style="display: grid; grid-template-columns: repeat(100, 4px); gap: 2px">{bars}</div></div> })
+    })
+}
+fn start_line(r: &api::Record) -> impl IntoView + use<> {
+    let shown = r.replaced_by.is_none() && !r.doubted && !r.project.is_empty();
+    let line = if r.replaced_by.is_some() {
+        tr("Left out of the session-start block because it was replaced").into()
+    } else if r.doubted {
+        tr("Left out of the session-start block because it is doubted").into()
+    } else if r.project == "@user" {
+        tr("Listed first in the session-start block of every project, as a title").into()
+    } else if r.project.is_empty() {
+        tr("No session-start block lists it: it belongs to no repository").into()
+    } else {
+        tf(
+            "Can be listed in the session-start block of {project}, as a title, while it is among the newest",
+            &[("project", r.project.clone())],
+        )
+    };
+    view! { <div style="display: flex; align-items: center; gap: 8px"><span style=format!("width:8px;height:8px;flex:none;box-sizing:border-box;border-radius:2px;{}", if shown { "background:#3DDC6E" } else { "border:1px solid #85868C" })></span><span class="t2">{line}</span></div> }
+}
+#[component]
+pub fn RecordModal(id: String) -> impl IntoView {
+    let shared = ctx();
+    let request_id = id.clone();
+    let map = LocalResource::new(move || async move { api::get::<api::Map>("/api/map").await });
+    let record = LocalResource::new(move || {
+        let id = request_id.clone();
+        async move { api::get::<api::Record>(&format!("/api/records/{}", api::enc(&id))).await }
+    });
+    view! {
+      <div style="position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-start; justify-content: center; padding: 64px 20px 40px; overflow: auto; box-sizing: border-box">
+        <button type="button" class="fade" aria-label=tr("Close") on:click=move |_| shared.record.set(None) style="position: fixed; inset: 0; background: rgba(8,9,10,.74); cursor: default"></button>
+        <aside class="card modal" role="dialog" aria-modal="true" aria-label=tr("Record") style="position: relative; flex: none; width: 640px; max-width: 100%; box-sizing: border-box; box-shadow: 0 24px 80px rgba(0,0,0,.6); padding: 20px; display: flex; flex-direction: column; gap: 20px">
+          {move || record.get().map(|result| match result { Err(failure) => view! { <Failed failure=failure/><button type="button" class="btn" on:click=move |_| shared.record.set(None)>{tr("Close")}</button> }.into_any(), Ok(r) => {
+            // Where this record stands in the list it was opened from.
+            let (place, before, after) = shared.record_list.with_untracked(|list| {
+                match list.iter().position(|id| *id == r.id || id.starts_with(&r.short_id)) {
+                    Some(at) => (
+                        Some((at, list.len())),
+                        at.checked_sub(1).and_then(|i| list.get(i).cloned()),
+                        list.get(at + 1).cloned(),
+                    ),
+                    None => (None, None, None),
+                }
+            });
+            let title_style = format!("margin:0;font-size:18px;line-height:26px;font-weight:600;letter-spacing:-0.01em;{}", if r.replaced_by.is_some() { "text-decoration:line-through;text-decoration-color:#5C5D63;color:#9A9BA1" } else { "" });
+            let copy_id = r.id.clone();
+            let hist = history(&r); let start = start_line(&r); let strip_record = r.clone();
+            view! {
+              <div style="display: flex; align-items: center; gap: 8px"><span style=format!("width:8px;height:8px;border-radius:2px;background:{}", fmt::kind_color(&r.kind))></span><span>{fmt::kind_name(&r.kind)}</span><span class="t3 mono" style="font-size: 12px">"#" {r.short_id}</span><span class="t3" style="margin-left: auto; font-size: 12px">{place.map(|(at, of)| tf("{at} of {of}", &[("at", (at + 1).to_string()), ("of", of.to_string())]))}</span><button type="button" class="btn" disabled=before.is_none() on:click=move |_| if let Some(id) = before.clone() { shared.record.set(Some(id)) } aria-label=tr("Previous record") style="width: 28px; height: 28px; padding: 0; text-align: center">"↑"</button><button type="button" class="btn" disabled=after.is_none() on:click=move |_| if let Some(id) = after.clone() { shared.record.set(Some(id)) } aria-label=tr("Next record") style="width: 28px; height: 28px; padding: 0; text-align: center">"↓"</button><button type="button" class="btn" on:click=move |_| shared.record.set(None) style="height: 28px; padding: 0 10px; font-weight: 400">{tr("Close")}</button></div>
+              <div style="display: flex; flex-direction: column; gap: 8px"><h2 style=title_style><Text text=r.title highlight=highlights()/></h2><span class="t2" title=r.project.clone()>{if r.project == "@user" { tr("About you").to_string() } else { fmt::project(&r.project) }}" · "<fmt::MachineName id=r.machine.clone()/>" · "{fmt::date_time(&r.written_at)}</span>{r.doubted.then(|| view! { <span class="t2">{tr("A second opinion doubted this is worth keeping. It is still found, but ranked lower")}</span> })}{r.replaced_by.map(|id| { let label = short(&id); view! { <span class="t2">{tr("Out of date. Replaced by")}" "<button type="button" style="color: #4C8DFF" on:click=move |_| shared.record.set(Some(id.clone()))>"#"{label.clone()}</button></span> } })}</div>
+              <div style="padding: 14px 16px; border-radius: 10px; background: #0E0F11; display: flex; flex-direction: column; gap: 8px"><span class="t3 mono" style="font-size: 11px">{tr("[ MEMORY TEXT, SHOWN AS WRITTEN ]")}</span>{if let Some(s) = r.summary { view! { <div style="color: #DCDCDF; line-height: 22px; display:flex; flex-direction:column; gap:8px">{section("Goal", s.goal)}{section("Discoveries", s.discoveries)}{section("Accomplished", s.accomplished)}{section("Next steps", s.next_steps)}{section("Files", s.files)}</div> }.into_any() } else { view! { <p class="pre" style="margin: 0; color: #DCDCDF; line-height: 22px"><Text text=r.what highlight=highlights()/></p> }.into_any() }}</div>
+              <dl style="margin: 0; display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 10px 16px">{field("Why", r.why)}{field("Where", r.place)}{field("Learned", r.learned)}{(!r.keywords.is_empty()).then(|| view! { <dt class="t3">{tr("words")}</dt><dd style="margin: 0; display: flex; flex-wrap: wrap; gap: 4px">{r.keywords.into_iter().map(|w| view! { <span style="height: 22px; line-height: 22px; padding: 0 8px; border-radius: 6px; background: #232428; font-size: 12px; color: #C9CACE">{w}</span> }).collect_view()}</dd> })}</dl>
+              <div class="t2" style="display:flex; flex-wrap:wrap; gap:8px">{(r.recorded_again > 0).then(|| tf("seen ×{n}", &[("n", r.recorded_again.to_string())]))}{(!r.sources.is_empty()).then(|| tn("rests on {n} event|rests on {n} events", r.sources.len() as u64))}{(!r.topic_key.is_empty()).then(|| view! { <span>{r.topic_key}</span> })}{r.replaces.into_iter().map(|id| { let label = short(&id); view! { <button type="button" style="color: #4C8DFF" on:click=move |_| shared.record.set(Some(id.clone()))>{tf("replaces #{id}", &[("id", label.clone())])}</button> } }).collect_view()}</div>
+              {hist}{move || { let r = strip_record.clone(); map.get().map(|result| match result { Ok(m) => memory_strip(m, r).into_any(), Err(failure) => view! { <Failed failure=failure/> }.into_any() }) }}{start}
+              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid #232428"><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Edit")}</button><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Mark replaced")}</button><button type="button" class="btn" on:click=move |_| { let _ = window().navigator().clipboard().write_text(&copy_id); }>{tr("Copy id")}</button><button type="button" class="btn" disabled title=tr("Not available yet") style="margin-left: auto; background: none; color: #FF6B6B">{tr("Delete")}</button></div>
+            }.into_any()
+          } })}
+        </aside>
+      </div>
+    }
+}

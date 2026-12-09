@@ -1,0 +1,1080 @@
+//! Commands a person runs by hand: `add`, `search`, `get`.
+
+use std::path::PathBuf;
+
+use crate::index::Index;
+use crate::record::{self, BY_HAND, Version, id_hex, short_id};
+use crate::search::Query;
+use crate::{log, redact, space, time};
+
+/// Flags (`--name value`) and the remaining words of a command line.
+pub(crate) struct Args {
+    pub(crate) flags: Vec<(String, String)>,
+    pub(crate) rest: Vec<String>,
+}
+
+/// Flags that take no value.
+const SWITCHES: &[&str] = &[
+    "yes",
+    "force",
+    "reproject",
+    "strict",
+    "dry-run",
+    "quiet",
+    "json",
+    "retry-parked",
+    "no-open",
+];
+
+pub(crate) fn parse(args: &[String]) -> Option<Args> {
+    let mut parsed = Args {
+        flags: Vec::new(),
+        rest: Vec::new(),
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].strip_prefix("--") {
+            Some(name) if SWITCHES.contains(&name) => {
+                parsed.flags.push((name.to_string(), String::new()))
+            }
+            Some(name) => {
+                parsed
+                    .flags
+                    .push((name.to_string(), args.get(i + 1)?.clone()));
+                i += 1;
+            }
+            None => parsed.rest.push(args[i].clone()),
+        }
+        i += 1;
+    }
+    Some(parsed)
+}
+
+impl Args {
+    pub(crate) fn get(&self, name: &str) -> Option<&str> {
+        self.flags
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.flags.iter().any(|(n, _)| n == name)
+    }
+}
+
+pub(crate) fn fail(message: &str) -> i32 {
+    eprintln!("quipu: {message}");
+    1
+}
+
+pub(crate) fn open_space(args: &Args) -> Result<PathBuf, i32> {
+    let name = args
+        .get("space")
+        .ok_or_else(|| fail("--space <name> is required; there is no default space"))?;
+    space::open(name).ok_or_else(|| {
+        fail(&format!(
+            "no space named {name:?}; create it with: quipu init --space {name}"
+        ))
+    })
+}
+
+pub fn add(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let (Some(kind), Some(title), Some(what)) =
+        (args.get("kind"), args.get("title"), args.get("what"))
+    else {
+        return fail("--kind, --title and --what are required");
+    };
+    let machine = match space::read_config(&dir) {
+        Ok(config) if config.machine_id != 0 => config.machine_id,
+        Ok(_) => return fail("the space's config has no machine_id"),
+        Err(e) => return fail(&format!("the space's config cannot be read: {e}")),
+    };
+    let mut store = match Index::open(&dir) {
+        Ok(store) => store,
+        Err(e) => return fail(&format!("cannot read the log: {e}")),
+    };
+    // Housekeeping is best effort: the index is correct without it.
+    let _ = store.maintain();
+    // Every door into the log goes through the redactor (DESIGN.md §2.3).
+    let clean = |text: Option<&str>| redact::redact(text.unwrap_or(""));
+    let project = args.get("project").unwrap_or("").to_lowercase();
+    let topic_key = args.get("topic").unwrap_or("").to_lowercase();
+    let id = if topic_key.is_empty() {
+        record::random_id()
+    } else {
+        record::keyed_id(&[&project, &topic_key])
+    };
+    // Under a topic key this replaces the record that is there, knowingly.
+    let based_on = match store.by_prefix(&id_hex(id)) {
+        Ok(Some(old)) if !topic_key.is_empty() => Some(old.identity()),
+        _ => None,
+    };
+    let version = Version {
+        id,
+        based_on,
+        hlc: time::now_ms().max(store.max_hlc().saturating_add(1)),
+        machine,
+        kind: kind.to_lowercase(),
+        origin: BY_HAND.to_string(),
+        project,
+        title: clean(Some(title)),
+        what: clean(Some(what)),
+        why: clean(args.get("why")),
+        place: clean(args.get("where")),
+        topic_key,
+        ..Version::default()
+    };
+    match log::append(&dir, machine, &[version]) {
+        Ok(_) => {
+            println!("{}", id_hex(id));
+            0
+        }
+        Err(e) => fail(&format!("cannot write the record: {e}")),
+    }
+}
+
+/// An origin as a person is told it. The stored word for a record written
+/// with `quipu add` is `agent`; everywhere a person reads, it is "by hand".
+fn origin_label(origin: &str) -> &str {
+    if origin == BY_HAND { "by hand" } else { origin }
+}
+
+pub fn search(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let text = args.rest.join(" ");
+    if text.trim().is_empty() {
+        return fail("nothing to search for");
+    }
+    let mut store = match Index::open(&dir) {
+        Ok(store) => store,
+        Err(e) => return fail(&format!("cannot read the log: {e}")),
+    };
+    // Housekeeping is best effort: the index is correct without it.
+    let _ = store.maintain();
+    let project = args.get("project").map(str::to_lowercase);
+    let query = Query {
+        text: &text,
+        project: project.as_deref(),
+        kind: args.get("kind"),
+        strict: args.has("strict"),
+        limit: match args.get("limit").map(|n| n.parse()) {
+            None => 0,
+            Some(Ok(limit)) => limit,
+            Some(Err(_)) => return fail("--limit takes a number"),
+        },
+        now_ms: time::now_ms(),
+    };
+    let hits = match store.search(&query) {
+        Ok(hits) => hits,
+        Err(e) => return fail(&format!("cannot search: {e}")),
+    };
+    if store.damaged > 0 {
+        eprintln!(
+            "quipu: {} damaged log segment(s) were read only in part",
+            store.damaged
+        );
+    }
+    if args.has("json") {
+        let views: Vec<crate::view::View> = hits
+            .iter()
+            .map(|h| crate::view::View {
+                record: &h.record,
+                found_by: Some(h.stage.label()),
+                replaced_by: h.superseded_by,
+            })
+            .collect();
+        println!(
+            "{}",
+            crate::json::to_string(&crate::view::search_json(&text, query.project, &views))
+        );
+        return 0;
+    }
+    if hits.is_empty() {
+        println!(
+            "nothing found for {text:?}{}",
+            if query.strict {
+                " (strict: all words must match)"
+            } else {
+                ""
+            }
+        );
+        return 0;
+    }
+    for (n, hit) in hits.iter().enumerate() {
+        let r = &hit.record;
+        let date = time::local_day(r.hlc / 1000);
+        let project = if r.project.is_empty() {
+            "no project"
+        } else {
+            &r.project
+        };
+        println!(
+            "[{}] #{} ({}) {} — {date}, {project}, {}, found by: {}",
+            n + 1,
+            short_id(r.id),
+            r.kind,
+            r.title,
+            origin_label(&r.origin),
+            hit.stage.label()
+        );
+        if let Some(newer) = hit.superseded_by {
+            println!("    superseded by #{}", short_id(newer));
+        }
+        let body = r.body();
+        let preview: String = body.chars().take(300).collect();
+        if !preview.is_empty() {
+            let marker = if body.chars().count() > 300 {
+                " … [preview]"
+            } else {
+                ""
+            };
+            println!("    {}{marker}", preview.replace('\n', " "));
+        }
+    }
+    0
+}
+
+pub fn get(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let Some(wanted) = args.rest.first() else {
+        return fail("which record? give an id or the start of one");
+    };
+    let mut store = match Index::open(&dir) {
+        Ok(store) => store,
+        Err(e) => return fail(&format!("cannot read the log: {e}")),
+    };
+    // Housekeeping is best effort: the index is correct without it.
+    let _ = store.maintain();
+    let r = match store.by_prefix(wanted) {
+        Ok(Some(r)) => r,
+        Ok(None) => return fail(&format!("no single record matches {wanted:?}")),
+        Err(e) => return fail(&format!("cannot read the record: {e}")),
+    };
+    if args.has("json") {
+        let replaced_by = store
+            .superseded()
+            .ok()
+            .and_then(|map| map.get(&r.id).copied());
+        println!(
+            "{}",
+            crate::json::to_string(
+                &crate::view::View {
+                    record: &r,
+                    found_by: None,
+                    replaced_by
+                }
+                .json()
+            )
+        );
+        return 0;
+    }
+    println!("#{} ({}) {}", id_hex(r.id), r.kind, r.title);
+    println!(
+        "{}, {}, {}{}",
+        time::iso_local(r.hlc / 1000),
+        if r.project.is_empty() {
+            "no project"
+        } else {
+            &r.project
+        },
+        origin_label(&r.origin),
+        if r.deleted { ", DELETED" } else { "" }
+    );
+    for (label, text) in [
+        ("What", &r.what),
+        ("Why", &r.why),
+        ("Where", &r.place),
+        ("Learned", &r.learned),
+        ("Topic", &r.topic_key),
+    ] {
+        if !text.is_empty() {
+            println!("{label}: {text}");
+        }
+    }
+    if !r.keywords.is_empty() {
+        println!("Keywords: {}", r.keywords.join(", "));
+    }
+    0
+}
+
+/// `quipu reindex --space <name>`: drops the derived index; it is rebuilt
+/// from the log on the next use.
+pub fn reindex(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let removed = match crate::index::clear(&dir) {
+        Ok(n) => n,
+        Err(e) => return fail(&format!("cannot remove the index: {e}")),
+    };
+    match Index::open(&dir).and_then(|mut index| index.maintain().map(|()| index.shape())) {
+        Ok((runs, tail)) => {
+            println!(
+                "removed {removed} index file(s); rebuilt: {runs} on disk, {tail} log segment(s) still read directly"
+            );
+            0
+        }
+        Err(e) => fail(&format!("cannot rebuild the index: {e}")),
+    }
+}
+
+/// The space's state, with configuration problems printed.
+fn health_of(dir: &std::path::Path) -> crate::drain::Health {
+    let health = crate::drain::Health::of(dir);
+    for problem in &health.problems {
+        eprintln!("quipu: {problem}");
+    }
+    health
+}
+
+/// `quipu drain --space <name> [--dry-run]`: compress what is in the spool.
+pub fn drain(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    if args.has("retry-parked") {
+        match crate::drain::unpark(&dir) {
+            Ok(count) => println!("{count} parked session(s) put back in the queue"),
+            Err(e) => return fail(&format!("cannot read the parked sessions: {e}")),
+        }
+    }
+    let health = health_of(&dir);
+    let chain = &health.chain;
+    let opts = match health.options(&dir, args.has("dry-run"), time::now_secs()) {
+        Ok(opts) => opts,
+        Err(why) => return fail(why),
+    };
+    // A dry run writes nothing and so needs no lock.
+    let outcome = if opts.dry_run {
+        crate::drain::drain(&opts, chain).map(Some)
+    } else {
+        crate::drain::run_locked(&opts, chain)
+    };
+    let report = match outcome {
+        Ok(Some(report)) => report,
+        Ok(None) => {
+            if !args.has("quiet") {
+                println!("another drain of this space is running; nothing to do");
+            }
+            return 0;
+        }
+        Err(e) => return fail(&format!("drain failed: {e}")),
+    };
+    // What was just written goes to the other machines.
+    if report.records > 0 && !opts.dry_run {
+        crate::sync::start_detached(&dir, args.get("space").unwrap_or(""));
+    }
+    if args.has("quiet") {
+        if let Ok(mut index) = Index::open(&dir) {
+            let _ = index.maintain();
+        }
+        return i32::from(report.no_model.is_some());
+    }
+    // Index what was written; best effort.
+    if let Ok(mut index) = Index::open(&dir) {
+        let _ = index.maintain();
+    }
+    println!(
+        "{}{} session(s), {} model call(s), {} record(s), {} dropped, {} sent back, {} parked",
+        if opts.dry_run { "dry run: " } else { "" },
+        report.sessions,
+        report.calls,
+        report.records,
+        report.dropped,
+        report.failed,
+        report.parked
+    );
+    for r in &report.preview {
+        println!(
+            "  [{}] {} — {}",
+            r.kind,
+            r.title,
+            r.what
+                .chars()
+                .take(160)
+                .collect::<String>()
+                .replace('\n', " ")
+        );
+    }
+    match report.no_model {
+        Some(why) => {
+            eprintln!("quipu: no model could answer; the events stay queued ({why})");
+            1
+        }
+        None => 0,
+    }
+}
+
+/// `quipu probe --space <name>`: one tiny request to every backend.
+pub fn probe(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let chain = health_of(&dir).chain;
+    if chain.is_empty() {
+        return fail(
+            "no usable backend in this space's config (add lines like: backend = claude <model>)",
+        );
+    }
+    let mut failed = 0;
+    for (name, result) in chain.probe(&|reply| crate::prompt::parse(reply, false, 0).map(|_| ())) {
+        match result {
+            Ok(call) => println!(
+                "{name}: ok, {} ms, {} tokens in ({} from cache), {} out",
+                call.ms, call.input_tokens, call.cached_tokens, call.output_tokens
+            ),
+            Err(why) => {
+                println!("{name}: FAILED — {why}");
+                failed += 1;
+            }
+        }
+    }
+    // The second opinion too, with one real question about a sample record.
+    if let Ok(config) = crate::space::read_config(&dir)
+        && !config.second_opinion.trim().is_empty()
+    {
+        let started = std::time::Instant::now();
+        let sample = record::Version {
+            kind: "config".into(),
+            title: "The staging server listens on port 8443".into(),
+            what: "It was moved there when the proxy changed, and the deploy script now reads the port from the environment.".into(),
+            ..record::Version::default()
+        };
+        match crate::worth::from_config(&config.second_opinion, &dir) {
+            Ok(Some(judge)) => match judge.try_doubts(&sample) {
+                Ok((doubted, opinion)) => println!(
+                    "second opinion {}: ok, {} ms, {} tokens in, useful {:.2} ({})",
+                    judge.name,
+                    started.elapsed().as_millis(),
+                    opinion.input_tokens,
+                    opinion.useful,
+                    if doubted {
+                        "would be doubted"
+                    } else {
+                        "would be kept"
+                    }
+                ),
+                Err(why) => {
+                    println!("second opinion {}: FAILED — {why}", judge.name);
+                    failed += 1;
+                }
+            },
+            Ok(None) => {}
+            Err(why) => {
+                println!("second opinion: FAILED — {why}");
+                failed += 1;
+            }
+        }
+    }
+    i32::from(failed > 0)
+}
+
+/// `quipu status --space <name>`: is memory being written, and is anything
+/// stuck? Health is records written, not "a process is up".
+pub fn status(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let now = time::now_secs();
+    let health = health_of(&dir);
+    let (waiting, parked, chain) = (health.waiting, health.parked, &health.chain);
+    println!("capture: {waiting} event(s) waiting in the spool, {parked} session(s) parked");
+    // Recent sessions the agents wrote but the space never got, or got in
+    // part; nothing when all of them arrived whole.
+    for line in crate::coverage::lines(&dir, args.get("space").unwrap_or("")) {
+        println!("{line}");
+    }
+
+    let day = crate::drain::calls_since(&dir, &time::iso_utc(now.saturating_sub(86_400)));
+    println!(
+        "compression, last 24 h: {} record(s) from {} call(s), {} input tokens ({} from cache), {} failed round(s)",
+        day.records, day.calls, day.input_tokens, day.cached_tokens, day.failed
+    );
+    if let Some(judge) = &health.judge {
+        println!(
+            "second opinion: {} — {} record(s) judged in the last 24 h, {} doubted",
+            judge.name, day.judged, day.doubted
+        );
+    }
+    if let Some(check) = &health.user_check {
+        println!("records about you: also checked by {}", check.name);
+    }
+    if chain.is_empty() {
+        println!("models: none configured — capturing, not compressing");
+    }
+    for line in chain.status(now) {
+        println!("models: {line}");
+    }
+    match Index::open(&dir) {
+        Ok(index) => {
+            if let Ok(open) = crate::heads::open(&dir, &index)
+                && !open.is_empty()
+            {
+                println!(
+                    "sync: {} record(s) were edited on two machines at once; the later edit is current: {}",
+                    open.len(),
+                    open.iter()
+                        .map(|p| format!("#{}", short_id(p.id)))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+            let (runs, tail) = index.shape();
+            println!(
+                "store: {runs} index file(s), {tail} log segment(s) not yet indexed, {} damaged",
+                index.damaged
+            );
+        }
+        Err(e) => println!("store: cannot be read — {e}"),
+    }
+    i32::from(health.stuck())
+}
+
+/// The one record an id or the start of one names, or the failure to print.
+fn one_record(index: &Index, wanted: &str) -> Result<Version, i32> {
+    match index.by_prefix(wanted) {
+        Ok(Some(record)) => Ok(record),
+        Ok(None) => Err(fail(&format!("no single record matches {wanted:?}"))),
+        Err(e) => Err(fail(&format!("cannot read the record: {e}"))),
+    }
+}
+
+/// `quipu history --space <name> <id>`: every version of a record the log
+/// holds, newest first, with what names each for `quipu restore`.
+pub fn history(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let Some(wanted) = args.rest.first() else {
+        return fail("which record? give an id or the start of one");
+    };
+    let index = match Index::open(&dir) {
+        Ok(index) => index,
+        Err(e) => return fail(&format!("cannot read the log: {e}")),
+    };
+    let head = match one_record(&index, wanted) {
+        Ok(head) => head,
+        Err(code) => return code,
+    };
+    let versions = match log::history(&dir, head.id) {
+        Ok(versions) => versions,
+        Err(e) => return fail(&format!("cannot read the log: {e}")),
+    };
+    let machine = space::read_config(&dir).map_or(0, |c| c.machine_id);
+    println!(
+        "#{} ({}) — {} version(s)",
+        id_hex(head.id),
+        head.kind,
+        versions.len()
+    );
+    for v in &versions {
+        println!(
+            "{}  {}  {}{}{}  {}",
+            v.hlc,
+            time::iso_local(v.hlc / 1000),
+            if v.machine == machine {
+                "this machine".to_string()
+            } else {
+                format!("machine {:.4}", format!("{:016x}", v.machine))
+            },
+            if v.identity() == head.identity() {
+                ", current"
+            } else {
+                ""
+            },
+            if v.deleted { ", deleted" } else { "" },
+            v.title
+        );
+    }
+    if crate::heads::open(&dir, &index).is_ok_and(|open| open.iter().any(|p| p.id == head.id)) {
+        println!(
+            "Two of these were written without knowledge of each other. The later one is current; to make another current: quipu restore --space {} {} --version <number>",
+            args.get("space").unwrap_or(""),
+            short_id(head.id)
+        );
+    }
+    0
+}
+
+/// `quipu restore --space <name> <id> [--version <number>]`: makes an
+/// earlier version current again, as a new version. Nothing is removed.
+pub fn restore(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let Some(wanted) = args.rest.first() else {
+        return fail("which record? give an id or the start of one");
+    };
+    let hlc = match args.get("version").map(str::parse::<u64>) {
+        None => None,
+        Some(Ok(hlc)) => Some(hlc),
+        Some(Err(_)) => return fail("--version takes the number quipu history prints first"),
+    };
+    let head = match Index::open(&dir) {
+        Ok(index) => match one_record(&index, wanted) {
+            Ok(head) => head,
+            Err(code) => return code,
+        },
+        Err(e) => return fail(&format!("cannot read the log: {e}")),
+    };
+    match crate::heads::restore(&dir, head.id, hlc) {
+        Ok(restored) => {
+            println!("#{} is again: {}", short_id(restored.id), restored.title);
+            crate::sync::start_detached(&dir, args.get("space").unwrap_or(""));
+            0
+        }
+        Err(why) => fail(&why),
+    }
+}
+
+/// `quipu forget --space <name> <id>`: takes a record out of every answer,
+/// on every machine after its next sync. `restore` brings it back.
+pub fn forget(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let Some(wanted) = args.rest.first() else {
+        return fail("which record? give an id or the start of one");
+    };
+    let head = match Index::open(&dir) {
+        Ok(index) => match one_record(&index, wanted) {
+            Ok(head) => head,
+            Err(code) => return code,
+        },
+        Err(e) => return fail(&format!("cannot read the log: {e}")),
+    };
+    match crate::heads::forget(&dir, head.id) {
+        Ok(tomb) => {
+            println!(
+                "#{} forgotten: {} (quipu restore --space {} {} brings it back)",
+                short_id(tomb.id),
+                tomb.title,
+                args.get("space").unwrap_or(""),
+                short_id(tomb.id)
+            );
+            crate::sync::start_detached(&dir, args.get("space").unwrap_or(""));
+            0
+        }
+        Err(why) => fail(&why),
+    }
+}
+
+/// `quipu move --space <name> --project <key> <session>...`: puts the
+/// records those sessions wrote without a project into `key`.
+pub fn move_records(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    // A git address, or the key as Quipu writes it (`host/owner/repo`).
+    let key = |text: &str| {
+        crate::project::normalize_remote(text).or_else(|| {
+            let text = text.trim().trim_matches('/');
+            (text.split('/').filter(|p| !p.is_empty()).count() >= 3 && !text.contains(':'))
+                .then(|| text.to_lowercase())
+        })
+    };
+    let Some(project) = args.get("project").and_then(key) else {
+        return fail("--project takes a repository address, as host/owner/repo");
+    };
+    if args.rest.is_empty() {
+        return fail("which sessions? give their ids");
+    }
+    let mut total = 0;
+    for session in &args.rest {
+        match crate::heads::move_session(&dir, session, &project) {
+            Ok(moved) => total += moved.len(),
+            Err(why) => return fail(&why),
+        }
+    }
+    println!("{total} record(s) moved into {project}");
+    if total > 0 {
+        crate::sync::start_detached(&dir, args.get("space").unwrap_or(""));
+    }
+    0
+}
+
+/// `quipu install|uninstall <agent> --space <name>`: what the page's
+/// Install and Uninstall buttons do, from a terminal or an agent's shell.
+/// `quipu agents --space <name>` lists the agents and how each stands.
+pub fn agent_change(args: &[String], put_in: bool) -> i32 {
+    let (agent, rest) = match args.split_first() {
+        Some((a, rest)) if !a.starts_with("--") => (a.as_str(), rest),
+        _ => return fail("which agent? one of: claude-code, codex, opencode, vibe"),
+    };
+    if !crate::agents::AGENTS.iter().any(|(id, ..)| *id == agent) {
+        return fail("unknown agent; one of: claude-code, codex, opencode, vibe");
+    }
+    let Some(args) = parse(rest) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let space = args.get("space").unwrap_or("");
+    let roots = crate::agents::Roots {
+        home: crate::agents::user_home(),
+        use_cli: true,
+        claude_dir: None,
+    };
+    let backups = dir.join("state/agent-backups");
+    let done = if put_in {
+        match std::env::current_exe() {
+            Ok(binary) => crate::agents::install(agent, &roots, &binary, space, &backups),
+            Err(e) => Err(e.to_string()),
+        }
+    } else {
+        crate::agents::uninstall(agent, &roots, &backups)
+    };
+    match done {
+        Ok(()) => {
+            let what = if put_in { "installed" } else { "uninstalled" };
+            println!(
+                "{agent}: {what} for the space {space}; changed files are copied to {}",
+                backups.display()
+            );
+            if put_in {
+                println!("Start a new {agent} session to pick it up.");
+            }
+            0
+        }
+        Err(why) => fail(&why),
+    }
+}
+
+pub fn agents(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    if let Err(code) = open_space(&args) {
+        return code;
+    }
+    let roots = crate::agents::Roots {
+        home: crate::agents::user_home(),
+        use_cli: false,
+        claude_dir: None,
+    };
+    for (id, name, _) in crate::agents::AGENTS {
+        let s = crate::agents::standing(id, &roots);
+        let state = if s.installed() {
+            "installed"
+        } else if s.any() {
+            "partly installed"
+        } else {
+            "not installed"
+        };
+        println!("{id:<12} {name:<14} {state}");
+    }
+    0
+}
+
+/// `quipu sync --space <name> [--quiet]`: publish what this machine wrote
+/// and take what the others published.
+pub fn sync(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    if !args.has("quiet") {
+        crate::sync::show_progress(true);
+    }
+    let report = match crate::sync::cycle(&dir) {
+        Ok(Some(report)) => report,
+        Ok(None) => {
+            if !args.has("quiet") {
+                println!("another sync of this space is running; nothing to do");
+            }
+            return 0;
+        }
+        Err(why) => return fail(&why),
+    };
+    // Index what arrived; best effort.
+    if report.versions_received > 0
+        && let Ok(mut index) = Index::open(&dir)
+    {
+        let _ = index.maintain();
+    }
+    for refused in &report.refused {
+        eprintln!("quipu: a pack was not taken — {refused}");
+    }
+    if report.two_heads > 0 {
+        eprintln!(
+            "quipu: {} record(s) were edited on two machines at once; the later edit is current, both are kept. See: quipu status --space {}",
+            report.two_heads,
+            args.get("space").unwrap_or("")
+        );
+    }
+    if report.set_aside > 0 {
+        eprintln!(
+            "quipu: {} version(s) dated more than a day ahead were not applied; check the other machine's clock",
+            report.set_aside
+        );
+    }
+    if !args.has("quiet") {
+        println!(
+            "sent {} version(s) in {} pack(s); received {} version(s) in {} pack(s)",
+            report.versions_sent,
+            report.packs_sent,
+            report.versions_received,
+            report.packs_received
+        );
+    }
+    i32::from(!report.refused.is_empty())
+}
+
+/// `quipu rotate --space <name> --yes`: a new key for the space. It writes
+/// everything again under the new key and deletes the packs of the old one
+/// from the store, so it asks for `--yes`; the other machines must take the
+/// new pairing string afterwards.
+pub fn rotate(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    if !args.has("yes") {
+        eprintln!(
+            "quipu rotate makes a new key for this space, writes everything again under it and deletes the packs sealed with the old key from the store.\nThe other machines stop syncing until each takes the new pairing string (quipu pair show here, quipu pair join there).\nRun it again with --yes to do it."
+        );
+        return 2;
+    }
+    match crate::sync::rotate(&dir) {
+        Ok(done) => {
+            println!(
+                "rotated: key {}; {} pack(s) with {} version(s) written, {} old pack(s) deleted.\nNow on each other machine: quipu pair join --space {}, with the string from quipu pair show here.",
+                done.epoch,
+                done.packs_written,
+                done.versions,
+                done.old_deleted,
+                args.get("space").unwrap_or("<name>")
+            );
+            0
+        }
+        Err(why) => fail(&why),
+    }
+}
+
+/// `quipu store check --space <name>` tries the space's store the way a
+/// cycle uses it and prints one line for each step. It takes no keys: a
+/// bucket's keys are in the space already.
+pub fn store(args: &[String]) -> i32 {
+    let (Some("check"), Some(args)) = (
+        args.first().map(String::as_str),
+        parse(args.get(1..).unwrap_or(&[])),
+    ) else {
+        return fail("usage: quipu store check --space <name>");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let line = match crate::space::read_config(&dir) {
+        Ok(config) => config.sync,
+        Err(e) => return fail(&format!("the space's config cannot be read: {e}")),
+    };
+    let remote = match crate::sync::remote(&dir, &line) {
+        Ok(Some(remote)) => remote,
+        Ok(None) => return fail("this space has no store"),
+        Err(why) => return fail(&why),
+    };
+    let space_id = crate::sync::Keys::load(&dir)
+        .ok()
+        .flatten()
+        .map_or("0".repeat(32), |keys| keys.space_hex());
+    let check = crate::bucket::check(&*remote, &space_id);
+    for line in &check.lines {
+        println!("{} {}", if line.ok { "ok  " } else { "FAIL" }, line.detail);
+    }
+    i32::from(!check.passed())
+}
+
+/// `quipu pair show --space <name>` prints the string that lets another
+/// machine join the space; `quipu pair join --space <name>` reads one from
+/// stdin. The string is the key: it is printed only when asked for.
+pub fn pair(args: &[String]) -> i32 {
+    let (Some(action), Some(args)) = (args.first(), parse(args.get(1..).unwrap_or(&[]))) else {
+        return fail("usage: quipu pair show|join --space <name>");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    match action.as_str() {
+        "show" => match crate::sync::pair_show(&dir) {
+            Ok(string) => {
+                eprintln!(
+                    "quipu: this string is the key to the whole space. Anyone who has it can read this memory.\nMove it through your password manager, not a chat. On the other machine: quipu pair join --space {}",
+                    args.get("space").unwrap_or("")
+                );
+                println!("{string}");
+                0
+            }
+            Err(why) => fail(&why),
+        },
+        "join" => match join_pairing(&dir) {
+            Ok(()) => {
+                println!(
+                    "joined; now: quipu sync --space {}",
+                    args.get("space").unwrap_or("")
+                );
+                0
+            }
+            Err(why) => fail(&why),
+        },
+        _ => fail("usage: quipu pair show|join --space <name>"),
+    }
+}
+
+/// `quipu setup --space <name>`: prints what to add to an agent's settings
+/// to connect it. It changes nothing itself.
+pub fn setup(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let name = args.get("space").unwrap_or("");
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "quipu".to_string());
+    let quoted = crate::json::to_string(&crate::json::Value::Str(exe.clone()));
+    let quoted = quoted.trim_matches('"');
+    let hook = |event: &str, matcher: &str, command: &str, sync: bool| {
+        let matcher = if matcher.is_empty() {
+            String::new()
+        } else {
+            format!("\"matcher\": \"{matcher}\", ")
+        };
+        let mode = if sync {
+            "\"timeout\": 5"
+        } else {
+            "\"async\": true, \"timeout\": 5"
+        };
+        format!(
+            "    \"{event}\": [{{ {matcher}\"hooks\": [{{ \"type\": \"command\", \"command\": \"{quoted} {command} --space {name}\", {mode} }}] }}]"
+        )
+    };
+    println!("Space: {}\n", dir.display());
+    println!(
+        "1. Claude Code — add to the \"hooks\" object of its settings.json (~/.claude/settings.json, or the settings of the instance this space belongs to):\n"
+    );
+    println!("{{\n  \"hooks\": {{");
+    println!(
+        "{},",
+        hook(
+            "PostToolUse",
+            "^(Edit|MultiEdit|Write|NotebookEdit|Bash|PowerShell|Read|NotebookRead|Grep|Glob|LS|WebFetch|WebSearch|mcp__.+)$",
+            "hook claude",
+            false
+        )
+    );
+    println!("{},", hook("UserPromptSubmit", "", "hook claude", false));
+    println!("{},", hook("Stop", "", "hook claude", false));
+    // Other ways a turn ends: an API error, Esc (Claude Code 2.1 and later).
+    println!("{},", hook("StopFailure", "", "hook claude", false));
+    println!("{},", hook("Interrupt", "", "hook claude", false));
+    println!("{}", hook("SessionStart", "", "context", true));
+    println!("  }}\n}}\n");
+    println!("2. The memory's read tools, as an MCP server:\n");
+    println!("   claude mcp add --scope user quipu -- {exe} mcp --space {name}\n");
+    println!(
+        "3. A model to write the records — add one or more lines to {}, main first:\n",
+        dir.join(space::CONFIG_FILE).display()
+    );
+    println!("   backend = ollama deepseek-v4.1-flash");
+    println!("   backend = codex gpt-6.1-terra low hourly=20\n");
+    println!(
+        "4. Its secret, where a drain started by a hook can find it — a file only you can read:\n"
+    );
+    println!(
+        "   {}   (lines NAME=value: OLLAMA_API_KEY, QUIPU_CLAUDE_TOKEN; chmod 600)\n",
+        dir.join(crate::chain::CREDENTIALS_FILE).display()
+    );
+    println!(
+        "Then check: quipu probe --space {name}   and, after a session:   quipu status --space {name}"
+    );
+    0
+}
+
+/// Reads the pairing string from the terminal or a pipe and joins with it.
+/// On a terminal it says what it waits for: it used to sit silent.
+fn join_pairing(dir: &std::path::Path) -> Result<(), String> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        eprintln!("Paste the pairing string and press Enter:");
+    }
+    crate::sync::pair_join(dir, &mut std::io::stdin().lock())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_switch_never_takes_the_next_flag_as_its_value() {
+        let words: Vec<String> = ["x.json", "--force", "--map", "m.txt", "--dry-run"]
+            .map(String::from)
+            .to_vec();
+        let args = super::parse(&words).unwrap();
+        assert!(args.has("force") && args.has("dry-run"));
+        assert_eq!(args.get("map"), Some("m.txt"));
+        assert_eq!(args.rest, ["x.json"]);
+    }
+}

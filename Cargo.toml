@@ -1,0 +1,17 @@
+[package]
+name = "quipu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Quipu memory: cross-session, cross-machine memory for coding agents"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Policy: no crates. Everything is std; HTTPS goes through the system curl.
+# See DEPENDENCIES.md before adding anything here.
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

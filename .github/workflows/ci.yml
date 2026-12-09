@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  memory:
+    name: memory (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS and Windows are both first-class: a test that passes on one
+        # only is a bug.
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml pins the compiler; rustup installs it on first use.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --release
+      - name: No crates in the memory
+        shell: bash
+        run: |
+          if cargo tree --prefix none --edges normal,build,dev | tail -n +2 | grep -q .; then
+            echo "Cargo.toml must have no dependencies (see DEPENDENCIES.md)"; exit 1
+          fi
+
+  ui:
+    name: page
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-unknown-unknown
+      - name: Install trunk
+        run: |
+          curl -sSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /usr/local/bin
+      - run: trunk build --release
+        working-directory: ui

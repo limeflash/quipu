@@ -1,0 +1,209 @@
+//! Japanese. `(English text, translation)`; a text that is not here shows in
+//! English. Keep the `{name}` parts of a text as they are.
+
+pub const TABLE: &[(&str, &str)] = &[
+    // Shared by several of these screens.
+    ("All", "すべて"),
+    ("Close", "閉じる"),
+    ("Project", "プロジェクト"),
+    ("Show more", "さらに表示"),
+    ("Not available yet", "まだ利用できません"),
+    (
+        "A second opinion doubted this is worth keeping. It is still found, but ranked lower",
+        "セカンドオピニオンでは、保存する価値があるか疑わしいとされました。検索には出ますが、順位は下がります",
+    ),
+    ("About you", "あなたについて"),
+    // Records
+    ("{shown} shown of {total}", "{total} 件中 {shown} 件を表示"),
+    ("{n} found", "{n} 件見つかりました"),
+    ("Filter by kind", "種類で絞り込み"),
+    ("Every project", "すべてのプロジェクト"),
+    ("Show out of date", "古い記録も表示"),
+    (
+        "0 match every word. {n} match only some and rank lower",
+        "すべての語を含む記録はありません。一部の語だけ一致する {n} 件は下位に表示します",
+    ),
+    ("doubted", "要確認"),
+    ("by hand", "手動"),
+    (
+        "Nothing matches. Try fewer words",
+        "一致するものがありません。語を減らしてみてください",
+    ),
+    (
+        "No records yet. They appear after the first session is captured and compressed",
+        "記録はまだありません。最初のセッションが取り込まれ、圧縮されると表示されます",
+    ),
+    (
+        "No records match these filters",
+        "この条件に一致する記録はありません",
+    ),
+    ("Search every project", "すべてのプロジェクトを検索"),
+    ("Clear the search", "検索をクリア"),
+    // Record
+    ("Goal", "目的"),
+    ("Discoveries", "発見"),
+    ("Accomplished", "完了したこと"),
+    ("Next steps", "次のステップ"),
+    ("Files", "ファイル"),
+    ("Why", "理由"),
+    ("Where", "場所"),
+    ("Learned", "学び"),
+    ("Replaced by #{id}", "#{id} に置き換えられました"),
+    (
+        "Same fact recorded again, {n} time|Same fact recorded again, {n} times",
+        "同じ事実が再び記録されました（{n} 回）",
+    ),
+    (
+        "Written by hand with quipu add",
+        "quipu add で手動で書き込み",
+    ),
+    ("Captured from session {id}", "セッション {id} から取り込み"),
+    ("Replaced #{id}", "#{id} を置き換えました"),
+    ("[ HISTORY ]", "[ 履歴 ]"),
+    ("[ IN MEMORY ]", "[ メモリ内 ]"),
+    ("One of {n} in {project}", "{project} の {n} 件のうちの1件"),
+    ("See on the map →", "マップで見る →"),
+    (
+        "Left out of the session-start block because it was replaced",
+        "置き換えられたため、セッション開始ブロックには含まれません",
+    ),
+    (
+        "Left out of the session-start block because it is doubted",
+        "要確認のため、セッション開始ブロックには含まれません",
+    ),
+    (
+        "Listed first in the session-start block of every project, as a title",
+        "すべてのプロジェクトのセッション開始ブロックの先頭に、タイトルとして載ります",
+    ),
+    (
+        "No session-start block lists it: it belongs to no repository",
+        "どのリポジトリにも属さないため、どのセッション開始ブロックにも載りません",
+    ),
+    (
+        "Can be listed in the session-start block of {project}, as a title, while it is among the newest",
+        "最新の記録に含まれている間は、{project} のセッション開始ブロックにタイトルとして載ることがあります",
+    ),
+    ("Record", "記録"),
+    ("Previous record", "前の記録"),
+    ("Next record", "次の記録"),
+    ("{at} of {of}", "{at} / {of}"),
+    ("Out of date. Replaced by", "古くなりました。置き換え先："),
+    (
+        "[ MEMORY TEXT, SHOWN AS WRITTEN ]",
+        "[ メモリの本文（そのまま表示） ]",
+    ),
+    ("words", "語数"),
+    ("seen ×{n}", "出現 ×{n}"),
+    (
+        "rests on {n} event|rests on {n} events",
+        "{n} 件のイベントに基づく",
+    ),
+    ("replaces #{id}", "#{id} を置き換え"),
+    ("Edit", "編集"),
+    ("Mark replaced", "置き換え済みにする"),
+    ("Copy id", "IDをコピー"),
+    ("Delete", "削除"),
+    // Sessions
+    ("Today", "今日"),
+    ("Sun", "日"),
+    ("Mon", "月"),
+    ("Tue", "火"),
+    ("Wed", "水"),
+    ("Thu", "木"),
+    ("Fri", "金"),
+    ("Sat", "土"),
+    ("running", "実行中"),
+    ("waiting", "待機中"),
+    ("done", "完了"),
+    ("parked", "保留"),
+    (
+        "Last 7 days. One square is one hour",
+        "直近7日間。1マスが1時間です",
+    ),
+    ("this machine", "このマシン"),
+    ("another machine", "別のマシン"),
+    ("{n} h", "{n} 時間"),
+    (
+        "{name}, {count} hours of sessions",
+        "{name}、セッションのあった時間：{count}",
+    ),
+    ("night", "夜"),
+    ("morning", "朝"),
+    ("day", "昼"),
+    ("evening", "夕方"),
+    ("[ NEWEST FIRST ]", "[ 新しい順 ]"),
+    ("Machine", "マシン"),
+    ("State", "状態"),
+    (
+        "No sessions yet. Install the hooks into an agent and start one",
+        "セッションはまだありません。エージェントにフックをインストールして、セッションを始めてください",
+    ),
+    (
+        "No sessions match these filters",
+        "この条件に一致するセッションはありません",
+    ),
+    ("Show all days", "すべての日を表示"),
+    ("{n} rec", "{n} 件"),
+    // Session
+    ("Session", "セッション"),
+    (
+        "Still running. It is summarised after the turn ends and the batch is compressed.",
+        "実行中です。ターンが終わり、バッチが圧縮された後に要約されます。",
+    ),
+    (
+        "Captured. It is waiting for a model to turn it into records.",
+        "取り込み済みです。モデルが記録にまとめるのを待っています。",
+    ),
+    (
+        "Failed three times and was set aside.",
+        "3回連続で失敗したため、保留にしました。",
+    ),
+    (
+        "The event timeline stays on this machine for 14 days. Viewing it is not built yet.",
+        "イベントのタイムラインはこのマシンに14日間保存されます。表示機能はまだありません。",
+    ),
+    ("[ RECORDS FROM THIS SESSION ]", "[ このセッションの記録 ]"),
+    // About you
+    (
+        "Agents get these in every project. Rules come first",
+        "エージェントはどのプロジェクトでもこれを受け取ります。ルールが先に並びます",
+    ),
+    (
+        "Nothing yet. Rules and facts about you are collected from what you tell agents",
+        "まだ何もありません。あなたについてのルールや事実は、エージェントに伝えた内容から集められます",
+    ),
+    ("[ RULES ]", "[ ルール ]"),
+    ("[ FACTS ]", "[ 事実 ]"),
+    // Projects
+    (
+        "{n} with records. They sync to this space's other machines",
+        "記録のあるプロジェクト：{n} 件。このスペースの他のマシンに同期されます",
+    ),
+    (
+        "{n} with records. None leave this machine, because no store is connected",
+        "記録のあるプロジェクト：{n} 件。ストレージが未接続のため、このマシンの外には出ません",
+    ),
+    ("Last written", "最終書き込み"),
+    ("Machines", "マシン"),
+    ("Sharing", "共有"),
+    ("No projects yet", "プロジェクトはまだありません"),
+    // Project card
+    ("sessions outside any repository", "リポジトリ外のセッション"),
+    ("[ CARD ]", "[ カード ]"),
+    (
+        "The card is built from the events of the last 14 days. It is not built yet",
+        "カードは直近14日間のイベントから作られます。まだ作られていません",
+    ),
+    ("{n} of {max} characters", "{n} / {max} 文字"),
+    (
+        "Nothing: this project has no records and nothing is known about you yet",
+        "なし：このプロジェクトには記録がなく、あなたについてもまだ何も分かっていません",
+    ),
+    (
+        "[ WHAT AN AGENT GETS AT SESSION START ]",
+        "[ セッション開始時にエージェントが受け取る内容 ]",
+    ),
+    ("Open records", "記録を開く"),
+    ("Keep on this machine only", "このマシンだけに保存"),
+    ("Merge with another key", "別のキーと統合"),
+];

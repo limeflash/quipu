@@ -1,0 +1,379 @@
+//! Project identity (docs/DESIGN.md §1.2).
+//!
+//! A project is one repository, identified across machines by its normalized
+//! `origin` URL: `host/owner/repo`. The last path segment alone is never the
+//! identity, so `work/api` and `personal/api` stay apart.
+//!
+//! Everything here is file reads; no `git` process is started, so the hook
+//! can afford it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Key {
+    /// `host/owner/repo`, lowercase.
+    Remote(String),
+    /// A repository without a usable remote: its root on this machine.
+    Local(PathBuf),
+    /// Not inside a repository.
+    None,
+}
+
+/// How far up to look for a repository.
+const MAX_DEPTH: usize = 40;
+
+pub fn key_for(dir: &Path) -> Key {
+    for level in dir.ancestors().take(MAX_DEPTH) {
+        // A folder that only holds its namesake repository, as
+        // `foundry/foundry` with notes and plans beside it, is that
+        // repository's: a session opened one level up still works on it.
+        let namesake = level.file_name().map(|name| level.join(name));
+        let (root, common) = match git_common_dir(level) {
+            Some(common) => (level.to_path_buf(), common),
+            None => match namesake.and_then(|n| Some((git_common_dir(&n)?, n))) {
+                Some((common, n)) => (n, common),
+                None => continue,
+            },
+        };
+        let url = fs::read_to_string(common.join("config"))
+            .ok()
+            .and_then(|c| origin_url(&c));
+        return match url.as_deref().and_then(normalize_remote) {
+            Some(key) => Key::Remote(key),
+            None => Key::Local(root),
+        };
+    }
+    Key::None
+}
+
+/// Whether `dir` is in a repository that `deny` refuses. Symlinks are
+/// resolved first, so a link into a repository is that repository.
+pub fn refused(dir: &Path, deny: &[String]) -> bool {
+    if deny.is_empty() {
+        return false;
+    }
+    let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let hit = |key: &str| deny.iter().any(|pattern| matches(pattern, key));
+    match key_for(&dir) {
+        Key::Remote(key) if hit(&key) => true,
+        // Every remote counts, not only `origin`: a work repository whose
+        // remote is called `upstream` is still a work repository.
+        Key::Remote(_) | Key::Local(_) => dir
+            .ancestors()
+            .take(MAX_DEPTH)
+            .find_map(git_common_dir)
+            .and_then(|common| fs::read_to_string(common.join("config")).ok())
+            .is_some_and(|config| {
+                remote_urls(&config)
+                    .iter()
+                    .filter_map(|url| normalize_remote(url))
+                    .any(|key| hit(&key))
+            }),
+        Key::None => false,
+    }
+}
+
+/// Every `url` of every `[remote "…"]` section.
+fn remote_urls(config: &str) -> Vec<String> {
+    let mut in_remote = false;
+    let mut out = Vec::new();
+    for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            let section: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            in_remote = section.to_ascii_lowercase().starts_with("[remote\"");
+        } else if in_remote
+            && let Some((name, value)) = line.split_once('=')
+            && name.trim().eq_ignore_ascii_case("url")
+        {
+            out.push(value.trim().trim_matches('"').to_string());
+        }
+    }
+    out
+}
+
+/// The directory holding the repository's shared `config`, following a
+/// worktree's `.git` file and `commondir`.
+fn git_common_dir(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    let meta = fs::metadata(&dot_git).ok()?;
+    let git_dir = if meta.is_dir() {
+        dot_git
+    } else {
+        let text = fs::read_to_string(&dot_git).ok()?;
+        root.join(text.lines().next()?.strip_prefix("gitdir:")?.trim())
+    };
+    match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(common) => Some(git_dir.join(common.trim())),
+        Err(_) => Some(git_dir),
+    }
+}
+
+/// The `url` of `[remote "origin"]` in a git config file.
+fn origin_url(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            let section: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            in_origin = section.eq_ignore_ascii_case("[remote\"origin\"]");
+        } else if in_origin
+            && let Some((name, value)) = line.split_once('=')
+            && name.trim().eq_ignore_ascii_case("url")
+        {
+            return Some(value.trim().trim_matches('"').to_string());
+        }
+    }
+    None
+}
+
+/// `git@github.com:Owner/Repo.git`, `https://user@github.com/owner/repo/`,
+/// `ssh://git@host:22/owner/repo` → `host/owner/repo`. A local path is not a
+/// shared identity and gives `None`.
+pub fn normalize_remote(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (authority, path) = if let Some((_, rest)) = url.split_once("://") {
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority.rsplit('@').next()?.split(':').next()?;
+        (host, path)
+    } else {
+        // scp-like: `user@host:path`. A plain path has no `host:` part.
+        let (authority, path) = url.split_once(':')?;
+        if authority.contains(['/', '\\']) || authority.len() < 2 {
+            return None;
+        }
+        (authority.rsplit('@').next()?, path)
+    };
+    let path = path.trim_matches('/');
+    let path = path
+        .strip_suffix(".git")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    if authority.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some(format!("{authority}/{path}").to_lowercase())
+}
+
+/// Whether `dir` is refused by the space, by its repository's remotes or by
+/// the folder it is in.
+pub fn fenced(dir: &Path, remotes: &[String], paths: &[String]) -> bool {
+    path_refused(dir, paths) || refused(dir, remotes)
+}
+
+/// A path as the fence compares it: symlinks resolved as far as the path
+/// exists, `\\?\` dropped, `/` between parts, lower case (over-refusing on a
+/// case-sensitive disk is the safe side), and split into its parts.
+fn path_parts(path: &Path) -> Vec<String> {
+    // The longest part that exists is resolved; the rest is kept as written
+    // (a file the agent is about to create does not exist yet).
+    let mut base = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let resolved = loop {
+        if let Ok(real) = fs::canonicalize(&base) {
+            break real;
+        }
+        match (base.file_name().map(|n| n.to_os_string()), base.parent()) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                base = parent.to_path_buf();
+            }
+            _ => break path.to_path_buf(),
+        }
+    };
+    let mut full = resolved;
+    for name in tail.into_iter().rev() {
+        full.push(name);
+    }
+    let text = full.to_string_lossy().replace('\\', "/").to_lowercase();
+    let text = text
+        .strip_prefix("//?/unc/")
+        .map(|rest| format!("//{rest}"))
+        .or_else(|| text.strip_prefix("//?/").map(str::to_string))
+        .unwrap_or(text);
+    text.split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether `dir` is inside a folder `deny` names. A pattern is a folder
+/// (`~/` for the home folder), and any of its parts may hold `*`:
+/// `C:\Users\me\code\acme*` refuses every folder starting so there.
+pub fn path_refused(dir: &Path, deny: &[String]) -> bool {
+    if deny.is_empty() {
+        return false;
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let here = path_parts(dir);
+    deny.iter().any(|pattern| {
+        let pattern = pattern.trim();
+        let written = match (
+            pattern.strip_prefix("~/").or(pattern.strip_prefix("~\\")),
+            &home,
+        ) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(pattern),
+        };
+        // A relative pattern would be read against wherever the hook runs.
+        if pattern.is_empty() || !written.is_absolute() {
+            return false;
+        }
+        let want = if pattern.contains('*') {
+            path_parts_plain(&written)
+        } else {
+            path_parts(&written)
+        };
+        !want.is_empty()
+            && want.len() <= here.len()
+            && want.iter().zip(&here).all(|(w, h)| matches(w, h))
+    })
+}
+
+/// The parts of a pattern with `*`, which cannot be resolved on disk: only
+/// the folders before its first `*` are.
+fn path_parts_plain(pattern: &Path) -> Vec<String> {
+    let mut fixed = PathBuf::new();
+    let mut rest: Vec<String> = Vec::new();
+    for part in pattern.components() {
+        let text = part.as_os_str().to_string_lossy().into_owned();
+        if rest.is_empty() && !text.contains('*') {
+            fixed.push(part);
+        } else {
+            rest.push(text.to_lowercase());
+        }
+    }
+    let mut parts = path_parts(&fixed);
+    parts.extend(rest);
+    parts
+}
+
+/// Glob match with `*` only, case-insensitive. Used for `deny_remotes`.
+pub fn matches(pattern: &str, key: &str) -> bool {
+    let pattern = pattern.to_lowercase();
+    let mut parts = pattern.split('*');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let Some(mut rest) = key.strip_prefix(first) else {
+        return false;
+    };
+    let mut last = first;
+    let mut wildcard = false;
+    for part in parts {
+        wildcard = true;
+        last = part;
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    if wildcard {
+        last.is_empty() || key.ends_with(last)
+    } else {
+        rest.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remotes_normalize_to_one_key() {
+        for url in [
+            "git@github.com:LimeFlash/Quipu.git",
+            "https://github.com/limeflash/quipu",
+            "https://user:pw@github.com/limeflash/quipu.git/",
+            "ssh://git@github.com:22/limeflash/quipu.git",
+            "  git://github.com/limeflash/quipu.git  ",
+        ] {
+            assert_eq!(
+                normalize_remote(url).as_deref(),
+                Some("github.com/limeflash/quipu"),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            normalize_remote("git@gitlab.work.example:team/sub/api.git").as_deref(),
+            Some("gitlab.work.example/team/sub/api")
+        );
+        for local in [
+            "/srv/git/repo.git",
+            "../other",
+            "C:\\repos\\x",
+            "",
+            "https://host/",
+        ] {
+            assert_eq!(normalize_remote(local), None, "{local}");
+        }
+    }
+
+    #[test]
+    fn globs() {
+        assert!(matches("github.com/acme/*", "github.com/acme/api"));
+        assert!(matches("GitHub.com/Acme/*", "github.com/acme/api"));
+        assert!(matches("*.work.example/*", "gitlab.work.example/team/api"));
+        assert!(matches("github.com/acme/api", "github.com/acme/api"));
+        assert!(matches("*", "anything/at/all"));
+        assert!(!matches("github.com/acme/*", "github.com/acme-labs/api"));
+        assert!(!matches("github.com/acme/api", "github.com/acme/api2"));
+        assert!(!matches("github.com/acme", "github.com/acme/api"));
+        assert!(!matches("*/secret", "github.com/a/secret-notes"));
+    }
+
+    #[test]
+    fn finds_the_repository_from_a_subdirectory_and_a_worktree() {
+        let base = std::env::temp_dir().join(format!(
+            "quipu-project-test-{}-{:x}",
+            std::process::id(),
+            crate::time::random_u64()
+        ));
+        let repo = base.join("repo");
+        fs::create_dir_all(repo.join(".git/worktrees/wt")).unwrap();
+        fs::create_dir_all(repo.join("src/deep")).unwrap();
+        fs::write(repo.join(".git/config"), "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = git@github.com:Owner/Repo.git\n\tfetch = +refs/heads/*\n").unwrap();
+        assert_eq!(
+            key_for(&repo.join("src/deep")),
+            Key::Remote("github.com/owner/repo".into())
+        );
+
+        let worktree = base.join("wt");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", repo.join(".git/worktrees/wt").display()),
+        )
+        .unwrap();
+        fs::write(repo.join(".git/worktrees/wt/commondir"), "../..\n").unwrap();
+        assert_eq!(
+            key_for(&worktree),
+            Key::Remote("github.com/owner/repo".into())
+        );
+
+        let bare = base.join("no-remote");
+        fs::create_dir_all(bare.join(".git")).unwrap();
+        fs::write(bare.join(".git/config"), "[core]\n").unwrap();
+        assert_eq!(key_for(&bare), Key::Local(bare.clone()));
+
+        // A folder without git whose namesake inside is a repository is that
+        // repository, and so is a folder beside it; another name is not.
+        let parent = base.join("mist");
+        fs::create_dir_all(parent.join("mist/.git")).unwrap();
+        fs::create_dir_all(parent.join("notes")).unwrap();
+        fs::create_dir_all(base.join("other/mist/.git")).unwrap();
+        fs::write(
+            parent.join("mist/.git/config"),
+            "[remote \"origin\"]\n\turl = https://github.com/Org/Mist.git\n",
+        )
+        .unwrap();
+        let mist = Key::Remote("github.com/org/mist".into());
+        assert_eq!(key_for(&parent), mist);
+        assert_eq!(key_for(&parent.join("notes")), mist);
+        assert_eq!(key_for(&base.join("other")), Key::None);
+        fs::remove_dir_all(&base).unwrap();
+    }
+}

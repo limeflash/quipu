@@ -1,0 +1,337 @@
+//! The record: the unit of memory (docs/DESIGN.md §1.3).
+//!
+//! A record is a sequence of immutable versions. The newest version by
+//! `(hlc, machine)` is the record; a tombstone is a version too. Applying
+//! versions is therefore idempotent and independent of order, which is what
+//! makes the log, compaction and sync simple.
+
+use crate::json::Value;
+
+/// The kinds a captured record may have.
+pub const KINDS: [&str; 11] = [
+    "decision",
+    "architecture",
+    "bugfix",
+    "feature",
+    "refactor",
+    "config",
+    "pattern",
+    "discovery",
+    "learning",
+    "preference",
+    "user_fact",
+];
+/// Kinds that are about the person, not about a project. They live in the
+/// user scope and are visible from every project of the space.
+pub const USER_KINDS: [&str; 2] = ["preference", "user_fact"];
+/// The project key under which records about the person are kept. It has no
+/// slash, so it cannot be the key of a repository.
+pub const USER_SCOPE: &str = "@user";
+/// Kinds that describe something revised over time, and so may carry a
+/// topic key.
+pub const EVOLVING: [&str; 5] = [
+    "decision",
+    "architecture",
+    "config",
+    "pattern",
+    "preference",
+];
+/// The kind of a session's summary. Not in [`KINDS`]: a model does not
+/// write one as a record, the drain makes it from the reply's summary.
+pub const SUMMARY: &str = "summary";
+/// Origin of a record the drain wrote from captured events.
+pub const CAPTURED: &str = "captured";
+/// Origin of a record written by hand (`quipu add`). The drain never
+/// overwrites one.
+pub const BY_HAND: &str = "agent";
+
+/// The first eight hex digits of an id: how a record is named to a model
+/// and to a person. Six are enough to find it again ([`MIN_ID_PREFIX`]).
+pub fn short_id(id: u128) -> String {
+    id_hex(id)[..8].to_string()
+}
+
+/// The fewest hex digits that name a record.
+pub const MIN_ID_PREFIX: usize = 6;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Version {
+    pub id: u128,
+    /// Hybrid logical clock: wall-clock milliseconds, never going back.
+    pub hlc: u64,
+    pub machine: u64,
+    pub kind: String,
+    /// `captured`, `agent`, `imported` or `derived`.
+    pub origin: String,
+    /// Project key (`host/owner/repo`), or empty for no project.
+    pub project: String,
+    pub session: String,
+    pub title: String,
+    pub what: String,
+    pub why: String,
+    pub place: String,
+    pub learned: String,
+    pub keywords: Vec<String>,
+    pub topic_key: String,
+    pub sources: Vec<String>,
+    pub supersedes: Vec<u128>,
+    /// How many times the same fact was recorded again.
+    pub seen: u32,
+    pub deleted: bool,
+    /// A second opinion doubted that this record is worth keeping (see
+    /// `worth`). It is kept and can be found, but ranks lower and is left
+    /// out of the session-start block: the doubt is wrong about one useful
+    /// record in twenty, and a mark can be ignored where a deletion cannot.
+    pub weak: bool,
+    /// The lowest level of what the record was made from (see `trust`):
+    /// `external`, `user`, or empty for local work.
+    pub trust: String,
+    /// The version of this record its writer had before it and replaced:
+    /// that version's `(hlc, machine)`. `None` for a first version, and for
+    /// versions written before this was recorded. It is what tells a
+    /// correction from two edits made without knowing of each other.
+    pub based_on: Option<(u64, u64)>,
+}
+
+impl Version {
+    /// What names one version among all versions of all records' ids.
+    pub fn identity(&self) -> (u64, u64) {
+        (self.hlc, self.machine)
+    }
+
+    pub fn newer_than(&self, other: &Version) -> bool {
+        (self.hlc, self.machine) > (other.hlc, other.machine)
+    }
+
+    /// The text of the body fields, for previews and for the index.
+    pub fn body(&self) -> String {
+        [&self.what, &self.why, &self.place, &self.learned]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn to_json(&self) -> Value {
+        let s = |v: &str| Value::Str(v.to_string());
+        let list =
+            |items: &[String]| Value::Arr(items.iter().map(|i| Value::Str(i.clone())).collect());
+        let mut m = vec![
+            ("id".to_string(), Value::Str(id_hex(self.id))),
+            ("hlc".to_string(), Value::Num(self.hlc as f64)),
+            (
+                "machine".to_string(),
+                Value::Str(format!("{:016x}", self.machine)),
+            ),
+            ("kind".to_string(), s(&self.kind)),
+            ("origin".to_string(), s(&self.origin)),
+        ];
+        // Empty fields are left out: most records use only some of them.
+        for (key, value) in [
+            ("project", &self.project),
+            ("session", &self.session),
+            ("title", &self.title),
+            ("what", &self.what),
+            ("why", &self.why),
+            ("where", &self.place),
+            ("learned", &self.learned),
+            ("topic_key", &self.topic_key),
+        ] {
+            if !value.is_empty() {
+                m.push((key.to_string(), s(value)));
+            }
+        }
+        if !self.keywords.is_empty() {
+            m.push(("keywords".to_string(), list(&self.keywords)));
+        }
+        if !self.sources.is_empty() {
+            m.push(("sources".to_string(), list(&self.sources)));
+        }
+        if !self.supersedes.is_empty() {
+            m.push((
+                "supersedes".to_string(),
+                Value::Arr(
+                    self.supersedes
+                        .iter()
+                        .map(|id| Value::Str(id_hex(*id)))
+                        .collect(),
+                ),
+            ));
+        }
+        if self.seen > 0 {
+            m.push(("seen".to_string(), Value::Num(f64::from(self.seen))));
+        }
+        if self.deleted {
+            m.push(("deleted".to_string(), Value::Bool(true)));
+        }
+        if self.weak {
+            m.push(("weak".to_string(), Value::Bool(true)));
+        }
+        if !self.trust.is_empty() {
+            m.push(("trust".to_string(), Value::Str(self.trust.clone())));
+        }
+        if let Some((hlc, machine)) = self.based_on {
+            m.push((
+                "base".to_string(),
+                Value::Str(format!("{hlc}-{machine:016x}")),
+            ));
+        }
+        Value::Obj(m)
+    }
+
+    pub fn from_json(v: &Value) -> Option<Version> {
+        let text = |key: &str| v.str_at(key).unwrap_or("").to_string();
+        let list = |key: &str| -> Vec<String> {
+            v.get(key)
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let num = |key: &str| match v.get(key) {
+            Some(Value::Num(n)) if *n >= 0.0 => Some(*n),
+            _ => None,
+        };
+        Some(Version {
+            id: parse_id(v.str_at("id")?)?,
+            hlc: num("hlc")? as u64,
+            machine: u64::from_str_radix(v.str_at("machine")?, 16).ok()?,
+            kind: text("kind"),
+            origin: text("origin"),
+            project: text("project"),
+            session: text("session"),
+            title: text("title"),
+            what: text("what"),
+            why: text("why"),
+            place: text("where"),
+            learned: text("learned"),
+            keywords: list("keywords"),
+            topic_key: text("topic_key"),
+            sources: list("sources"),
+            supersedes: list("supersedes")
+                .iter()
+                .filter_map(|id| parse_id(id))
+                .collect(),
+            seen: num("seen").unwrap_or(0.0) as u32,
+            deleted: v.get("deleted") == Some(&Value::Bool(true)),
+            weak: v.get("weak") == Some(&Value::Bool(true)),
+            trust: text("trust"),
+            based_on: v.str_at("base").and_then(|base| {
+                let (hlc, machine) = base.split_once('-')?;
+                Some((hlc.parse().ok()?, u64::from_str_radix(machine, 16).ok()?))
+            }),
+        })
+    }
+}
+
+pub fn id_hex(id: u128) -> String {
+    format!("{id:032x}")
+}
+
+pub fn parse_id(text: &str) -> Option<u128> {
+    (text.len() == 32)
+        .then(|| u128::from_str_radix(text, 16).ok())
+        .flatten()
+}
+
+/// FNV-1a, 64 bits. A checksum and fingerprint, not a security boundary.
+pub fn fnv64(seed: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325 ^ seed, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+pub fn random_id() -> u128 {
+    (u128::from(crate::time::random_u64()) << 64) | u128::from(crate::time::random_u64())
+}
+
+/// The id of a keyed record — `(project, topic_key)`, a session summary, a
+/// card — derived from its key so that two machines writing the same key
+/// converge on one record (DESIGN.md §1.3).
+pub fn keyed_id(parts: &[&str]) -> u128 {
+    let mut joined = Vec::new();
+    for part in parts {
+        joined.extend_from_slice(part.as_bytes());
+        joined.push(0);
+    }
+    (u128::from(fnv64(0, &joined)) << 64) | u128::from(fnv64(0x9e37_79b9_7f4a_7c15, &joined))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json;
+
+    fn sample() -> Version {
+        Version {
+            id: 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef,
+            hlc: 1_795_427_887_123,
+            machine: u64::MAX - 5,
+            kind: "decision".into(),
+            origin: "captured".into(),
+            project: "github.com/limeflash/quipu".into(),
+            title: "Хук не делает fsync".into(),
+            what: "The hook writes with rename only.".into(),
+            keywords: vec!["fsync".into(), "spool".into()],
+            supersedes: vec![7],
+            seen: 2,
+            ..Version::default()
+        }
+    }
+
+    #[test]
+    fn json_round_trip_is_exact() {
+        let v = sample();
+        let text = json::to_string(&v.to_json());
+        assert_eq!(
+            Version::from_json(&json::parse(&text).unwrap()),
+            Some(v.clone())
+        );
+        assert!(!text.contains("\"why\""), "empty fields must be omitted");
+        let tomb = Version { deleted: true, ..v };
+        assert_eq!(Version::from_json(&tomb.to_json()), Some(tomb));
+    }
+
+    #[test]
+    fn order_is_by_clock_then_machine() {
+        let a = Version {
+            hlc: 5,
+            machine: 1,
+            ..Version::default()
+        };
+        let b = Version {
+            hlc: 5,
+            machine: 2,
+            ..Version::default()
+        };
+        let c = Version {
+            hlc: 6,
+            machine: 0,
+            ..Version::default()
+        };
+        assert!(b.newer_than(&a) && c.newer_than(&b) && !a.newer_than(&a));
+    }
+
+    #[test]
+    fn keyed_ids_are_stable_and_distinct() {
+        // The same on every machine and in every build: two machines that
+        // write the same topic must land on the same record.
+        assert_eq!(
+            id_hex(keyed_id(&["p", "decision/x"])),
+            "5cdb49b9e0700004aa3c89ac9053ca9b"
+        );
+        assert_ne!(
+            keyed_id(&["p", "decision/x"]),
+            keyed_id(&["p", "decision/y"])
+        );
+        assert_ne!(keyed_id(&["ab", "c"]), keyed_id(&["a", "bc"]));
+        assert_eq!(parse_id(&id_hex(42)), Some(42));
+        assert_eq!(parse_id("zz"), None);
+    }
+}

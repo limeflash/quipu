@@ -1,0 +1,40 @@
+/* The look of docs/UI.md's design, as plain classes. Colors:
+   ground #0E0F11, card #17181B, line #232428, hover #1E1F23,
+   text #F2F2F3, second #9A9BA1, third #85868C. */
+/* Geist and Geist Mono (SIL Open Font License, fonts/OFL.txt), served from
+   this folder: the page loads nothing from outside. One variable file each. */
+@font-face{font-family:'Geist';src:url('fonts/Geist.woff2') format('woff2');font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:'Geist Mono';src:url('fonts/GeistMono.woff2') format('woff2');font-weight:100 900;font-style:normal;font-display:swap}
+html,body{margin:0;background:#0E0F11}
+body{color:#F2F2F3;font-family:'Geist',system-ui,-apple-system,'Segoe UI',sans-serif;font-size:13px;line-height:20px}
+a{color:#9A9BA1;text-decoration:none}a:hover{color:#F2F2F3}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+button:disabled{cursor:default;opacity:.5}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:1px solid #85868C;outline-offset:2px;border-radius:6px}
+.t2{color:#9A9BA1}.t3{color:#85868C}
+.mono{font-family:'Geist Mono',ui-monospace,'SF Mono',Menlo,Consolas,monospace}
+.tag{font-family:'Geist Mono',ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:12px;color:#85868C}
+.card{background:#17181B;border:1px solid #232428;border-radius:14px}
+.row{transition:background .18s cubic-bezier(.2,.7,.2,1)}.row:hover{background:#1E1F23}
+.btn{height:32px;padding:0 14px;border-radius:8px;background:#26272C;color:#F2F2F3;font-weight:500;transition:background .18s cubic-bezier(.2,.7,.2,1)}.btn:hover{background:#303136}
+.modal{animation:pop .28s cubic-bezier(.2,.7,.2,1) both}.fade{animation:fade .2s linear both}
+select.sel{-webkit-appearance:none;appearance:none;height:24px;padding:0 8px;border:0;border-radius:6px;background:#232428;color:#F2F2F3;font:inherit;font-size:12px;cursor:pointer}
+mark{background:rgba(245,197,24,.24);color:#fff;border-radius:3px;padding:0 1px}
+@keyframes pop{from{opacity:0;transform:translateY(14px) scale(.98)}}@keyframes fade{from{opacity:0}}
+kbd{font:500 11px 'Geist Mono',ui-monospace,monospace;color:#9A9BA1;padding:1px 5px;border:1px solid #303136;border-bottom-width:2px;border-radius:5px}
+code{font:12px 'Geist Mono',ui-monospace,monospace;color:#F2F2F3;background:#26272C;border-radius:4px;padding:1px 5px}
+.secret{font:11px 'Geist Mono',ui-monospace,monospace;color:#9A9BA1;background:#232428;border-radius:4px;padding:1px 5px}
+.pre{white-space:pre-wrap;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-width:760px){.shell-nav{display:none!important}.shell-main{padding:8px 12px 24px!important}}
+input[type=range]{-webkit-appearance:none;appearance:none;height:16px;margin:0;background:none;cursor:ew-resize}
+input[type=range]::-webkit-slider-runnable-track{height:2px;background:#303136;border-radius:1px}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;margin-top:-4px;border-radius:2px;background:#F2F2F3}
+input[type=range]::-moz-range-track{height:2px;background:#303136}
+input[type=range]::-moz-range-thumb{width:10px;height:10px;border:0;border-radius:2px;background:#F2F2F3}
+.px{border-radius:1.5px;animation:lit .55s cubic-bezier(.2,.7,.2,1) backwards;transition:transform 1s cubic-bezier(.2,.7,.2,1),opacity 1s cubic-bezier(.2,.7,.2,1)}
+@keyframes lit{0%{opacity:0;background:#fff}15%{opacity:1;background:#fff;box-shadow:0 0 8px #fff}}
+/* The design draws these three screens for a wide window only. In a narrow
+   one their grids fall to one column and the rows of pills wrap. */
+@media (max-width:760px){.fold{grid-template-columns:minmax(0,1fr)!important}.fold-link{padding:8px 0}.step-row{grid-template-columns:26px minmax(0,1fr)!important}.step-row>:nth-child(3){grid-column:2}.step-head{padding-left:20px!important}.step-head>:nth-child(2){display:none!important}.wrap-narrow{flex-wrap:wrap}}
+.icn{width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:#9A9BA1;transition:background .15s,color .15s}.icn:hover:not(:disabled){background:#26272C;color:#F2F2F3}.icn:disabled{color:#3A3B41;cursor:default}.rmi:hover:not(:disabled){color:#FF6B6B;background:rgba(255,107,107,.1)}

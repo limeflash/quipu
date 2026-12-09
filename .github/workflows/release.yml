@@ -1,0 +1,114 @@
+name: Release
+
+# A tag `v*` builds the program for macOS and Windows, packs each with the
+# page, publishes them with their SHA-256 sums and a signed record of how
+# they were built, and has VirusTotal scan every file.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-unknown-unknown
+      - run: curl -sSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /usr/local/bin
+      - run: trunk build --release
+        working-directory: ui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: page
+          path: ui/dist
+
+  build:
+    needs: page
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            name: macos-universal
+          - os: windows-latest
+            name: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo test --release
+      - uses: actions/download-artifact@v4
+        with:
+          name: page
+          path: stage/quipu/ui
+      - name: Build (macOS, Apple silicon and Intel in one file)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          lipo -create -output stage/quipu/quipu \
+            target/aarch64-apple-darwin/release/quipu target/x86_64-apple-darwin/release/quipu
+          codesign --force --sign - stage/quipu/quipu
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release
+          cp target/release/quipu.exe stage/quipu/
+      - name: Pack
+        shell: bash
+        run: |
+          cp README.md LICENSE-MIT LICENSE-APACHE stage/quipu/
+          cd stage
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a "../quipu-${{ matrix.name }}.zip" quipu >/dev/null
+          else
+            tar -czf "../quipu-${{ matrix.name }}.tar.gz" quipu
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: quipu-${{ matrix.name }}.*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: SHA-256 sums
+        working-directory: out
+        run: sha256sum quipu-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      # A signed statement that these files were built by this workflow from
+      # this commit: `gh attestation verify <file> --repo limeflash/quipu`.
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: out/quipu-*
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" \
+            --title "Quipu $GITHUB_REF_NAME" --generate-notes \
+            --notes "Check a download: compare it with SHA256SUMS.txt, or run \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
+      # Every file goes to VirusTotal and the links to the reports are added
+      # to the release notes. Needs the repository secret VT_API_KEY.
+      - name: VirusTotal
+        if: ${{ env.VT_API_KEY != '' }}
+        uses: crazy-max/ghaction-virustotal@v4
+        with:
+          vt_api_key: ${{ secrets.VT_API_KEY }}
+          github_token: ${{ github.token }}
+          update_release_body: true
+          files: |
+            out/quipu-*

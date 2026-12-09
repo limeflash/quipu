@@ -1,0 +1,1663 @@
+//! The model chain (docs/DESIGN.md §9).
+//!
+//! A chain is an ordered list of backends: the first is the main one, the
+//! rest are backups. A call goes to the first backend that is allowed to
+//! take it. What a backend answered is checked by the caller; a reply that
+//! does not pass is sent back once with the reason, and then the next
+//! backend is tried.
+//!
+//! Failures are classified, and each class has its own consequence
+//! (docs/engram.md §3.4): a quota error backs off with doubling delays,
+//! a retired model is switched off until the configuration changes, an
+//! authentication error blocks the whole provider for this call, a network
+//! error is retried soon. State is kept in a small file so that every
+//! process honours the same back-off.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::json::{self, Value};
+
+const CALL_TIMEOUT: Duration = Duration::from_secs(180);
+const HOUR: u64 = 3600;
+const QUOTA_FIRST_BLOCK: u64 = 900;
+const QUOTA_MAX_BLOCK: u64 = 7200;
+const AUTH_BLOCK: u64 = 3600;
+const TRANSIENT_BLOCK: u64 = 120;
+/// A model its provider says is gone is left alone for a day, not for good:
+/// the verdict is read from an error message and can be wrong.
+const RETIRED_BLOCK: u64 = 86_400;
+const STATE_FILE: &str = "state/chain.json";
+
+pub struct Reply {
+    pub text: String,
+    /// All input tokens, cached ones included.
+    pub input_tokens: u64,
+    /// The part of the input the provider served from its cache.
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// 429, "usage limit": back off, doubling.
+    Quota,
+    /// 404/410, "model not found": off until the configuration changes.
+    Retired,
+    /// 401/403, not signed in: the provider is skipped.
+    Auth,
+    /// Network, 5xx, timeout: try again soon.
+    Transient,
+    /// The backend answered, but with nothing usable.
+    Output,
+}
+
+#[derive(Debug)]
+pub struct Failure {
+    pub class: Class,
+    pub message: String,
+}
+
+impl Failure {
+    fn new(class: Class, message: impl Into<String>) -> Failure {
+        let message: String = message.into();
+        Failure {
+            class,
+            message: message.chars().take(300).collect(),
+        }
+    }
+}
+
+pub trait Backend {
+    /// Unique in a chain, e.g. `ollama:deepseek-v4.1-flash`.
+    fn name(&self) -> &str;
+    /// Backends of one provider share credentials.
+    fn provider(&self) -> &str;
+    /// Calls allowed per hour; 0 for no limit.
+    fn hourly_limit(&self) -> usize {
+        0
+    }
+    fn call(&self, system: &str, user: &str) -> Result<Reply, Failure>;
+}
+
+#[derive(Debug, PartialEq)]
+pub struct NoAnswer {
+    pub why: String,
+    /// True when at least one backend answered but the answer was unusable:
+    /// the request, not the chain, is the likely problem. False when no
+    /// backend could be reached at all.
+    pub replied: bool,
+}
+
+/// What one completed call cost.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Call {
+    pub backend: String,
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+    /// Model requests made, repairs and failed backends included.
+    pub attempts: u32,
+    pub ms: u64,
+    /// Something about this call worth a line in the call log: why a reply
+    /// was sent back for repair (a repair costs the whole prompt again), or
+    /// what the caller let pass.
+    pub note: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+struct BackendState {
+    blocked_until: u64,
+    strikes: u32,
+    disabled: bool,
+    last_error: String,
+    /// Times of the calls of the last hour.
+    calls: Vec<u64>,
+}
+
+pub struct Chain {
+    backends: Vec<Box<dyn Backend>>,
+    state_path: PathBuf,
+}
+
+impl Chain {
+    pub fn new(backends: Vec<Box<dyn Backend>>, space_dir: &Path) -> Chain {
+        Chain {
+            backends,
+            state_path: space_dir.join(STATE_FILE),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.backends.is_empty()
+    }
+
+    fn load(&self) -> HashMap<String, BackendState> {
+        let mut out = HashMap::new();
+        let Some(Value::Obj(members)) = fs::read_to_string(&self.state_path)
+            .ok()
+            .and_then(|t| json::parse(&t).ok())
+        else {
+            return out;
+        };
+        for (name, v) in members {
+            let num = |key: &str| v.num_at(key).unwrap_or(0);
+            out.insert(
+                name,
+                BackendState {
+                    blocked_until: num("blocked_until"),
+                    strikes: num("strikes") as u32,
+                    disabled: v.get("disabled") == Some(&Value::Bool(true)),
+                    last_error: v.str_at("last_error").unwrap_or("").to_string(),
+                    calls: v
+                        .get("calls")
+                        .and_then(Value::as_array)
+                        .map(|c| {
+                            c.iter()
+                                .filter_map(|n| {
+                                    if let Value::Num(n) = n {
+                                        Some(*n as u64)
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                },
+            );
+        }
+        out
+    }
+
+    /// Written whole and renamed. Two processes saving at once: the last one
+    /// wins, which loses at most one back-off and is accepted.
+    fn save(&self, state: &HashMap<String, BackendState>) {
+        let mut members: Vec<(String, Value)> = state
+            .iter()
+            .map(|(name, s)| {
+                let fields = vec![
+                    (
+                        "blocked_until".to_string(),
+                        Value::Num(s.blocked_until as f64),
+                    ),
+                    ("strikes".to_string(), Value::Num(f64::from(s.strikes))),
+                    ("disabled".to_string(), Value::Bool(s.disabled)),
+                    ("last_error".to_string(), Value::Str(s.last_error.clone())),
+                    (
+                        "calls".to_string(),
+                        Value::Arr(s.calls.iter().map(|&t| Value::Num(t as f64)).collect()),
+                    ),
+                ];
+                (name.clone(), Value::Obj(fields))
+            })
+            .collect();
+        members.sort_by(|a, b| a.0.cmp(&b.0));
+        let Some(dir) = self.state_path.parent() else {
+            return;
+        };
+        let tmp = dir.join(format!(
+            ".chain-{}-{:x}.tmp",
+            std::process::id(),
+            crate::time::random_u64()
+        ));
+        if fs::create_dir_all(dir).is_ok()
+            && crate::newfile::write_private(&tmp, &json::to_string(&Value::Obj(members))).is_ok()
+            && fs::rename(&tmp, &self.state_path).is_err()
+        {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+
+    /// Sends one request through the chain. `check` turns a reply into a
+    /// value or says why it is unusable. `Err` carries why no backend could
+    /// answer; nothing was lost and the caller should try again later.
+    pub fn complete<T>(
+        &self,
+        system: &str,
+        user: &str,
+        now: u64,
+        check: &dyn Fn(&str) -> Result<T, String>,
+    ) -> Result<(T, Call), NoAnswer> {
+        let mut state = self.load();
+        let mut call = Call::default();
+        let mut reasons = Vec::new();
+        let mut no_auth: Vec<String> = Vec::new();
+        let mut replied = false;
+        let started = Instant::now();
+
+        for backend in &self.backends {
+            let name = backend.name();
+            let st = state.entry(name.to_string()).or_default();
+            st.calls.retain(|&t| t + HOUR > now);
+            if st.disabled {
+                if st.blocked_until > now {
+                    reasons.push(format!("{name}: switched off ({})", st.last_error));
+                    continue;
+                }
+                // A day has passed: what looked gone for good may have been
+                // a wrong guess from an error text. Try it once more.
+                st.disabled = false;
+            }
+            if no_auth.iter().any(|p| p == backend.provider()) {
+                continue;
+            }
+            let limit = backend.hourly_limit();
+            if limit > 0 && st.calls.len() >= limit {
+                st.blocked_until = st
+                    .blocked_until
+                    .max(st.calls.iter().min().copied().unwrap_or(now) + HOUR);
+            }
+            if st.blocked_until > now {
+                reasons.push(format!(
+                    "{name}: waiting {} min",
+                    (st.blocked_until - now).div_ceil(60)
+                ));
+                continue;
+            }
+
+            let mut prompt = user.to_string();
+            for round in 0..2 {
+                call.attempts += 1;
+                st.calls.push(now);
+                let problem = match backend.call(system, &prompt) {
+                    Ok(reply) => {
+                        replied = true;
+                        call.input_tokens += reply.input_tokens;
+                        call.cached_tokens += reply.cached_tokens;
+                        call.output_tokens += reply.output_tokens;
+                        match check(&reply.text) {
+                            Ok(value) => {
+                                st.strikes = 0;
+                                st.last_error.clear();
+                                call.backend = name.to_string();
+                                call.ms = started.elapsed().as_millis() as u64;
+                                self.save(&state);
+                                return Ok((value, call));
+                            }
+                            Err(reason) => reason,
+                        }
+                    }
+                    Err(failure) if failure.class == Class::Output => failure.message,
+                    Err(failure) => {
+                        st.last_error.clone_from(&failure.message);
+                        match failure.class {
+                            Class::Quota => {
+                                st.strikes += 1;
+                                st.blocked_until = now
+                                    + (QUOTA_FIRST_BLOCK << (st.strikes - 1).min(8))
+                                        .min(QUOTA_MAX_BLOCK);
+                            }
+                            Class::Retired => {
+                                st.disabled = true;
+                                st.blocked_until = now + RETIRED_BLOCK;
+                            }
+                            Class::Auth => {
+                                st.blocked_until = now + AUTH_BLOCK;
+                                no_auth.push(backend.provider().to_string());
+                            }
+                            Class::Transient | Class::Output => {
+                                st.blocked_until = now + TRANSIENT_BLOCK
+                            }
+                        }
+                        reasons.push(format!("{name}: {}", failure.message));
+                        break;
+                    }
+                };
+                // An unusable reply is not the backend's fault: no penalty,
+                // one repair round, then the next backend.
+                if round == 0 {
+                    call.note = problem.clone();
+                    prompt = format!(
+                        "{user}\n\n## Your previous reply was rejected\n{problem}\nReply again with one JSON object and nothing else."
+                    );
+                } else {
+                    reasons.push(format!("{name}: unusable reply ({problem})"));
+                }
+            }
+        }
+        self.save(&state);
+        let why = if reasons.is_empty() {
+            "no model is configured for this space".to_string()
+        } else {
+            reasons.join("; ")
+        };
+        Err(NoAnswer { why, replied })
+    }
+
+    /// Sends one small fixed request to every backend, ignoring back-off
+    /// and budgets: a check of credentials and model names. Returns, per
+    /// backend, its latency and token counts or why it failed.
+    pub fn probe(
+        &self,
+        check: &dyn Fn(&str) -> Result<(), String>,
+    ) -> Vec<(String, Result<Call, String>)> {
+        let system = "Reply with one JSON object and nothing else: {\"records\": []}";
+        self.backends
+            .iter()
+            .map(|b| {
+                let started = Instant::now();
+                let result = match b.call(
+                    system,
+                    "This is a connection test. There is nothing to record.",
+                ) {
+                    Ok(reply) => check(&reply.text)
+                        .map(|()| {
+                            // It answered: whatever kept it out of the chain is
+                            // over, and `status` should say so.
+                            let mut state = self.load();
+                            if state.remove(b.name()).is_some() {
+                                self.save(&state);
+                            }
+                        })
+                        .map(|()| Call {
+                            backend: b.name().to_string(),
+                            input_tokens: reply.input_tokens,
+                            cached_tokens: reply.cached_tokens,
+                            output_tokens: reply.output_tokens,
+                            attempts: 1,
+                            ms: started.elapsed().as_millis() as u64,
+                            note: String::new(),
+                        }),
+                    Err(failure) => Err(format!("{:?}: {}", failure.class, failure.message)),
+                };
+                (b.name().to_string(), result)
+            })
+            .collect()
+    }
+
+    /// Whether some backend could be called right now. A chain with every
+    /// backend waiting or switched off writes nothing, like an empty one.
+    pub fn any_ready(&self, now: u64) -> bool {
+        let state = self.load();
+        self.backends
+            .iter()
+            .any(|b| state.get(b.name()).is_none_or(|st| st.blocked_until <= now))
+    }
+
+    /// Switches a backend off by hand (until switched on again), or on. A
+    /// model that was switched off because it answered "gone" is switched on
+    /// by the same call.
+    pub fn switch(&self, name: &str, on: bool) {
+        let mut state = self.load();
+        let st = state.entry(name.to_string()).or_default();
+        if on {
+            st.disabled = false;
+            st.blocked_until = 0;
+            st.strikes = 0;
+            st.last_error.clear();
+        } else {
+            st.disabled = true;
+            // Far enough that it stays off; the day-long retry does not apply.
+            st.blocked_until = 4_102_444_800; // 2100-01-01
+            st.last_error = "switched off by hand".to_string();
+        }
+        self.save(&state);
+    }
+
+    /// Each backend's place in the chain and condition, main first.
+    pub fn report(&self, now: u64) -> Vec<Standing> {
+        let state = self.load();
+        self.backends
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let st = state.get(b.name()).cloned().unwrap_or_default();
+                let blocked = st.blocked_until > now;
+                Standing {
+                    name: b.name().to_string(),
+                    role: if i == 0 {
+                        "main".to_string()
+                    } else {
+                        format!("backup {i}")
+                    },
+                    condition: match (blocked, st.disabled) {
+                        (true, true) => Condition::SwitchedOff,
+                        (true, false) => Condition::Waiting,
+                        (false, _) => Condition::Ready,
+                    },
+                    until: if blocked { st.blocked_until } else { 0 },
+                    detail: if blocked {
+                        st.last_error
+                    } else {
+                        String::new()
+                    },
+                    calls_this_hour: st.calls.iter().filter(|&&t| t + HOUR > now).count(),
+                    hourly_limit: b.hourly_limit(),
+                }
+            })
+            .collect()
+    }
+
+    /// One line per backend, for `quipu status`.
+    pub fn status(&self, now: u64) -> Vec<String> {
+        self.report(now)
+            .into_iter()
+            .map(|s| {
+                let condition = match s.condition {
+                    Condition::SwitchedOff => format!(
+                        "switched off for {} h: {}",
+                        (s.until - now).div_ceil(3600),
+                        s.detail
+                    ),
+                    Condition::Waiting => {
+                        format!("waiting {} min: {}", (s.until - now).div_ceil(60), s.detail)
+                    }
+                    Condition::Ready => "ready".to_string(),
+                };
+                let limit = if s.hourly_limit > 0 {
+                    format!("/{}", s.hourly_limit)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{}: {} — {condition}; {}{limit} calls this hour",
+                    s.role, s.name, s.calls_this_hour
+                )
+            })
+            .collect()
+    }
+}
+
+/// Whether a backend is asked now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Condition {
+    Ready,
+    /// A passing failure or a rate limit; tried again at `until`.
+    Waiting,
+    /// Its provider said the model is gone; tried again at `until`.
+    SwitchedOff,
+}
+
+/// One backend as [`Chain::report`] describes it.
+pub struct Standing {
+    pub name: String,
+    pub role: String,
+    pub condition: Condition,
+    /// Unix seconds; 0 when ready.
+    pub until: u64,
+    pub detail: String,
+    pub calls_this_hour: usize,
+    /// 0 for no limit.
+    pub hourly_limit: usize,
+}
+
+/// Runs a program with `input` on its stdin and a time limit. Returns the
+/// exit code (`None` if it was killed), stdout and stderr.
+pub(crate) fn run(
+    mut command: Command,
+    input: &[u8],
+    timeout: Duration,
+) -> std::io::Result<(Option<i32>, String, String)> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Its own process group, so that a time-out can end what it started
+    // too, and a signal meant for our caller does not end it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    // No console window of its own: a server or a hook that has none must
+    // not flash one for every request.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command.spawn()?;
+    let mut stdin = child.stdin.take();
+    let input = input.to_vec();
+    // Each pipe gets its own thread so a full pipe cannot stall the child.
+    // None of them is joined: a pipe can stay open in a grandchild long
+    // after the child is gone, and waiting for it would hang the drain.
+    std::thread::spawn(move || {
+        if let Some(mut pipe) = stdin.take() {
+            let _ = pipe.write_all(&input);
+        }
+    });
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            if let Some(pipe) = pipe {
+                let _ = pipe.take(MAX_OUTPUT).read_to_end(&mut text);
+            }
+            let _ = send.send(String::from_utf8_lossy(&text).into_owned());
+        });
+        receive
+    };
+    let out = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let started = Instant::now();
+    let code = loop {
+        if let Some(status) = child.try_wait()? {
+            break status.code();
+        }
+        if started.elapsed() > timeout {
+            kill_group(&mut child);
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    // What was written before the child ended is in the pipe already; a
+    // reader that is still waiting after this is waiting on someone else.
+    let text =
+        |pipe: std::sync::mpsc::Receiver<String>| pipe.recv_timeout(PIPE_GRACE).unwrap_or_default();
+    Ok((code, text(out), text(err)))
+}
+
+/// The most that is read from a child: no reply is near this, and a child
+/// that streams without end must not fill memory.
+const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
+/// How long a child's output is waited for once the child has ended.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// Ends a child and, where the system has process groups, everything it
+/// started.
+fn kill_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        // A negative id names the group, which `run` made the child lead.
+        if let Ok(pid) = i32::try_from(child.id()) {
+            unsafe { kill(-pid, SIGKILL) };
+        }
+    }
+    let _ = child.kill();
+}
+
+/// Guesses the class of a failure from what a command-line tool printed.
+fn classify(text: &str) -> Class {
+    let t = text.to_lowercase();
+    // A status code counts only as a number of its own: "429" inside a
+    // request id or a token count is not a rate limit.
+    let has = |words: &[&str]| {
+        words.iter().any(|w| {
+            if w.bytes().all(|b| b.is_ascii_digit()) {
+                t.split(|c: char| !c.is_ascii_digit()).any(|n| n == *w)
+            } else {
+                t.contains(w)
+            }
+        })
+    };
+    if has(&[
+        "usage limit",
+        "rate limit",
+        "quota",
+        "try again at",
+        "too many requests",
+        "429",
+    ]) {
+        Class::Quota
+    } else if has(&[
+        "model not found",
+        "unknown model",
+        "does not exist",
+        "not supported",
+        "invalid model",
+        "no such model",
+    ]) {
+        Class::Retired
+    } else if has(&[
+        "not logged in",
+        "please log in",
+        "/login",
+        "unauthorized",
+        "authenticat",
+        "oauth",
+        "invalid api key",
+        "401",
+        "403",
+    ]) {
+        Class::Auth
+    } else {
+        Class::Transient
+    }
+}
+
+/// How a command-line agent is started: a program and, when the agent is a
+/// script, the script as the program's first argument.
+struct Launch {
+    program: PathBuf,
+    script: Option<PathBuf>,
+}
+
+impl Launch {
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        if let Some(script) = &self.script {
+            command.arg(script);
+        }
+        command
+    }
+}
+
+/// Finds how to start an agent: the program a `program=` option names, else
+/// the name itself — except on Windows, where the name is looked up in
+/// `PATH` here. Windows starts only an `.exe` by bare name. An agent
+/// installed through npm is a `.cmd` shim that runs a script with node, and
+/// the shim is never started: it would put the prompt through the command
+/// interpreter. The script it names is run with node directly. If nothing
+/// is found the name is returned as it is, starting it fails, and the
+/// failure says to set `program=`.
+fn launch(name: &str, named: Option<&str>) -> Launch {
+    let plain = |program: PathBuf| Launch {
+        program,
+        script: None,
+    };
+    if let Some(path) = named {
+        return plain(PathBuf::from(path));
+    }
+    if !cfg!(windows) {
+        return plain(PathBuf::from(name));
+    }
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    let on_path = |file: &str| dirs.iter().map(|dir| dir.join(file)).find(|f| f.is_file());
+    if let Some(exe) = on_path(&format!("{name}.exe")) {
+        return plain(exe);
+    }
+    if let Some(shim) = on_path(&format!("{name}.cmd"))
+        && let Some(dir) = shim.parent()
+        && let Some(script) = fs::read_to_string(&shim)
+            .ok()
+            .and_then(|text| shim_script(&text).map(|relative| dir.join(relative)))
+            .filter(|script| script.is_file())
+    {
+        // The shim prefers a node beside itself, as npm's own does.
+        let beside = dir.join("node.exe");
+        let node = if beside.is_file() {
+            Some(beside)
+        } else {
+            on_path("node.exe")
+        };
+        if let Some(node) = node {
+            return Launch {
+                program: node,
+                script: Some(script),
+            };
+        }
+    }
+    plain(PathBuf::from(name))
+}
+
+/// The script an npm `.cmd` shim runs, relative to the shim's directory:
+/// the last `"%dp0%\…js"` in it.
+fn shim_script(shim: &str) -> Option<&str> {
+    const HERE: &str = "\"%dp0%\\";
+    let start = shim.rfind(HERE)? + HERE.len();
+    let rest = &shim[start..];
+    let path = &rest[..rest.find('"')?];
+    let script = [".js", ".mjs", ".cjs"]
+        .iter()
+        .any(|ext| path.ends_with(ext));
+    (script && !path.contains("..") && !path.contains('%')).then_some(path)
+}
+
+/// Why a program could not be started, with what to do about it.
+fn cannot_start(program: &Path, error: &std::io::Error) -> Failure {
+    Failure::new(
+        Class::Transient,
+        format!(
+            "cannot start {}: {error} (name the program in the backend line: program=<full path>)",
+            program.display()
+        ),
+    )
+}
+
+/// Marks our own child processes so their work is never captured as the
+/// person's (by Quipu or by the memory it replaces).
+fn mark_internal(command: &mut Command) {
+    command
+        .env(crate::space::INTERNAL_ENV, "1")
+        .env(crate::space::OLD_INTERNAL_ENV, "1");
+}
+
+fn scrub_env(command: &mut Command, prefixes: &[&str], keep: &[&str]) {
+    for (name, _) in std::env::vars_os() {
+        let name = name.to_string_lossy();
+        if prefixes.iter().any(|p| name.starts_with(p)) && !keep.contains(&name.as_ref()) {
+            command.env_remove(name.as_ref());
+        }
+    }
+}
+
+pub const CREDENTIALS_FILE: &str = "credentials";
+
+/// A provider secret: from the space's `credentials` file (`NAME=value`
+/// lines), else from the environment. A key that was saved on purpose (on the
+/// page or by `quipu`) wins over whatever an old shell profile still exports:
+/// a revoked key left in `~/.zshrc` must not shadow the working one.
+///
+/// The file is an interim home until the OS key store is wired in
+/// (DESIGN.md §7.3). A drain started by a hook does not inherit a shell
+/// profile, so the environment alone is not enough. On Unix the file is
+/// used only if nobody but its owner can read it.
+/// Where `name` is found: `file` wins over `environment`, as in [`secret`].
+pub fn secret_source(space_dir: &Path, name: &str) -> Option<&'static str> {
+    if secret_in_file(space_dir, name).is_some() {
+        return Some("file");
+    }
+    std::env::var(name)
+        .is_ok_and(|v| !v.trim().is_empty())
+        .then_some("environment")
+}
+
+/// Saves `name=value` in the space's credentials file, leaving every other
+/// line as it is. The file is replaced whole and is readable by its owner
+/// alone from its first byte.
+pub fn save_secret(space_dir: &Path, name: &str, value: &str) -> std::io::Result<()> {
+    let path = space_dir.join(CREDENTIALS_FILE);
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    let mut text: String = old
+        .lines()
+        .filter(|line| {
+            let line = line.trim().strip_prefix("export ").unwrap_or(line.trim());
+            line.split_once('=')
+                .is_none_or(|(key, _)| key.trim() != name)
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    text.push_str(&format!("{name}={value}\n"));
+    let tmp = space_dir.join(format!(
+        ".{CREDENTIALS_FILE}.{:x}.tmp",
+        crate::time::random_u64()
+    ));
+    crate::newfile::write_private(&tmp, &text)?;
+    fs::rename(&tmp, &path)
+}
+
+pub fn secret(space_dir: &Path, name: &str) -> Option<String> {
+    if let Some(value) = secret_in_file(space_dir, name) {
+        return Some(value);
+    }
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+pub(crate) fn secret_in_file(space_dir: &Path, name: &str) -> Option<String> {
+    let path = space_dir.join(CREDENTIALS_FILE);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if fs::metadata(&path).ok()?.permissions().mode() & 0o077 != 0 {
+            return None;
+        }
+    }
+    let text = fs::read_to_string(path).ok()?;
+    text.lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("export ")
+                .unwrap_or(line.trim())
+                .split_once('=')
+        })
+        .find(|(key, _)| key.trim() == name)
+        .map(|(_, value)| value.trim().trim_matches(['"', '\'']).to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Ollama Cloud's native chat endpoint, through the system `curl`.
+pub struct Ollama {
+    name: String,
+    model: String,
+    think: bool,
+    url: String,
+    key: String,
+    scratch: PathBuf,
+}
+
+impl Backend for Ollama {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn provider(&self) -> &str {
+        "ollama"
+    }
+
+    fn call(&self, system: &str, user: &str) -> Result<Reply, Failure> {
+        let message = |role: &str, content: &str| {
+            Value::Obj(vec![
+                ("role".into(), Value::Str(role.into())),
+                ("content".into(), Value::Str(content.into())),
+            ])
+        };
+        let body = Value::Obj(vec![
+            ("model".into(), Value::Str(self.model.clone())),
+            (
+                "messages".into(),
+                Value::Arr(vec![message("system", system), message("user", user)]),
+            ),
+            ("stream".into(), Value::Bool(false)),
+            // The answer must land in `content`, not in a reasoning field.
+            ("think".into(), Value::Bool(self.think)),
+            (
+                "options".into(),
+                Value::Obj(vec![
+                    ("temperature".into(), Value::Num(0.2)),
+                    ("num_predict".into(), Value::Num(4096.0)),
+                ]),
+            ),
+        ]);
+        // The body goes through a private file and the key through stdin, so
+        // neither is visible in the process list.
+        fs::create_dir_all(&self.scratch)
+            .map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
+        let file = self.scratch.join(format!(
+            "request-{}-{:x}.json",
+            std::process::id(),
+            crate::time::random_u64()
+        ));
+        crate::newfile::write_private(&file, &json::to_string(&body))
+            .map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
+        let mut curl = Command::new("curl");
+        curl.args([
+            "-q",
+            "-sS",
+            "--proto",
+            "=https",
+            "--max-time",
+            "180",
+            "-K",
+            "-",
+            "-H",
+            "Content-Type: application/json",
+            "--data-binary",
+        ])
+        .arg(format!("@{}", file.display()))
+        .args(["-w", "\n%{http_code}", &self.url]);
+        let config = format!(
+            "header = \"Authorization: Bearer {}\"\n",
+            self.key.replace(['"', '\\', '\n'], "")
+        );
+        let result = run(curl, config.as_bytes(), CALL_TIMEOUT);
+        let _ = fs::remove_file(&file);
+        let (code, out, err) =
+            result.map_err(|e| Failure::new(Class::Transient, format!("curl: {e}")))?;
+        if code != Some(0) {
+            return Err(Failure::new(
+                Class::Transient,
+                format!("curl failed: {}", err.trim()),
+            ));
+        }
+        let (body, status) = out.rsplit_once('\n').unwrap_or((&out, ""));
+        let class = match status.trim() {
+            "200" => None,
+            "429" => Some(Class::Quota),
+            "404" | "410" => Some(Class::Retired),
+            "401" | "403" => Some(Class::Auth),
+            _ => Some(Class::Transient),
+        };
+        if let Some(class) = class {
+            return Err(Failure::new(
+                class,
+                format!("HTTP {}: {}", status.trim(), body.trim()),
+            ));
+        }
+        let reply = json::parse(body)
+            .map_err(|_| Failure::new(Class::Output, "the provider's answer is not JSON"))?;
+        let text = reply
+            .get("message")
+            .and_then(|m| m.str_at("content"))
+            .unwrap_or("")
+            .to_string();
+        if text.trim().is_empty() {
+            return Err(Failure::new(Class::Output, "empty reply"));
+        }
+        let num = |key: &str| reply.num_at(key).unwrap_or(0);
+        Ok(Reply {
+            text,
+            input_tokens: num("prompt_eval_count"),
+            cached_tokens: 0,
+            output_tokens: num("eval_count"),
+        })
+    }
+}
+
+/// A Claude subscription through `claude -p`, with tools, hooks, MCP and
+/// session persistence switched off.
+pub struct Claude {
+    name: String,
+    model: String,
+    effort: String,
+    hourly: usize,
+    config_dir: Option<String>,
+    /// A long-lived token from `claude setup-token`, if one was provided.
+    token: Option<String>,
+    /// How to start it: see [`launch`].
+    program: Launch,
+    /// An empty directory the CLI is started in. Started wherever the drain
+    /// happened to be, it would read that repository's CLAUDE.md into the
+    /// writer's context, unfenced — and from a work repository send it
+    /// through a personal provider.
+    work_dir: PathBuf,
+}
+
+impl Backend for Claude {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn provider(&self) -> &str {
+        "claude"
+    }
+
+    fn hourly_limit(&self) -> usize {
+        self.hourly
+    }
+
+    fn call(&self, system: &str, user: &str) -> Result<Reply, Failure> {
+        fs::create_dir_all(&self.work_dir)
+            .map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
+        let mut command = self.program.command();
+        command.current_dir(&self.work_dir);
+        command.args([
+            "-p",
+            "--model",
+            &self.model,
+            "--output-format",
+            "json",
+            "--system-prompt",
+            system,
+            "--tools",
+            "",
+            "--strict-mcp-config",
+        ]);
+        command.args([
+            "--disable-slash-commands",
+            "--no-session-persistence",
+            "--settings",
+            "{\"disableAllHooks\":true}",
+        ]);
+        if !self.effort.is_empty() {
+            command.args(["--effort", &self.effort]);
+        }
+        // Variables inherited from a desktop app point the CLI at the app's
+        // relay and break its own login.
+        scrub_env(&mut command, &["ANTHROPIC_", "CLAUDE"], &[]);
+        if let Some(dir) = &self.config_dir {
+            command.env("CLAUDE_CONFIG_DIR", dir);
+        }
+        if let Some(token) = &self.token {
+            command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
+        }
+        mark_internal(&mut command);
+        let (code, out, err) = run(command, user.as_bytes(), CALL_TIMEOUT)
+            .map_err(|e| cannot_start(&self.program.program, &e))?;
+        let Some(code) = code else {
+            return Err(Failure::new(Class::Transient, "claude timed out"));
+        };
+        let parsed = json::parse(out.trim()).ok();
+        let failed = code != 0
+            || parsed
+                .as_ref()
+                .is_some_and(|v| v.get("is_error") == Some(&Value::Bool(true)));
+        if failed {
+            let said = parsed
+                .as_ref()
+                .and_then(|v| v.str_at("result"))
+                .unwrap_or(out.trim());
+            let message = format!("{said} {}", err.trim());
+            return Err(Failure::new(classify(&message), message.trim()));
+        }
+        let Some(reply) = parsed else {
+            return Err(Failure::new(Class::Output, "claude printed no JSON"));
+        };
+        let text = reply.str_at("result").unwrap_or("").to_string();
+        if text.trim().is_empty() {
+            return Err(Failure::new(Class::Output, "empty reply"));
+        }
+        let usage = |key: &str| reply.get("usage").and_then(|u| u.num_at(key)).unwrap_or(0);
+        Ok(Reply {
+            text,
+            input_tokens: usage("input_tokens")
+                + usage("cache_creation_input_tokens")
+                + usage("cache_read_input_tokens"),
+            cached_tokens: usage("cache_read_input_tokens"),
+            output_tokens: usage("output_tokens"),
+        })
+    }
+}
+
+/// A Codex subscription through `codex exec`, read-only and without the
+/// user's configuration or hooks.
+pub struct Codex {
+    name: String,
+    model: String,
+    effort: String,
+    hourly: usize,
+    work_dir: PathBuf,
+    /// How to start it: see [`launch`].
+    program: Launch,
+}
+
+impl Backend for Codex {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn provider(&self) -> &str {
+        "codex"
+    }
+
+    fn hourly_limit(&self) -> usize {
+        self.hourly
+    }
+
+    fn call(&self, system: &str, user: &str) -> Result<Reply, Failure> {
+        fs::create_dir_all(&self.work_dir)
+            .map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
+        let reply_file = self.work_dir.join(format!(
+            "reply-{}-{:x}.txt",
+            std::process::id(),
+            crate::time::random_u64()
+        ));
+        let mut command = self.program.command();
+        command.args([
+            "exec",
+            "-m",
+            &self.model,
+            "--ignore-user-config",
+            "--ephemeral",
+            "-s",
+            "read-only",
+            "--skip-git-repo-check",
+        ]);
+        if !self.effort.is_empty() {
+            command.args(["-c", &format!("model_reasoning_effort={}", self.effort)]);
+        }
+        command
+            .arg("-C")
+            .arg(&self.work_dir)
+            .arg("-o")
+            .arg(&reply_file)
+            // Events as JSON lines on stdout: the only place usage is reported.
+            .arg("--json")
+            .arg("-");
+        scrub_env(&mut command, &["CODEX_"], &["CODEX_HOME"]);
+        mark_internal(&mut command);
+        let input = format!("{system}\n\n{user}");
+        let result = run(command, input.as_bytes(), CALL_TIMEOUT);
+        let text = fs::read_to_string(&reply_file).unwrap_or_default();
+        let _ = fs::remove_file(&reply_file);
+        let (code, out, err) = result.map_err(|e| cannot_start(&self.program.program, &e))?;
+        match code {
+            None => Err(Failure::new(Class::Transient, "codex timed out")),
+            Some(0) if !text.trim().is_empty() => {
+                let (input_tokens, cached_tokens, output_tokens) = codex_usage(&out);
+                Ok(Reply {
+                    text,
+                    input_tokens,
+                    cached_tokens,
+                    output_tokens,
+                })
+            }
+            Some(0) => Err(Failure::new(Class::Output, "empty reply")),
+            Some(_) => {
+                let message = format!("{} {}", err.trim(), out.trim());
+                Err(Failure::new(classify(&message), message.trim()))
+            }
+        }
+    }
+}
+
+/// Token usage from the JSON events of `codex exec --json`: input, cached
+/// input, output (reasoning included), summed over the turns of the call.
+fn codex_usage(events: &str) -> (u64, u64, u64) {
+    let mut total = (0, 0, 0);
+    for line in events.lines() {
+        let Ok(event) = json::parse(line) else {
+            continue;
+        };
+        if event.str_at("type") != Some("turn.completed") {
+            continue;
+        }
+        let Some(usage) = event.get("usage") else {
+            continue;
+        };
+        let num = |key: &str| usage.num_at(key).unwrap_or(0);
+        total.0 += num("input_tokens");
+        total.1 += num("cached_input_tokens");
+        total.2 += num("output_tokens") + num("reasoning_output_tokens");
+    }
+    total
+}
+
+/// Any program that reads the prompt on stdin and prints the reply. Used by
+/// the eval harness to inject failures, and usable for a local model.
+pub struct Program {
+    name: String,
+    program: String,
+    args: Vec<String>,
+}
+
+impl Backend for Program {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn provider(&self) -> &str {
+        "command"
+    }
+
+    fn call(&self, system: &str, user: &str) -> Result<Reply, Failure> {
+        let mut command = Command::new(&self.program);
+        command.args(&self.args);
+        mark_internal(&mut command);
+        let input = format!("{system}\n\n{user}");
+        let (code, out, err) = run(command, input.as_bytes(), CALL_TIMEOUT).map_err(|e| {
+            Failure::new(
+                Class::Transient,
+                format!("cannot start {}: {e}", self.program),
+            )
+        })?;
+        match code {
+            None => Err(Failure::new(Class::Transient, "timed out")),
+            Some(0) if !out.trim().is_empty() => Ok(Reply {
+                text: out,
+                input_tokens: 0,
+                cached_tokens: 0,
+                output_tokens: 0,
+            }),
+            Some(0) => Err(Failure::new(Class::Output, "empty reply")),
+            Some(_) => Err(Failure::new(classify(&err), err.trim())),
+        }
+    }
+}
+
+/// Builds the chain from the `backend = …` lines of a space's config, in
+/// order. A line that cannot be used is reported, not guessed at.
+///
+/// ```text
+/// backend = ollama deepseek-v4.1-flash
+/// backend = ollama glm-5.3-flash think
+/// backend = codex <model> low hourly=20
+/// backend = claude claude-sonnet-5-5 high hourly=20 config_dir=/path
+/// backend = codex <model> low program=C:\tools\codex.exe
+/// backend = command /path/to/program arg
+/// ```
+pub fn from_config(lines: &[String], space_dir: &Path) -> (Chain, Vec<String>) {
+    from_config_with(lines, space_dir, &|name| secret(space_dir, name))
+}
+
+/// Like [`from_config`], with the secrets looked up by `lookup`: how a key
+/// that has not been saved yet is tried before it is.
+pub fn from_config_with(
+    lines: &[String],
+    space_dir: &Path,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> (Chain, Vec<String>) {
+    let mut backends: Vec<Box<dyn Backend>> = Vec::new();
+    let mut problems = Vec::new();
+    for line in lines {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let (Some(&kind), Some(&model)) = (words.first(), words.get(1)) else {
+            problems.push(format!("backend line needs a kind and a model: {line:?}"));
+            continue;
+        };
+        let options = &words[2..];
+        let option = |key: &str| {
+            options
+                .iter()
+                .find_map(|w| w.strip_prefix(key).and_then(|v| v.strip_prefix('=')))
+        };
+        let plain = options
+            .iter()
+            .find(|w| !w.contains('='))
+            .copied()
+            .unwrap_or("");
+        let hourly = option("hourly").and_then(|n| n.parse().ok()).unwrap_or(0);
+        let name = format!("{kind}:{model}");
+        match kind {
+            "ollama" => match lookup("OLLAMA_API_KEY") {
+                Some(key) => backends.push(Box::new(Ollama {
+                    name,
+                    model: model.to_string(),
+                    think: plain == "think",
+                    url: option("url")
+                        .unwrap_or("https://ollama.com/api/chat")
+                        .to_string(),
+                    key,
+                    scratch: space_dir.join("state/scratch"),
+                })),
+                None => problems.push(format!("{name}: no OLLAMA_API_KEY in the environment or in the space's credentials file, backend skipped")),
+            },
+            "claude" => backends.push(Box::new(Claude {
+                name,
+                model: model.to_string(),
+                effort: plain.to_string(),
+                hourly,
+                config_dir: option("config_dir").map(str::to_string),
+                token: lookup("QUIPU_CLAUDE_TOKEN"),
+                work_dir: space_dir.join("state/claude-work"),
+                program: launch("claude", option("program")),
+            })),
+            "codex" => backends.push(Box::new(Codex {
+                name,
+                model: model.to_string(),
+                effort: plain.to_string(),
+                hourly,
+                work_dir: space_dir.join("state/codex-work"),
+                program: launch("codex", option("program")),
+            })),
+            "command" => backends.push(Box::new(Program {
+                name,
+                program: model.to_string(),
+                args: options.iter().map(|s| (*s).to_string()).collect(),
+            })),
+            _ => problems.push(format!("unknown backend kind {kind:?}")),
+        }
+    }
+    (Chain::new(backends, space_dir), problems)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A backend that answers from a script, one entry per call.
+    pub struct Scripted {
+        pub name: String,
+        pub provider: String,
+        pub limit: usize,
+        /// The replies, in order. The reply `good: <prompt>` is filled in
+        /// with the prompt it answers.
+        pub script: RefCell<Vec<Result<String, Class>>>,
+    }
+
+    impl Scripted {
+        pub fn new(name: &str, script: Vec<Result<&str, Class>>) -> Scripted {
+            let script = script
+                .into_iter()
+                .rev()
+                .map(|r| r.map(str::to_string))
+                .collect();
+            Scripted {
+                name: name.into(),
+                provider: name.split(':').next().unwrap_or(name).into(),
+                limit: 0,
+                script: RefCell::new(script),
+            }
+        }
+    }
+
+    impl Backend for Scripted {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn provider(&self) -> &str {
+            &self.provider
+        }
+        fn hourly_limit(&self) -> usize {
+            self.limit
+        }
+        fn call(&self, _system: &str, user: &str) -> Result<Reply, Failure> {
+            match self.script.borrow_mut().pop() {
+                Some(Ok(text)) => Ok(Reply {
+                    text: text.replace("<prompt>", user),
+                    input_tokens: 10,
+                    cached_tokens: 4,
+                    output_tokens: 5,
+                }),
+                Some(Err(class)) => Err(Failure::new(class, format!("{class:?}"))),
+                None => Err(Failure::new(Class::Transient, "script exhausted")),
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_key_wins_over_the_environment() {
+        // PATH is set in every test run on both systems (HOME is not on
+        // Windows): a stand-in for a stale key a shell profile still exports.
+        let dir = temp_space();
+        assert_eq!(secret_source(&dir, "PATH"), Some("environment"));
+        save_secret(&dir, "PATH", "saved-value").unwrap();
+        assert_eq!(secret(&dir, "PATH").as_deref(), Some("saved-value"));
+        assert_eq!(secret_source(&dir, "PATH"), Some("file"));
+    }
+
+    fn temp_space() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "quipu-chain-test-{}-{:x}",
+            std::process::id(),
+            crate::time::random_u64()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn ok(text: &str) -> Result<String, String> {
+        if text.starts_with("good") {
+            Ok(text.to_string())
+        } else {
+            Err("must start with good".to_string())
+        }
+    }
+
+    fn chain(space: &Path, backends: Vec<Scripted>) -> Chain {
+        Chain::new(
+            backends
+                .into_iter()
+                .map(|b| Box::new(b) as Box<dyn Backend>)
+                .collect(),
+            space,
+        )
+    }
+
+    #[test]
+    fn the_main_backend_answers_when_it_can() {
+        let space = temp_space();
+        let c = chain(
+            &space,
+            vec![
+                Scripted::new("a:1", vec![Ok("good one")]),
+                Scripted::new("b:1", vec![Ok("good two")]),
+            ],
+        );
+        let (text, call) = c.complete("s", "u", 1000, &ok).unwrap();
+        assert_eq!(
+            (
+                text.as_str(),
+                call.backend.as_str(),
+                call.attempts,
+                call.input_tokens
+            ),
+            ("good one", "a:1", 1, 10)
+        );
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn an_unusable_reply_is_sent_back_once_with_the_reason_then_the_backup_is_tried() {
+        let space = temp_space();
+        let c = chain(
+            &space,
+            vec![
+                Scripted::new("a:1", vec![Ok("bad"), Ok("still bad")]),
+                Scripted::new("b:1", vec![Ok("good")]),
+            ],
+        );
+        let (_, call) = c.complete("s", "u", 1000, &ok).unwrap();
+        assert_eq!((call.backend.as_str(), call.attempts), ("b:1", 3));
+        let useless = chain(
+            &space,
+            vec![Scripted::new("n:1", vec![Ok("bad"), Ok("bad")])],
+        );
+        assert!(useless.complete("s", "u", 1000, &ok).unwrap_err().replied);
+        let unreachable = chain(
+            &space,
+            vec![Scripted::new("q:1", vec![Err(Class::Transient)])],
+        );
+        assert!(
+            !unreachable
+                .complete("s", "u", 1000, &ok)
+                .unwrap_err()
+                .replied
+        );
+        assert!(c.status(1000)[0].contains("ready"), "{:?}", c.status(1000));
+
+        let repaired = chain(
+            &space,
+            vec![Scripted::new("r:1", vec![Ok("bad"), Ok("good: <prompt>")])],
+        );
+        let (text, call) = repaired.complete("s", "u", 1000, &ok).unwrap();
+        assert_eq!((call.attempts, call.input_tokens), (2, 20));
+        assert!(
+            text.starts_with("good: u\n") && text.contains("must start with good"),
+            "{text}"
+        );
+        assert_eq!(call.note, "must start with good");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn quota_backs_off_with_doubling_and_is_remembered_across_processes() {
+        let space = temp_space();
+        let first = chain(
+            &space,
+            vec![
+                Scripted::new("a:1", vec![Err(Class::Quota)]),
+                Scripted::new("b:1", vec![Ok("good")]),
+            ],
+        );
+        assert_eq!(
+            first.complete("s", "u", 1000, &ok).unwrap().1.backend,
+            "b:1"
+        );
+
+        let second = chain(
+            &space,
+            vec![
+                Scripted::new("a:1", vec![Ok("good from a")]),
+                Scripted::new("b:1", vec![Ok("good from b")]),
+            ],
+        );
+        assert_eq!(
+            second.complete("s", "u", 1600, &ok).unwrap().1.backend,
+            "b:1"
+        );
+        // After the first block of 15 minutes it is tried again.
+        assert_eq!(
+            second
+                .complete("s", "u", 1000 + QUOTA_FIRST_BLOCK, &ok)
+                .unwrap()
+                .1
+                .backend,
+            "a:1"
+        );
+
+        // A second strike without a success in between would double it; a
+        // success in between resets the count.
+        let third = chain(&space, vec![Scripted::new("a:1", vec![Err(Class::Quota)])]);
+        assert!(third.complete("s", "u", 5000, &ok).is_err());
+        assert!(
+            third.status(5000)[0].contains("waiting 15 min"),
+            "{:?}",
+            third.status(5000)
+        );
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_retired_model_stays_off_and_an_auth_failure_skips_the_whole_provider() {
+        let space = temp_space();
+        let c = chain(
+            &space,
+            vec![
+                Scripted::new("x:old", vec![Err(Class::Retired), Ok("good")]),
+                Scripted::new("y:1", vec![Err(Class::Auth)]),
+                Scripted::new("y:2", vec![Ok("good")]),
+            ],
+        );
+        let error = c.complete("s", "u", 1000, &ok).unwrap_err().why;
+        assert!(
+            error.contains("x:old") && error.contains("y:1") && !error.contains("y:2"),
+            "{error}"
+        );
+        // Off for a day, then tried again: the verdict came from an error
+        // text and may have been wrong.
+        assert!(c.status(1000 + 3600)[0].contains("switched off"));
+        let (_, call) = c.complete("s", "u", 1000 + RETIRED_BLOCK + 1, &ok).unwrap();
+        assert_eq!(call.backend, "x:old");
+        assert!(c.status(1000 + RETIRED_BLOCK + 2)[0].contains("ready"));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn the_hourly_limit_of_a_backup_is_respected() {
+        let space = temp_space();
+        let mut limited = Scripted::new("paid:1", vec![Ok("good"), Ok("good"), Ok("good")]);
+        limited.limit = 2;
+        let c = chain(&space, vec![limited]);
+        assert!(c.complete("s", "u", 1000, &ok).is_ok());
+        assert!(c.complete("s", "u", 1100, &ok).is_ok());
+        assert!(
+            c.complete("s", "u", 1200, &ok)
+                .unwrap_err()
+                .why
+                .contains("waiting")
+        );
+        assert!(c.complete("s", "u", 1000 + HOUR, &ok).is_ok());
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn an_empty_chain_says_so() {
+        let space = temp_space();
+        let none = chain(&space, vec![])
+            .complete("s", "u", 1, &ok)
+            .unwrap_err();
+        assert_eq!(
+            none,
+            NoAnswer {
+                why: "no model is configured for this space".to_string(),
+                replied: false
+            }
+        );
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn config_lines_become_backends() {
+        let space = temp_space();
+        let lines = [
+            "codex some-model low hourly=20".to_string(),
+            "claude claude-sonnet-5-5 high config_dir=/w".to_string(),
+            "command /bin/cat".to_string(),
+            "telepathy x".to_string(),
+            "codex".to_string(),
+        ];
+        let (chain, problems) = from_config(&lines, &space);
+        let status = chain.status(0);
+        assert_eq!(status.len(), 3);
+        assert!(
+            status[0].starts_with("main: codex:some-model")
+                && status[0].contains("0/20")
+                && status[1].starts_with("backup 1: claude:")
+        );
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn codex_usage_is_read_from_its_events() {
+        let events = "{\"type\":\"thread.started\",\"thread_id\":\"t\"}\nnot json\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":18582,\"cached_input_tokens\":17664,\"cache_write_input_tokens\":0,\"output_tokens\":9,\"reasoning_output_tokens\":3}}\n";
+        assert_eq!(codex_usage(events), (18582, 17664, 12));
+        assert_eq!(codex_usage(""), (0, 0, 0));
+    }
+
+    #[test]
+    fn secrets_come_from_the_credentials_file_only_when_it_is_private() {
+        let space = temp_space();
+        let file = space.join(CREDENTIALS_FILE);
+        fs::write(
+            &file,
+            "# comment\nOTHER=1\nexport QUIPU_TEST_SECRET_X = \"abc123\"\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                secret(&space, "QUIPU_TEST_SECRET_X"),
+                None,
+                "a file others can read is not trusted"
+            );
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(
+            secret(&space, "QUIPU_TEST_SECRET_X").as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(secret(&space, "QUIPU_TEST_SECRET_MISSING"), None);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn failure_text_is_classified() {
+        assert_eq!(
+            classify("You've hit your usage limit. Try again at 5pm"),
+            Class::Quota
+        );
+        assert_eq!(classify("error: model not found: gpt-0"), Class::Retired);
+        assert_eq!(classify("Not logged in. Please run /login"), Class::Auth);
+        assert_eq!(
+            classify("Failed to authenticate: OAuth session expired and could not be refreshed"),
+            Class::Auth
+        );
+        assert_eq!(classify("connection reset by peer"), Class::Transient);
+    }
+
+    #[test]
+    fn an_npm_shim_names_the_script_it_runs() {
+        let shim = "@ECHO off\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n";
+        assert_eq!(
+            shim_script(shim),
+            Some("node_modules\\@openai\\codex\\bin\\codex.js")
+        );
+        // Not a script, or a path that leaves the shim's directory.
+        assert_eq!(shim_script("\"%dp0%\\tool.exe\" %*"), None);
+        assert_eq!(shim_script("\"%dp0%\\..\\..\\evil.js\" %*"), None);
+        assert_eq!(shim_script("echo hello"), None);
+    }
+
+    #[test]
+    fn a_program_backend_runs_with_a_time_limit() {
+        // An echo of the prompt is enough to prove stdin, stdout and exit.
+        let (echo, echo_args): (&str, Vec<String>) = if cfg!(windows) {
+            ("findstr", vec!["^".into()])
+        } else {
+            ("cat", vec![])
+        };
+        let b = Program {
+            name: "command:echo".into(),
+            program: echo.into(),
+            args: echo_args,
+        };
+        let text = b.call("sys", "usr").unwrap().text;
+        // Line ends and a last newline are the echo program's own.
+        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+        assert_eq!(lines, ["sys", "", "usr"]);
+
+        let sleep = if cfg!(windows) {
+            let mut ping = Command::new("ping");
+            ping.args(["-n", "30", "127.0.0.1"]);
+            ping
+        } else {
+            let mut sleep = Command::new("sleep");
+            sleep.arg("30");
+            sleep
+        };
+        let started = Instant::now();
+        let (code, ..) = run(sleep, b"", Duration::from_millis(100)).unwrap();
+        assert_eq!(code, None, "a hung program must be killed");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}
