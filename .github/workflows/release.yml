@@ -85,6 +85,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: out
+          pattern: "*-*"
           merge-multiple: true
       - name: SHA-256 sums
         working-directory: out
@@ -98,7 +99,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" \
+          gh release create "$GITHUB_REF_NAME" out/quipu-* out/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
             --title "Quipu $GITHUB_REF_NAME" --generate-notes \
             --notes "Check a download: compare it with SHA256SUMS.txt, or run \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
       # Every file goes to VirusTotal and the links to the reports are added
