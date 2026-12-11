@@ -103,6 +103,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Mark replaced", "置き換え済みにする"),
     ("Copy id", "IDをコピー"),
     ("Delete", "削除"),
+    ("Delete this record?", "この記録を削除しますか？"),
+    ("Deleted: gone from search and, after the next sync, from your other machines", "削除しました：検索から消え、次の同期後にはほかのマシンからも消えます"),
+    ("Undo", "元に戻す"),
     // Sessions
     ("Today", "今日"),
     ("Sun", "日"),

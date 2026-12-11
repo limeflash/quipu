@@ -106,6 +106,74 @@ fn start_line(r: &api::Record) -> impl IntoView + use<> {
     };
     view! { <div style="display: flex; align-items: center; gap: 8px"><span style=format!("width:8px;height:8px;flex:none;box-sizing:border-box;border-radius:2px;{}", if shown { "background:#3DDC6E" } else { "border:1px solid #85868C" })></span><span class="t2">{line}</span></div> }
 }
+/// Delete on the record card: asks once, then takes the record out of every
+/// answer (`POST /api/records/forget`, which keeps its history), and offers
+/// to bring it back (`/restore`) until the card is closed.
+#[component]
+fn DeleteButton(id: String) -> impl IntoView {
+    let asking = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let gone = RwSignal::new(false);
+    let refused = RwSignal::new(None::<String>);
+    let change = move |path: &'static str, deleted: bool| {
+        let id = id.clone();
+        busy.set(true);
+        refused.set(None);
+        leptos::task::spawn_local(async move {
+            let done = match api::get::<api::StoreInfo>("/api/store").await {
+                Ok(info) => {
+                    api::post_json::<serde_json::Value>(
+                        path,
+                        &serde_json::json!({ "token": info.token, "id": id }),
+                    )
+                    .await
+                }
+                Err(failure) => Err(failure),
+            };
+            let _ = busy.try_set(false);
+            let _ = asking.try_set(false);
+            match done {
+                Ok(_) => {
+                    let _ = gone.try_set(deleted);
+                }
+                Err(failure) => {
+                    let _ = refused.try_set(Some(failure.sentence()));
+                }
+            }
+        });
+    };
+    let forget = change.clone();
+    let restore = change;
+    view! {
+      <span style="margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+        {move || refused.get().map(|why| view! { <span class="t2" role="alert" style="color: #FF6B6B">{why}</span> })}
+        {
+            let forget = forget.clone();
+            let restore = restore.clone();
+            move || {
+                let forget = forget.clone();
+                let restore = restore.clone();
+                if gone.get() {
+                    view! {
+                      <span class="t2">{tr("Deleted: gone from search and, after the next sync, from your other machines")}</span>
+                      <button type="button" class="btn" disabled=move || busy.get() on:click=move |_| restore("/api/records/restore", false)>{tr("Undo")}</button>
+                    }.into_any()
+                } else if asking.get() {
+                    view! {
+                      <span class="t2">{tr("Delete this record?")}</span>
+                      <button type="button" class="btn" on:click=move |_| asking.set(false)>{tr("Cancel")}</button>
+                      <button type="button" class="btn" disabled=move || busy.get() on:click=move |_| forget("/api/records/forget", true) style="background: #FF6B6B; color: #0E0F11">{tr("Delete")}</button>
+                    }.into_any()
+                } else {
+                    view! {
+                      <button type="button" class="btn" on:click=move |_| asking.set(true) style="background: none; color: #FF6B6B">{tr("Delete")}</button>
+                    }.into_any()
+                }
+            }
+        }
+      </span>
+    }
+}
 #[component]
 pub fn RecordModal(id: String) -> impl IntoView {
     let shared = ctx();
@@ -133,6 +201,7 @@ pub fn RecordModal(id: String) -> impl IntoView {
             });
             let title_style = format!("margin:0;font-size:18px;line-height:26px;font-weight:600;letter-spacing:-0.01em;{}", if r.replaced_by.is_some() { "text-decoration:line-through;text-decoration-color:#5C5D63;color:#9A9BA1" } else { "" });
             let copy_id = r.id.clone();
+            let delete_id = r.id.clone();
             let hist = history(&r); let start = start_line(&r); let strip_record = r.clone();
             view! {
               <div style="display: flex; align-items: center; gap: 8px"><span style=format!("width:8px;height:8px;border-radius:2px;background:{}", fmt::kind_color(&r.kind))></span><span>{fmt::kind_name(&r.kind)}</span><span class="t3 mono" style="font-size: 12px">"#" {r.short_id}</span><span class="t3" style="margin-left: auto; font-size: 12px">{place.map(|(at, of)| tf("{at} of {of}", &[("at", (at + 1).to_string()), ("of", of.to_string())]))}</span><button type="button" class="btn" disabled=before.is_none() on:click=move |_| if let Some(id) = before.clone() { shared.record.set(Some(id)) } aria-label=tr("Previous record") style="width: 28px; height: 28px; padding: 0; text-align: center">"↑"</button><button type="button" class="btn" disabled=after.is_none() on:click=move |_| if let Some(id) = after.clone() { shared.record.set(Some(id)) } aria-label=tr("Next record") style="width: 28px; height: 28px; padding: 0; text-align: center">"↓"</button><button type="button" class="btn" on:click=move |_| shared.record.set(None) style="height: 28px; padding: 0 10px; font-weight: 400">{tr("Close")}</button></div>
@@ -141,7 +210,7 @@ pub fn RecordModal(id: String) -> impl IntoView {
               <dl style="margin: 0; display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 10px 16px">{field("Why", r.why)}{field("Where", r.place)}{field("Learned", r.learned)}{(!r.keywords.is_empty()).then(|| view! { <dt class="t3">{tr("words")}</dt><dd style="margin: 0; display: flex; flex-wrap: wrap; gap: 4px">{r.keywords.into_iter().map(|w| view! { <span style="height: 22px; line-height: 22px; padding: 0 8px; border-radius: 6px; background: #232428; font-size: 12px; color: #C9CACE">{w}</span> }).collect_view()}</dd> })}</dl>
               <div class="t2" style="display:flex; flex-wrap:wrap; gap:8px">{(r.recorded_again > 0).then(|| tf("seen ×{n}", &[("n", r.recorded_again.to_string())]))}{(!r.sources.is_empty()).then(|| tn("rests on {n} event|rests on {n} events", r.sources.len() as u64))}{(!r.topic_key.is_empty()).then(|| view! { <span>{r.topic_key}</span> })}{r.replaces.into_iter().map(|id| { let label = short(&id); view! { <button type="button" style="color: #4C8DFF" on:click=move |_| shared.record.set(Some(id.clone()))>{tf("replaces #{id}", &[("id", label.clone())])}</button> } }).collect_view()}</div>
               {hist}{move || { let r = strip_record.clone(); map.get().map(|result| match result { Ok(m) => memory_strip(m, r).into_any(), Err(failure) => view! { <Failed failure=failure/> }.into_any() }) }}{start}
-              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid #232428"><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Edit")}</button><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Mark replaced")}</button><button type="button" class="btn" on:click=move |_| { let _ = window().navigator().clipboard().write_text(&copy_id); }>{tr("Copy id")}</button><button type="button" class="btn" disabled title=tr("Not available yet") style="margin-left: auto; background: none; color: #FF6B6B">{tr("Delete")}</button></div>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid #232428"><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Edit")}</button><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Mark replaced")}</button><button type="button" class="btn" on:click=move |_| { let _ = window().navigator().clipboard().write_text(&copy_id); }>{tr("Copy id")}</button><DeleteButton id=delete_id/></div>
             }.into_any()
           } })}
         </aside>

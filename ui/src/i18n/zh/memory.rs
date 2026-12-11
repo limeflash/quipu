@@ -103,6 +103,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Mark replaced", "标记为已取代"),
     ("Copy id", "复制 ID"),
     ("Delete", "删除"),
+    ("Delete this record?", "删除这条记录？"),
+    ("Deleted: gone from search and, after the next sync, from your other machines", "已删除：已从搜索中移除，下次同步后也会从你的其他设备上移除"),
+    ("Undo", "撤销"),
     // Sessions
     ("Today", "今天"),
     ("Sun", "周日"),

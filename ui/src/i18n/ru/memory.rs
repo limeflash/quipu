@@ -105,6 +105,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Mark replaced", "Отметить заменённой"),
     ("Copy id", "Копировать id"),
     ("Delete", "Удалить"),
+    ("Delete this record?", "Удалить эту запись?"),
+    ("Deleted: gone from search and, after the next sync, from your other machines", "Удалено: запись пропала из поиска, а после следующей синхронизации и с других машин"),
+    ("Undo", "Вернуть"),
     // Sessions
     ("Today", "Сегодня"),
     ("Sun", "Вс"),

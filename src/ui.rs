@@ -65,7 +65,9 @@ const BOOT_SCRIPT: &str = "boot.js";
 
 const REDACT_PATH: &str = "/api/redact";
 /// The requests that are sent with POST.
-const POSTED: [&str; 17] = [
+const POSTED: [&str; 19] = [
+    "/api/records/forget",
+    "/api/records/restore",
     "/api/agents/install",
     "/api/agents/uninstall",
     "/api/settings/language",
@@ -1016,6 +1018,31 @@ impl Server {
         .json())
     }
 
+    /// `POST /api/records/forget` and `/restore`: `id` (the full id). Forget
+    /// writes a tombstone over the record; restore puts back the version
+    /// before the current one, which undoes a forget. Both spread at the
+    /// next sync.
+    fn record_change(&self, request: &Request, forget: bool) -> Answer {
+        let body = self.changing(request)?;
+        let id = body
+            .str_at("id")
+            .and_then(record::parse_id)
+            .ok_or_else(|| Problem(400, "which record? give its full id".into()))?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let done = if forget {
+            crate::heads::forget(&self.dir, id)
+        } else {
+            crate::heads::restore(&self.dir, id, None)
+        };
+        let version = done.map_err(|why| Problem(409, why))?;
+        crate::sync::start_detached(&self.dir, &self.space);
+        Ok(obj(vec![
+            ("ok", Value::Bool(true)),
+            ("id", Value::Str(record::id_hex(version.id))),
+            ("deleted", Value::Bool(version.deleted)),
+        ]))
+    }
+
     /// Every version of a record the log holds, newest first, each as a
     /// record with `"version"` (what `quipu restore --version` takes) and
     /// `"current"`; and whether two of them were written without knowledge
@@ -1301,6 +1328,8 @@ impl Server {
             )])),
             ["search"] => self.search(request),
             ["records"] => self.records(request),
+            ["records", "forget"] => self.record_change(request, true),
+            ["records", "restore"] => self.record_change(request, false),
             ["records", id] => self.record(id),
             ["records", id, "history"] => self.history(id),
             ["sessions"] => self.sessions(request),
@@ -1741,6 +1770,52 @@ mod tests {
         );
         assert_eq!(get(&server, "/api/records?limit=0").0, 400);
         assert_eq!(get(&server, "/api/records?before=yesterday").0, 400);
+    }
+
+    #[test]
+    fn the_page_forgets_a_record_and_brings_it_back() {
+        let id = 0xaaaa_0000_0000_0000_0000_0000_0000_0001u128;
+        let server = server(vec![record(
+            id,
+            100,
+            "config",
+            "github.com/a/b",
+            "staging port is 6432",
+        )]);
+        let full = record::id_hex(id);
+        let change = |path: &str, body: String| {
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:4780\r\nCookie: {COOKIE}={KEY}\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let mut request = parse_head(&head).unwrap();
+            request.body = body;
+            server.answer(&request).status
+        };
+        let with_token = |id: &str| format!("{{\"token\":\"{TOKEN}\",\"id\":\"{id}\"}}");
+
+        assert_eq!(
+            change("/api/records/forget", format!("{{\"id\":\"{full}\"}}")),
+            403,
+            "no token"
+        );
+        assert_eq!(change("/api/records/forget", with_token("nonsense")), 400);
+        assert_eq!(get(&server, "/api/records/aaaa0000").0, 200);
+
+        assert_eq!(change("/api/records/forget", with_token(&full)), 200);
+        assert_eq!(
+            get(&server, "/api/records/aaaa0000").0,
+            404,
+            "gone from the page"
+        );
+        assert_eq!(
+            change("/api/records/forget", with_token(&full)),
+            409,
+            "already forgotten"
+        );
+
+        assert_eq!(change("/api/records/restore", with_token(&full)), 200);
+        assert_eq!(get(&server, "/api/records/aaaa0000").0, 200, "back again");
     }
 
     #[test]
