@@ -35,6 +35,7 @@ pub fn state_word(state: &str) -> String {
     match state {
         "running" => tr("running"),
         "waiting" => tr("waiting"),
+        "unfinished" => tr("turn not ended"),
         "done" => tr("done"),
         "parked" => tr("parked"),
         other => other,
@@ -152,7 +153,7 @@ pub fn Sessions() -> impl IntoView {
           }}</span><div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 0 12px 0 0">
             <label class="t3" style="display: flex; align-items: center; gap: 6px; font-size: 12px">{tr("Project")}<select class="sel" prop:value=move || shared.project.get().map(|p| format!("p{p}")).unwrap_or_default() on:change=move |ev| { let v = event_target_value(&ev); shared.project.set(v.strip_prefix('p').map(str::to_string)); }><option value="">{tr("All")}</option>{move || projects.get().and_then(Result::ok).map(|p| p.projects.into_iter().map(|p| { let value = format!("p{}", p.key); let name = fmt::project(&p.key); view! { <option value=value>{name}</option> } }).collect_view())}</select></label>
             <label class="t3" style="display: flex; align-items: center; gap: 6px; font-size: 12px">{tr("Machine")}<select class="sel" prop:value=move || machine.get() on:change=move |ev| machine.set(event_target_value(&ev))><option value="">{tr("All")}</option>{move || { let this = shared.machine(); let mut ids: Vec<_> = pages.get().into_iter().filter_map(|s| s.machine).filter(|id| id != &this).collect(); ids.sort(); ids.dedup(); let mut opts = Vec::new(); if !this.is_empty() { opts.push(this.clone()); } opts.extend(ids); opts.into_iter().map(|id| { let name = fmt::machine(&id, &this); view! { <option value=id>{name}</option> } }).collect_view() }}</select></label>
-            <label class="t3" style="display: flex; align-items: center; gap: 6px; font-size: 12px">{tr("State")}<select class="sel" prop:value=move || state.get() on:change=move |ev| state.set(event_target_value(&ev))><option value="">{tr("All")}</option><option value="running">{tr("running")}</option><option value="waiting">{tr("waiting")}</option><option value="done">{tr("done")}</option><option value="parked">{tr("parked")}</option></select></label>
+            <label class="t3" style="display: flex; align-items: center; gap: 6px; font-size: 12px">{tr("State")}<select class="sel" prop:value=move || state.get() on:change=move |ev| state.set(event_target_value(&ev))><option value="">{tr("All")}</option><option value="running">{tr("running")}</option><option value="waiting">{tr("waiting")}</option><option value="unfinished">{tr("turn not ended")}</option><option value="done">{tr("done")}</option><option value="parked">{tr("parked")}</option></select></label>
           </div></div>
           {move || match projects.get() { Some(Err(e)) => Some(view! { <Failed failure=e/> }), _ => None }}
           {move || match sessions.get() {
@@ -164,7 +165,7 @@ pub fn Sessions() -> impl IntoView {
                 let id = s.id.clone(); let selected = s.id.clone(); let title = fmt::session_title(&s); let title_color = if s.summary.is_some() { "#F2F2F3" } else { "#9A9BA1" };
                 let project = fmt::project(&s.project); let machine = s.machine.clone(); let duration = fmt::span(s.first_at.as_deref().unwrap_or(""), s.last_at.as_deref().unwrap_or(""));
                 let records = if s.records == 0 { "—".into() } else { tf("{n} rec", &[("n", s.records.to_string())]) }; let when = fmt::ago(s.last_at.as_deref().unwrap_or(""));
-                let word = s.state.clone(); let dot = if word == "waiting" || word == "parked" { "○" } else { "●" }; let color_state = word.clone();
+                let word = s.state.clone(); let dot = if word == "waiting" || word == "unfinished" || word == "parked" { "○" } else { "●" }; let color_state = word.clone();
                 view! { <button type="button" class="row" on:click=move |_| shared.session.set(Some(id.clone())) style=move || format!("width:100%;display:grid;grid-template-columns:104px minmax(0,1fr) 112px 56px;gap:16px;align-items:start;padding:10px 12px;border-radius:10px;{}", if shared.session.get().as_ref() == Some(&selected) { "background:#232428" } else { "" })>
                   <span style="display: flex; align-items: baseline; gap: 8px"><span class="mono" style=move || format!("color:{}", match color_state.as_str() { "running" => shared.accent(), "waiting" => "#F5C518", "done" => "#3DDC6E", "parked" => "#FF6B6B", _ => "#85868C" })>{dot}</span><span style=move || format!("color:{}", match word.as_str() { "running" => shared.accent(), "waiting" => "#F5C518", "done" => "#3DDC6E", "parked" => "#FF6B6B", _ => "#85868C" })>{state_word(&word)}</span></span>
                   <span style="display: flex; flex-direction: column; gap: 2px; min-width: 0"><span style=format!("color:{title_color}")>{title}</span><span class="t3" style="font-size: 12px">{project}" · "{machine.clone().map(|m| view! { <fmt::MachineName id=m/> })}" · "{duration}</span></span><span class="t3">{records}</span><span class="t3" style="text-align: right">{when}</span>

@@ -78,7 +78,7 @@ For each screen: what it shows, what can be done, and the states to draw. Every 
 #### 2. Sessions
 
 - Table: summary goal as the title · project · machine · agent (Claude Code / Codex) · started · duration · records · state.
-- States of a session: **running** (activity in the last 30 min), **waiting to be compressed**, **done**, **failed** (parked).
+- States of a session: **running** (activity in the last 30 min), **waiting to be compressed**, **turn not ended** (the agent stopped before its turn ended and changed no file; taken as it is a day after its last event), **done**, **failed** (parked).
 - Filters: project, machine, agent, date range, state. Grouping by day.
 - A session from another machine is marked with that machine's name and icon. This is the "what happened on the other PC" view.
 
@@ -491,7 +491,7 @@ With something wrong — the same shape, and `problems` filled. Each problem is 
 }
 ```
 
-`state`: `running` (events in the last half hour, turn not ended), `waiting` (captured, not yet turned into records), `done`, `parked` (failed three times and set aside). A session has no title of its own: use the summary's goal, and for one without a summary "Session of 24 Nov, 09:40" with its state.
+`state`: `running` (events in the last half hour, turn not ended), `waiting` (captured, not yet turned into records), `unfinished` (waiting with neither a turn's end nor a change of a file among its events: the drain takes it a day after the newest one), `done`, `parked` (failed three times and set aside). A session has no title of its own: use the summary's goal, and for one without a summary "Session of 24 Nov, 09:40" with its state.
 
 Not in a session yet, though A.5 lists them: the agent (Claude Code or Codex), the duration as such (use `last_at − first_at`), the cost of the session, and the timeline. Leave room; do not draw data for them.
 

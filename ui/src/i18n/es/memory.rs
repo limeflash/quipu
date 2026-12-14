@@ -98,6 +98,11 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Sat", "Sáb"),
     ("running", "en curso"),
     ("waiting", "en espera"),
+    ("turn not ended", "turno sin terminar"),
+    (
+        "The agent stopped before its turn ended and changed no file. It is recorded as it is a day after its last event.",
+        "El agente se detuvo antes de terminar su turno y no cambió ningún archivo. Se registra tal como está un día después de su último evento.",
+    ),
     ("done", "lista"),
     ("parked", "en pausa"),
     ("Last 7 days. One square is one hour", "Últimos 7 días. Cada cuadro es una hora"),

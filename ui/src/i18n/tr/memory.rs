@@ -98,6 +98,11 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Sat", "Cmt"),
     ("running", "sürüyor"),
     ("waiting", "bekliyor"),
+    ("turn not ended", "tur bitmedi"),
+    (
+        "The agent stopped before its turn ended and changed no file. It is recorded as it is a day after its last event.",
+        "Ajan turu bitmeden durdu ve hiçbir dosyayı değiştirmedi. Son olayından bir gün sonra olduğu gibi kaydedilir.",
+    ),
     ("done", "bitti"),
     ("parked", "kenara alındı"),
     ("Last 7 days. One square is one hour", "Son 7 gün. Bir kare bir saattir"),

@@ -223,6 +223,7 @@ pub fn session_state(state: &str) -> (&'static str, &'static str, &'static str) 
     match state {
         "running" => ("●", tr("live"), "#3DDC6E"),
         "waiting" => ("○", tr("waiting"), "#F5C518"),
+        "unfinished" => ("○", tr("turn not ended"), "#85868C"),
         "parked" => ("×", tr("set aside"), "#FF6B6B"),
         _ => ("●", tr("done"), "#85868C"),
     }

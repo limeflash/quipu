@@ -98,6 +98,11 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Sat", "شنبه"),
     ("running", "در حال اجرا"),
     ("waiting", "منتظر"),
+    ("turn not ended", "نوبت تمام نشده"),
+    (
+        "The agent stopped before its turn ended and changed no file. It is recorded as it is a day after its last event.",
+        "عامل پیش از پایان نوبتش متوقف شد و هیچ فایلی را تغییر نداد. یک روز پس از آخرین رویداد، همان‌طور که هست ثبت می‌شود.",
+    ),
     ("done", "انجام شد"),
     ("parked", "کنار گذاشته شد"),
     ("Last 7 days. One square is one hour", "7 روز اخیر. هر مربع یک ساعت است"),

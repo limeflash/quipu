@@ -165,7 +165,7 @@ pub struct Session {
     pub machine: Option<String>,
     pub first_at: Option<String>,
     pub last_at: Option<String>,
-    /// `running`, `waiting`, `done` or `parked`.
+    /// `running`, `waiting`, `unfinished`, `done` or `parked`.
     pub state: String,
     pub records: usize,
     pub summary: Option<Summary>,

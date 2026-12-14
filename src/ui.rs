@@ -1149,6 +1149,7 @@ impl Server {
             .max_by_key(|p| p.last_at);
         let state = match waiting {
             Some(p) if !p.ended && p.last_at + RUNNING_SECS > now => "running",
+            Some(p) if p.open => "unfinished",
             Some(_) => "waiting",
             None if summary.is_none() && pending.iter().any(|p| p.parked) => "parked",
             None => "done",

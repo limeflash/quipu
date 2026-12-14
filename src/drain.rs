@@ -1333,6 +1333,9 @@ pub struct Pending {
     pub last_at: u64,
     /// Its last waiting event closed a turn.
     pub ended: bool,
+    /// None of its waiting events closed a turn or changed a file: the
+    /// drain leaves it until its newest event is a day old.
+    pub open: bool,
     /// Set aside after failing three times.
     pub parked: bool,
 }
@@ -1365,6 +1368,7 @@ pub fn pending(space_dir: &Path, limit: usize) -> Vec<Pending> {
                 continue;
             };
             let ended = event.kind == capture::Kind::TurnEnd;
+            let open = !ended && event.kind != capture::Kind::Change;
             match out
                 .iter_mut()
                 .find(|p| p.session == event.session && p.parked == parked)
@@ -1374,6 +1378,7 @@ pub fn pending(space_dir: &Path, limit: usize) -> Vec<Pending> {
                     if event.at >= p.last_at {
                         (p.last_at, p.ended) = (event.at, ended);
                     }
+                    p.open &= open;
                     if p.project.is_empty() {
                         p.project = project_of(&event);
                     }
@@ -1384,6 +1389,7 @@ pub fn pending(space_dir: &Path, limit: usize) -> Vec<Pending> {
                     first_at: event.at,
                     last_at: event.at,
                     ended,
+                    open,
                     parked,
                 }),
             }
@@ -2550,6 +2556,33 @@ mod tests {
         }
         assert!(text.contains("[SECRET:password-prose]"), "{text}");
         assert!(!text.contains("Zq%7XRe"), "{text}");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_session_with_no_end_and_no_change_is_open_and_left_for_a_day() {
+        let space = temp_space();
+        spool(&space, 1, "cut", "prompt", "", "", "look at this", "");
+        spool(&space, 2, "cut", "touch", "Read", "/nowhere/a.rs", "", "");
+        spool(&space, 3, "busy", "prompt", "", "", "fix it", "");
+        spool(&space, 4, "busy", "event", "Edit", "/nowhere/a.rs", "", "");
+        let open = |id: &str| {
+            pending(&space, 100)
+                .iter()
+                .find(|p| p.session == id)
+                .unwrap()
+                .open
+        };
+        assert!(open("cut") && !open("busy"));
+        // Ten minutes of silence take the session with a change, not the other.
+        let mut later = opts(&space, false);
+        later.now = NOW + IDLE_SECS;
+        let report = drain(&later, &chain(&space, vec![])).unwrap();
+        assert_eq!(report.sessions, 1);
+        assert!(open("cut"));
+        later.now = NOW + ABANDONED_SECS;
+        drain(&later, &chain(&space, vec![])).unwrap();
+        assert!(pending(&space, 100).iter().all(|p| p.session != "cut"));
         fs::remove_dir_all(&space).unwrap();
     }
 

@@ -92,6 +92,11 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Sat", "토"),
     ("running", "진행 중"),
     ("waiting", "대기 중"),
+    ("turn not ended", "턴 미완료"),
+    (
+        "The agent stopped before its turn ended and changed no file. It is recorded as it is a day after its last event.",
+        "에이전트가 턴이 끝나기 전에 멈췄고 파일을 하나도 바꾸지 않았어요. 마지막 이벤트 하루 뒤에 그대로 기록돼요.",
+    ),
     ("done", "완료"),
     ("parked", "보류됨"),
     ("Last 7 days. One square is one hour", "최근 7일. 사각형 하나는 1시간이에요"),
