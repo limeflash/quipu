@@ -59,6 +59,7 @@ fn chain_note(models: &[api::Model], waiting: usize) -> Option<(&'static str, St
 fn provider(kind: &str) -> String {
     match kind {
         "ollama" => "Ollama Cloud".to_string(),
+        "opencode" => "OpenCode Go".to_string(),
         "codex" => "Codex".to_string(),
         "claude" => "Claude".to_string(),
         other => other.to_string(),

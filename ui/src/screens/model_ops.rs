@@ -278,9 +278,11 @@ pub fn AddForm(ops: Ops) -> impl IntoView {
             .map(|a| match (k.as_str(), efforts) {
                 ("claude", false) => a.claude.models,
                 ("codex", false) => a.codex.models,
+                ("opencode", false) => a.opencode.models,
                 (_, false) => a.ollama.models,
                 ("claude", true) => a.efforts.claude,
                 ("codex", true) => a.efforts.codex,
+                ("opencode", true) => a.efforts.opencode,
                 (_, true) => a.efforts.ollama,
             })
             .unwrap_or_default()
@@ -332,6 +334,7 @@ pub fn AddForm(ops: Ops) -> impl IntoView {
                     {tr("Kind")}
                     <select class="sel" style="height: 32px; background: #0E0F11; border: 1px solid #303136; border-radius: 8px" on:change=move |ev| { kind.set(event_target_value(&ev)); edited() }>
                         <option value="ollama">"ollama"</option>
+                        <option value="opencode">"opencode"</option>
                         <option value="claude">"claude"</option>
                         <option value="codex">"codex"</option>
                     </select>

@@ -20,6 +20,11 @@ fn needed(lines: &[String], second_opinion: &str) -> Vec<(&'static str, &'static
                 (Some("ollama"), Some(model)) => {
                     Some(("OLLAMA_API_KEY", "Ollama Cloud", format!("ollama {model}")))
                 }
+                (Some("opencode"), Some(model)) => Some((
+                    "OPENCODE_API_KEY",
+                    "OpenCode Go",
+                    format!("opencode {model}"),
+                )),
                 _ => None,
             }
         })
@@ -108,7 +113,7 @@ impl Server {
             ));
         }
         let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
-        if name != "OLLAMA_API_KEY" {
+        if !matches!(name, "OLLAMA_API_KEY" | "OPENCODE_API_KEY") {
             // The second opinion's key: tried with one real question.
             let lookup = |n: &str| {
                 if n == name {

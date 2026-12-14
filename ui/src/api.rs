@@ -842,6 +842,7 @@ pub struct RecordAudit {
 #[serde(default)]
 pub struct Available {
     pub ollama: KindModels,
+    pub opencode: KindModels,
     pub claude: KindModels,
     pub codex: KindModels,
     pub efforts: Efforts,
@@ -851,7 +852,7 @@ pub struct Available {
 #[serde(default)]
 pub struct KindModels {
     pub models: Vec<String>,
-    /// The list came from the provider just now (Ollama Cloud).
+    /// The list came from the provider just now (Ollama Cloud, OpenCode Go).
     pub live: bool,
 }
 
@@ -859,6 +860,7 @@ pub struct KindModels {
 #[serde(default)]
 pub struct Efforts {
     pub ollama: Vec<String>,
+    pub opencode: Vec<String>,
     pub claude: Vec<String>,
     pub codex: Vec<String>,
 }

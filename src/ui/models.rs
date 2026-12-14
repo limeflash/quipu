@@ -1,9 +1,10 @@
 //! The chain of models from the page: what it is, trying a model, switching
 //! one off, and changing the list.
 //!
-//! The page may only put in what it can name: a kind (`ollama`, `claude`,
-//! `codex`), a model, one plain option and an hourly limit. A line with
-//! anything else in it (`url=`, `program=`, `config_dir=`, the `command`
+//! The page may only put in what it can name: a kind (`ollama`, `opencode`,
+//! `claude`, `codex`), a model, one plain option and an hourly limit. A line with
+//! anything else in it, but for the `api=responses` the program itself adds
+//! to an OpenCode model that speaks that format (`url=`, `program=`, `config_dir=`, the `command`
 //! kind: all of which send text or start a program elsewhere) can be kept,
 //! moved or removed as it is, never written from the page.
 
@@ -11,7 +12,7 @@ use super::store::bad;
 use super::*;
 use crate::chain;
 
-const KINDS: [&str; 3] = ["ollama", "claude", "codex"];
+const KINDS: [&str; 4] = ["ollama", "opencode", "claude", "codex"];
 
 fn model_name(text: &str) -> bool {
     // A leading `-` would reach the model's program as an option of its own.
@@ -42,24 +43,22 @@ const CLAUDE_MODELS: [&str; 4] = [
 const CODEX_MODELS: [&str; 3] = ["gpt-6.1-terra", "gpt-6-luna", "gpt-6.1-sol"];
 const OLLAMA_FALLBACK: [&str; 2] = ["deepseek-v4.1-flash", "glm-5.3-flash"];
 
-/// The names Ollama Cloud lists (its list is public), or `None`.
-fn ollama_models() -> Option<Vec<String>> {
+const OPENCODE_FALLBACK: [&str; 3] = ["deepseek-v4.1-flash", "glm-5.3-flash", "kimi-k3"];
+
+/// A provider's public list of models, or `None`.
+fn listed(url: &str) -> Option<Value> {
     let mut curl = std::process::Command::new("curl");
-    curl.args([
-        "-q",
-        "-sS",
-        "--proto",
-        "=https",
-        "--max-time",
-        "8",
-        "https://ollama.com/api/tags",
-    ]);
+    curl.args(["-q", "-sS", "--proto", "=https", "--max-time", "8", url]);
     let (code, out, _) = chain::run(curl, b"", std::time::Duration::from_secs(12)).ok()?;
     if code != Some(0) {
         return None;
     }
-    let list: Vec<String> = json::parse(&out)
-        .ok()?
+    json::parse(&out).ok()
+}
+
+/// The names Ollama Cloud lists (its list is public), or `None`.
+fn ollama_models() -> Option<Vec<String>> {
+    let list: Vec<String> = listed("https://ollama.com/api/tags")?
         .get("models")?
         .as_array()?
         .iter()
@@ -69,12 +68,41 @@ fn ollama_models() -> Option<Vec<String>> {
     (!list.is_empty()).then_some(list)
 }
 
+/// The models of OpenCode Go the chain can call, or `None`: each with
+/// whether it speaks the responses format.
+fn opencode_models() -> Option<Vec<(String, bool)>> {
+    let list = opencode_callable(&listed("https://opencode.ai/inference/go/v1/models")?);
+    (!list.is_empty()).then_some(list)
+}
+
+/// Of a list of OpenCode Go, the models the chain can speak to: those with
+/// the chat-completions format, or else the responses one (`true`). A model
+/// whose provider trains on what it is sent is left out: a session's text
+/// is not ours to give away. Its name can still be typed.
+fn opencode_callable(list: &Value) -> Vec<(String, bool)> {
+    list.get("data")
+        .and_then(Value::as_array)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|m| m.get("go").and_then(|g| g.get("training")) != Some(&Value::Bool(true)))
+        .filter_map(|m| {
+            let api = m.get("api")?;
+            let responses = api.get("chat-completions").is_none();
+            (!responses || api.get("responses").is_some())
+                .then(|| m.str_at("id").map(|id| (id.to_string(), responses)))?
+        })
+        .filter(|(n, _)| model_name(n))
+        .collect()
+}
+
 impl Server {
     /// `GET /api/models/available`: models to pick from for each kind, and
-    /// the efforts each kind knows. Ollama's list is asked of Ollama
-    /// (`live`); the others are fixed lists, a person can still type any name.
+    /// the efforts each kind knows. Ollama's and OpenCode's lists are asked
+    /// of them (`live`); the others are fixed lists, a person can still type
+    /// any name.
     pub(super) fn models_available(&self) -> Answer {
         let live = ollama_models();
+        let opencode = opencode_models();
         let strs = |items: &[&str]| Value::Arr(items.iter().map(|m| s(m)).collect());
         let ollama: Vec<Value> = live.as_ref().map_or_else(
             || OLLAMA_FALLBACK.iter().map(|m| s(m)).collect(),
@@ -88,12 +116,26 @@ impl Server {
                     ("live", Value::Bool(live.is_some())),
                 ]),
             ),
+            (
+                "opencode",
+                obj(vec![
+                    (
+                        "models",
+                        opencode.as_ref().map_or_else(
+                            || strs(&OPENCODE_FALLBACK),
+                            |l| Value::Arr(l.iter().map(|(m, _)| s(m)).collect()),
+                        ),
+                    ),
+                    ("live", Value::Bool(opencode.is_some())),
+                ]),
+            ),
             ("claude", obj(vec![("models", strs(&CLAUDE_MODELS))])),
             ("codex", obj(vec![("models", strs(&CODEX_MODELS))])),
             (
                 "efforts",
                 obj(vec![
                     ("ollama", strs(&["think"])),
+                    ("opencode", strs(&["none", "low", "high"])),
                     ("claude", strs(&["low", "medium", "high", "xhigh", "max"])),
                     ("codex", strs(&["low", "medium", "high"])),
                 ]),
@@ -113,7 +155,7 @@ impl Server {
                 let custom = words
                     .iter()
                     .skip(2)
-                    .any(|w| w.contains('=') && !w.starts_with("hourly="));
+                    .any(|w| w.contains('=') && !w.starts_with("hourly=") && *w != "api=responses");
                 obj(vec![
                     ("index", n(i)),
                     ("text", s(line)),
@@ -180,7 +222,10 @@ impl Server {
             return Err(bad("no model of this space has that name"));
         }
         let (chain, _) = chain::from_config(&lines, &self.dir);
-        let cut = chain::secret(&self.dir, "OLLAMA_API_KEY").unwrap_or_default();
+        let cuts: Vec<String> = ["OLLAMA_API_KEY", "OPENCODE_API_KEY"]
+            .iter()
+            .filter_map(|name| chain::secret(&self.dir, name))
+            .collect();
         let results = chain
             .probe(&|reply| crate::prompt::parse(reply, false, 0).map(|_| ()))
             .into_iter()
@@ -198,11 +243,7 @@ impl Server {
                     ("ok", Value::Bool(false)),
                     (
                         "said",
-                        s(&if cut.is_empty() {
-                            why
-                        } else {
-                            why.replace(&cut, "[key]")
-                        }),
+                        s(&cuts.iter().fold(why, |why, cut| why.replace(cut, "[key]"))),
                     ),
                 ]),
             })
@@ -239,6 +280,7 @@ impl Server {
             return Err(bad("at most twelve models"));
         }
         let mut lines: Vec<String> = Vec::new();
+        let mut opencode: Option<Vec<(String, bool)>> = None;
         for item in items {
             if let Some(at) = item.num_at("keep") {
                 let line = old
@@ -252,7 +294,7 @@ impl Server {
             let effort = item.str_at("effort").unwrap_or("").trim();
             let hourly = item.num_at("hourly").unwrap_or(0);
             if !KINDS.contains(&kind) {
-                return Err(bad("a model is ollama, claude or codex"));
+                return Err(bad("a model is ollama, opencode, claude or codex"));
             }
             if !model_name(model) {
                 return Err(bad(
@@ -271,6 +313,15 @@ impl Server {
             }
             if hourly > 0 {
                 line.push_str(&format!(" hourly={hourly}"));
+            }
+            // Which format the model speaks is the provider's to say.
+            if kind == "opencode"
+                && opencode
+                    .get_or_insert_with(|| opencode_models().unwrap_or_default())
+                    .iter()
+                    .any(|(name, responses)| name == model && *responses)
+            {
+                line.push_str(" api=responses");
             }
             lines.push(line);
         }
@@ -448,6 +499,27 @@ mod tests {
                 .and_then(Value::as_array)
                 .is_some_and(|m| !m.is_empty()),
             "a list from Ollama, or the fixed one when it cannot be asked"
+        );
+        assert!(
+            list.get("opencode")
+                .and_then(|k| k.get("models"))
+                .and_then(Value::as_array)
+                .is_some_and(|m| !m.is_empty())
+        );
+        let go = json::parse(
+            r#"{"data":[{"id":"a","api":{"chat-completions":{}}},{"id":"b","api":{"messages":{}}},
+                {"id":"c d","api":{"chat-completions":{}}},{"id":"e","api":{"responses":{},"chat-completions":{}}},
+                {"id":"f","api":{"responses":{}},"go":{"training":false}},
+                {"id":"g","api":{"chat-completions":{}},"go":{"training":true}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            opencode_callable(&go),
+            [
+                ("a".to_string(), false),
+                ("e".to_string(), false),
+                ("f".to_string(), true)
+            ]
         );
         let efforts = list
             .get("efforts")

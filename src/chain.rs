@@ -841,12 +841,6 @@ impl Backend for Ollama {
     }
 
     fn call(&self, system: &str, user: &str) -> Result<Reply, Failure> {
-        let message = |role: &str, content: &str| {
-            Value::Obj(vec![
-                ("role".into(), Value::Str(role.into())),
-                ("content".into(), Value::Str(content.into())),
-            ])
-        };
         let body = Value::Obj(vec![
             ("model".into(), Value::Str(self.model.clone())),
             (
@@ -864,63 +858,7 @@ impl Backend for Ollama {
                 ]),
             ),
         ]);
-        // The body goes through a private file and the key through stdin, so
-        // neither is visible in the process list.
-        fs::create_dir_all(&self.scratch)
-            .map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
-        let file = self.scratch.join(format!(
-            "request-{}-{:x}.json",
-            std::process::id(),
-            crate::time::random_u64()
-        ));
-        crate::newfile::write_private(&file, &json::to_string(&body))
-            .map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
-        let mut curl = Command::new("curl");
-        curl.args([
-            "-q",
-            "-sS",
-            "--proto",
-            "=https",
-            "--max-time",
-            "180",
-            "-K",
-            "-",
-            "-H",
-            "Content-Type: application/json",
-            "--data-binary",
-        ])
-        .arg(format!("@{}", file.display()))
-        .args(["-w", "\n%{http_code}", &self.url]);
-        let config = format!(
-            "header = \"Authorization: Bearer {}\"\n",
-            self.key.replace(['"', '\\', '\n'], "")
-        );
-        let result = run(curl, config.as_bytes(), CALL_TIMEOUT);
-        let _ = fs::remove_file(&file);
-        let (code, out, err) =
-            result.map_err(|e| Failure::new(Class::Transient, format!("curl: {e}")))?;
-        if code != Some(0) {
-            return Err(Failure::new(
-                Class::Transient,
-                format!("curl failed: {}", err.trim()),
-            ));
-        }
-        let (body, status) = out.rsplit_once('\n').unwrap_or((&out, ""));
-        let class = match status.trim() {
-            "200" => None,
-            "429" => Some(Class::Quota),
-            "404" | "410" => Some(Class::Retired),
-            "401" | "403" => Some(Class::Auth),
-            _ => Some(Class::Transient),
-        };
-        if let Some(class) = class {
-            return Err(Failure::new(
-                class,
-                format!("HTTP {}: {}", status.trim(), body.trim()),
-            ));
-        }
-        let reply = json::parse(body)
-            .map_err(|_| Failure::new(Class::Output, "the provider's answer is not JSON"))?;
+        let reply = post_json(&self.url, &self.key, &[], &body, &self.scratch)?;
         let text = reply
             .get("message")
             .and_then(|m| m.str_at("content"))
@@ -937,6 +875,219 @@ impl Backend for Ollama {
             output_tokens: num("eval_count"),
         })
     }
+}
+
+fn message(role: &str, content: &str) -> Value {
+    Value::Obj(vec![
+        ("role".into(), Value::Str(role.into())),
+        ("content".into(), Value::Str(content.into())),
+    ])
+}
+
+/// One JSON request to a provider through the system `curl`, answered in
+/// JSON. The body goes through a private file and the key through stdin, so
+/// neither is visible in the process list. `headers` are whole header lines
+/// of our own making.
+fn post_json(
+    url: &str,
+    key: &str,
+    headers: &[String],
+    body: &Value,
+    scratch: &Path,
+) -> Result<Value, Failure> {
+    fs::create_dir_all(scratch).map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
+    let file = scratch.join(format!(
+        "request-{}-{:x}.json",
+        std::process::id(),
+        crate::time::random_u64()
+    ));
+    crate::newfile::write_private(&file, &json::to_string(body))
+        .map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
+    let mut curl = Command::new("curl");
+    curl.args([
+        "-q",
+        "-sS",
+        "--proto",
+        "=https",
+        "--max-time",
+        "180",
+        "-K",
+        "-",
+        "-H",
+        "Content-Type: application/json",
+        "--data-binary",
+    ])
+    .arg(format!("@{}", file.display()))
+    .args(["-w", "\n%{http_code}", url]);
+    let mut config = format!(
+        "header = \"Authorization: Bearer {}\"\n",
+        key.replace(['"', '\\', '\n'], "")
+    );
+    for header in headers {
+        config.push_str(&format!(
+            "header = \"{}\"\n",
+            header.replace(['"', '\\', '\n'], "")
+        ));
+    }
+    let result = run(curl, config.as_bytes(), CALL_TIMEOUT);
+    let _ = fs::remove_file(&file);
+    let (code, out, err) =
+        result.map_err(|e| Failure::new(Class::Transient, format!("curl: {e}")))?;
+    if code != Some(0) {
+        return Err(Failure::new(
+            Class::Transient,
+            format!("curl failed: {}", err.trim()),
+        ));
+    }
+    let (body, status) = out.rsplit_once('\n').unwrap_or((&out, ""));
+    let class = match status.trim() {
+        "200" => None,
+        "429" => Some(Class::Quota),
+        "404" | "410" => Some(Class::Retired),
+        "401" | "403" => Some(Class::Auth),
+        _ => Some(Class::Transient),
+    };
+    if let Some(class) = class {
+        return Err(Failure::new(
+            class,
+            format!("HTTP {}: {}", status.trim(), body.trim()),
+        ));
+    }
+    json::parse(body).map_err(|_| Failure::new(Class::Output, "the provider's answer is not JSON"))
+}
+
+/// An OpenCode Go subscription: its models that speak OpenAI's
+/// chat-completions or responses format, through the system `curl`.
+pub struct OpenCode {
+    name: String,
+    model: String,
+    /// The model speaks the responses format (`api=responses` on its line).
+    responses: bool,
+    /// `reasoning_effort`, when the line names one.
+    effort: String,
+    url: String,
+    key: String,
+    scratch: PathBuf,
+}
+
+impl Backend for OpenCode {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn provider(&self) -> &str {
+        "opencode"
+    }
+
+    fn call(&self, system: &str, user: &str) -> Result<Reply, Failure> {
+        let model = ("model".into(), Value::Str(self.model.clone()));
+        let effort = || Value::Str(self.effort.clone());
+        // Reasoning is counted in the same limit as the answer.
+        let body = if self.responses {
+            let mut body = vec![
+                model,
+                ("instructions".into(), Value::Str(system.into())),
+                ("input".into(), Value::Str(user.into())),
+                ("store".into(), Value::Bool(false)),
+                ("max_output_tokens".into(), Value::Num(8192.0)),
+            ];
+            if !self.effort.is_empty() {
+                body.push((
+                    "reasoning".into(),
+                    Value::Obj(vec![("effort".into(), effort())]),
+                ));
+            }
+            body
+        } else {
+            let mut body = vec![
+                model,
+                (
+                    "messages".into(),
+                    Value::Arr(vec![message("system", system), message("user", user)]),
+                ),
+                ("stream".into(), Value::Bool(false)),
+                ("temperature".into(), Value::Num(0.2)),
+                ("max_tokens".into(), Value::Num(8192.0)),
+            ];
+            if !self.effort.is_empty() {
+                body.push(("reasoning_effort".into(), effort()));
+            }
+            body
+        };
+        // The service asks a client to name itself and to mark each
+        // conversation; every call here is a conversation of its own.
+        let headers = [
+            format!("User-Agent: quipu/{}", env!("CARGO_PKG_VERSION")),
+            format!("x-opencode-session: ses_{:016x}", crate::time::random_u64()),
+        ];
+        let reply = post_json(
+            &self.url,
+            &self.key,
+            &headers,
+            &Value::Obj(body),
+            &self.scratch,
+        )?;
+        if self.responses {
+            response(&reply)
+        } else {
+            completion(&reply)
+        }
+    }
+}
+
+/// The text and the token counts of a responses answer: the text parts of
+/// its message items, without the reasoning ones.
+fn response(reply: &Value) -> Result<Reply, Failure> {
+    let items = |value: Option<&Value>| -> Vec<Value> {
+        value.and_then(Value::as_array).unwrap_or(&[]).to_vec()
+    };
+    let text: String = items(reply.get("output"))
+        .iter()
+        .filter(|item| item.str_at("type") == Some("message"))
+        .flat_map(|item| items(item.get("content")))
+        .filter(|part| part.str_at("type") == Some("output_text"))
+        .filter_map(|part| part.str_at("text").map(str::to_string))
+        .collect();
+    if text.trim().is_empty() {
+        return Err(Failure::new(Class::Output, "empty reply"));
+    }
+    let usage = reply.get("usage");
+    let num = |key: &str| usage.and_then(|u| u.num_at(key)).unwrap_or(0);
+    Ok(Reply {
+        text,
+        input_tokens: num("input_tokens"),
+        cached_tokens: usage
+            .and_then(|u| u.get("input_tokens_details"))
+            .and_then(|d| d.num_at("cached_tokens"))
+            .unwrap_or(0),
+        output_tokens: num("output_tokens"),
+    })
+}
+
+/// The text and the token counts of a chat-completions answer.
+fn completion(reply: &Value) -> Result<Reply, Failure> {
+    let text = reply
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.str_at("content"))
+        .unwrap_or("")
+        .to_string();
+    if text.trim().is_empty() {
+        return Err(Failure::new(Class::Output, "empty reply"));
+    }
+    let usage = reply.get("usage");
+    let num = |key: &str| usage.and_then(|u| u.num_at(key)).unwrap_or(0);
+    Ok(Reply {
+        text,
+        input_tokens: num("prompt_tokens"),
+        cached_tokens: usage
+            .and_then(|u| u.get("prompt_tokens_details"))
+            .and_then(|d| d.num_at("cached_tokens"))
+            .unwrap_or(0),
+        output_tokens: num("completion_tokens"),
+    })
 }
 
 /// A Claude subscription through `claude -p`, with tools, hooks, MCP and
@@ -1247,6 +1398,24 @@ pub fn from_config_with(
                 })),
                 None => problems.push(format!("{name}: no OLLAMA_API_KEY in the environment or in the space's credentials file, backend skipped")),
             },
+            "opencode" => match lookup("OPENCODE_API_KEY") {
+                Some(key) => backends.push(Box::new(OpenCode {
+                    name,
+                    model: model.to_string(),
+                    effort: plain.to_string(),
+                    responses: option("api") == Some("responses"),
+                    url: option("url")
+                        .unwrap_or(if option("api") == Some("responses") {
+                            "https://opencode.ai/inference/go/openai/v1/responses"
+                        } else {
+                            "https://opencode.ai/inference/go/openai/v1/chat/completions"
+                        })
+                        .to_string(),
+                    key,
+                    scratch: space_dir.join("state/scratch"),
+                })),
+                None => problems.push(format!("{name}: no OPENCODE_API_KEY in the environment or in the space's credentials file, backend skipped")),
+            },
             "claude" => backends.push(Box::new(Claude {
                 name,
                 model: model.to_string(),
@@ -1540,6 +1709,57 @@ pub mod tests {
                 replied: false
             }
         );
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_chat_completions_answer_gives_its_text_and_counts() {
+        let reply = json::parse(
+            r#"{"choices":[{"message":{"role":"assistant","reasoning_content":"hm","content":"[]"}}],
+                "usage":{"prompt_tokens":120,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":100}}}"#,
+        )
+        .unwrap();
+        let got = completion(&reply).unwrap();
+        assert_eq!(
+            (
+                got.text.as_str(),
+                got.input_tokens,
+                got.cached_tokens,
+                got.output_tokens
+            ),
+            ("[]", 120, 100, 7)
+        );
+        // Only reasoning, no answer: the reply cannot be used.
+        let empty =
+            json::parse(r#"{"choices":[{"message":{"reasoning_content":"hm","content":""}}]}"#)
+                .unwrap();
+        assert!(completion(&empty).is_err());
+        assert!(completion(&json::parse("{}").unwrap()).is_err());
+
+        let reply = json::parse(
+            r#"{"output":[{"type":"reasoning","summary":[]},
+                {"type":"message","content":[{"type":"output_text","text":"[]"}]}],
+                "usage":{"input_tokens":90,"output_tokens":5,"input_tokens_details":{"cached_tokens":64}}}"#,
+        )
+        .unwrap();
+        let got = response(&reply).unwrap();
+        assert_eq!(
+            (
+                got.text.as_str(),
+                got.input_tokens,
+                got.cached_tokens,
+                got.output_tokens
+            ),
+            ("[]", 90, 64, 5)
+        );
+        assert!(response(&json::parse(r#"{"output":[{"type":"reasoning"}]}"#).unwrap()).is_err());
+
+        let space = temp_space();
+        let lines = ["opencode kimi-k3 low".to_string()];
+        let (chain, problems) = from_config_with(&lines, &space, &|_| None);
+        assert!(chain.status(0).is_empty() && problems[0].contains("OPENCODE_API_KEY"));
+        let (chain, problems) = from_config_with(&lines, &space, &|_| Some("k".into()));
+        assert!(chain.status(0)[0].starts_with("main: opencode:kimi-k3") && problems.is_empty());
         fs::remove_dir_all(&space).unwrap();
     }
 
