@@ -138,6 +138,20 @@ const BENIGN_KEY_SUFFIXES: &[&str] = &[
     "_length", "_ttl", "_expiry", "_expires", "_id", "-count", "-limit", "-type", "-name",
 ];
 
+/// Labels of two words, as a person writes them in a note (`API Key: …`,
+/// `Secret Key = …`). The single-word rule stops at the space.
+const SPACED_KEY_WORDS: &[&str] = &[
+    "api key",
+    "api token",
+    "access key",
+    "access token",
+    "auth key",
+    "auth token",
+    "secret key",
+    "private key",
+    "client secret",
+];
+
 const KEY_WORDS: &[&str] = &[
     "api_key",
     "apikey",
@@ -724,10 +738,15 @@ impl Scan<'_> {
         let mut i = 0;
         let mut done_until = 0;
         while i < b.len() {
-            if !matches!(
-                b[i].to_ascii_lowercase(),
-                b'a' | b's' | b't' | b'p' | b'c' | b'b' | b'm'
-            ) || !KEY_WORDS.iter().any(|w| starts_ci(b, i, w.as_bytes()))
+            let spaced = SPACED_KEY_WORDS
+                .iter()
+                .find(|w| starts_ci(b, i, w.as_bytes()))
+                .filter(|_| i == 0 || !is_key_byte(b[i - 1]));
+            if spaced.is_none()
+                && (!matches!(
+                    b[i].to_ascii_lowercase(),
+                    b'a' | b's' | b't' | b'p' | b'c' | b'b' | b'm'
+                ) || !KEY_WORDS.iter().any(|w| starts_ci(b, i, w.as_bytes())))
             {
                 i += 1;
                 continue;
@@ -736,7 +755,7 @@ impl Scan<'_> {
             while key_start > 0 && is_key_byte(b[key_start - 1]) {
                 key_start -= 1;
             }
-            let mut key_end = i;
+            let mut key_end = i + spaced.map_or(0, |w| w.len());
             while key_end < b.len() && is_key_byte(b[key_end]) {
                 key_end += 1;
             }
@@ -1112,6 +1131,28 @@ mod tests {
     #[test]
     fn harmless_text_is_untouched() {
         for text in corpus::harmless() {
+            assert_eq!(redact(text), text, "false positive");
+        }
+    }
+
+    #[test]
+    fn a_key_labelled_in_two_words_is_removed() {
+        for text in [
+            "API Key: vZ3qL8mN2pX7rT4kW9yB6cD1fG5hJ0aE",
+            "Secret Key = 'Qw8eR4tY2uI9oP3aS7dF'",
+            "deepinfra access token: hK29xLmQ7pZ0vB4n",
+            "Client Secret: \"x9T2mQ8vL4pZ7nB3\"",
+        ] {
+            let out = redact(text);
+            assert!(out.contains("[SECRET:assigned-secret]"), "kept in {out:?}");
+        }
+        for text in [
+            "API key: see the dashboard",
+            "the API key: rotate it every month",
+            "Where the access key lives: in the vault",
+            "public key: ssh-ed25519",
+            "a mapi key: 7",
+        ] {
             assert_eq!(redact(text), text, "false positive");
         }
     }
