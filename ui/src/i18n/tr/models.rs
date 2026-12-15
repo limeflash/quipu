@@ -132,6 +132,17 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Calls per hour", "Saatlik çağrı"),
     ("no limit", "sınır yok"),
     ("Add a model", "Model ekle"),
+    // Changing a model where it stands
+    ("Change the model", "Modeli değiştir"),
+    ("Its options were set by hand in the config file. Change it there", "Seçenekleri yapılandırma dosyasında elle ayarlanmış. Orada değiştirin"),
+    ("Save", "Kaydet"),
+    ("{provider} offers", "{provider} şunları sunuyor"),
+    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter kaydeder, Esc iptal eder. Değişiklik hemen yazılır ve model zincirdeki yerini korur"),
+    ("Changed to {model}. Try it with Probe", "{model} olarak değiştirildi. Yokla ile sınayın"),
+    ("Not saved. A model name is letters, digits and . _ - : /", "Kaydedilmedi. Model adı harf, rakam ve . _ - : / içerir"),
+    ("Not saved. Effort is one short word, like think or high", "Kaydedilmedi. Çaba, think veya high gibi tek kısa bir sözcüktür"),
+    ("Not saved. Calls per hour is a number, or empty for no limit", "Kaydedilmedi. Saatlik çağrı bir sayıdır, sınır yoksa boş bırakılır"),
+    ("Not saved. This model is already in the chain", "Kaydedilmedi. Bu model zaten zincirde"),
     (
         "Saved. A hook started by an agent can use it",
         "Kaydedildi. Bir ajanın başlattığı kanca bunu kullanabilir",

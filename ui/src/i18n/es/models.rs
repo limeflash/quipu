@@ -144,6 +144,17 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Calls per hour", "Llamadas por hora"),
     ("no limit", "sin límite"),
     ("Add a model", "Añadir un modelo"),
+    // Changing a model where it stands
+    ("Change the model", "Cambiar el modelo"),
+    ("Its options were set by hand in the config file. Change it there", "Sus opciones se pusieron a mano en el archivo de configuración. Cámbialo allí"),
+    ("Save", "Guardar"),
+    ("{provider} offers", "{provider} ofrece"),
+    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter guarda, Esc cancela. El cambio se escribe al momento y el modelo conserva su lugar en la cadena"),
+    ("Changed to {model}. Try it with Probe", "Cambiado a {model}. Pruébalo con Probar"),
+    ("Not saved. A model name is letters, digits and . _ - : /", "No guardado. Un nombre de modelo son letras, dígitos y . _ - : /"),
+    ("Not saved. Effort is one short word, like think or high", "No guardado. El esfuerzo es una palabra corta, como think o high"),
+    ("Not saved. Calls per hour is a number, or empty for no limit", "No guardado. Llamadas por hora es un número, o vacío si no hay límite"),
+    ("Not saved. This model is already in the chain", "No guardado. Este modelo ya está en la cadena"),
     (
         "Saved. A hook started by an agent can use it",
         "Guardada. Un hook lanzado por un agente puede usarla",

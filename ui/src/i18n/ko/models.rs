@@ -120,6 +120,17 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Calls per hour", "시간당 호출 수"),
     ("no limit", "한도 없음"),
     ("Add a model", "모델 추가"),
+    // Changing a model where it stands
+    ("Change the model", "모델 변경"),
+    ("Its options were set by hand in the config file. Change it there", "옵션이 설정 파일에서 직접 지정되어 있어요. 거기에서 변경하세요"),
+    ("Save", "저장"),
+    ("{provider} offers", "{provider} 제공"),
+    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter로 저장, Esc로 취소해요. 변경은 바로 기록되고 모델은 체인에서 제자리를 지켜요"),
+    ("Changed to {model}. Try it with Probe", "{model}(으)로 변경했어요. 테스트로 확인해 보세요"),
+    ("Not saved. A model name is letters, digits and . _ - : /", "저장하지 못했어요. 모델 이름은 영문자, 숫자와 . _ - : / 로 이루어져요"),
+    ("Not saved. Effort is one short word, like think or high", "저장하지 못했어요. 강도는 think나 high 같은 짧은 한 단어예요"),
+    ("Not saved. Calls per hour is a number, or empty for no limit", "저장하지 못했어요. 시간당 호출 수는 숫자이고, 제한이 없으면 비워 두세요"),
+    ("Not saved. This model is already in the chain", "저장하지 못했어요. 이미 체인에 있는 모델이에요"),
     ("Saved. A hook started by an agent can use it", "저장했어요. 에이전트가 실행한 훅에서 쓸 수 있어요"),
     (
         "Only in the environment of this page\u{2019}s program. A hook started by an agent does not see that: save it here too",

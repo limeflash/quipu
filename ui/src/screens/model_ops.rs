@@ -1,5 +1,5 @@
 //! What can be done to the chain of models from the page: try a model, switch
-//! one off, make one main, add, remove and reorder. Each change is written
+//! one off, make one main, add, change, remove and reorder. Each change is written
 //! at once and the page asks again for what it shows.
 
 use leptos::prelude::*;
@@ -25,6 +25,10 @@ pub struct Ops {
     pub note: RwSignal<Option<(bool, String)>>,
     /// Counts up when the models changed: the keys card asks again.
     pub version: RwSignal<u32>,
+    /// The model whose line is open for a change, by name.
+    pub editing: RwSignal<Option<String>>,
+    /// The names to pick from, asked once when the screen appears.
+    available: LocalResource<Result<api::Available, api::Failure>>,
     /// The page's status, asked for again after a change. Taken from the
     /// context here, where there is one: a task that has waited has none.
     status: RwSignal<Option<Result<api::Status, api::Failure>>>,
@@ -40,6 +44,10 @@ impl Ops {
             probing_all: RwSignal::new(false),
             note: RwSignal::new(None),
             version: RwSignal::new(0),
+            editing: RwSignal::new(None),
+            available: LocalResource::new(|| async {
+                api::get::<api::Available>("/api/models/available").await
+            }),
             status: ctx().status,
         };
         ops.reload();
@@ -214,6 +222,42 @@ impl Ops {
         );
     }
 
+    /// What the provider of `kind` offers: model names, or effort words.
+    fn offered(self, kind: &str, efforts: bool) -> Vec<String> {
+        self.available
+            .get()
+            .and_then(Result::ok)
+            .map(|a| match (kind, efforts) {
+                ("claude", false) => a.claude.models,
+                ("codex", false) => a.codex.models,
+                ("opencode", false) => a.opencode.models,
+                (_, false) => a.ollama.models,
+                ("claude", true) => a.efforts.claude,
+                ("codex", true) => a.efforts.codex,
+                ("opencode", true) => a.efforts.opencode,
+                (_, true) => a.efforts.ollama,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Writes another model at place `at`; the lines around it stay.
+    fn replace(self, at: usize, kind: String, model: String, effort: String, hourly: u64) {
+        let mut items: Vec<serde_json::Value> = self
+            .keeps()
+            .into_iter()
+            .map(|n| json!({ "keep": n }))
+            .collect();
+        if at >= items.len() {
+            return;
+        }
+        let done = tf(
+            "Changed to {model}. Try it with Probe",
+            &[("model", format!("{kind} {model}"))],
+        );
+        items[at] = json!({ "kind": kind, "model": model, "effort": effort, "hourly": hourly });
+        self.set_items(items, done);
+    }
+
     fn add(self, kind: String, model: String, effort: String, hourly: u64) {
         let mut items: Vec<serde_json::Value> = self
             .keeps()
@@ -230,14 +274,16 @@ impl Ops {
 
 const FIELD: &str = "height:32px;padding:0 10px;border:1px solid #303136;border-radius:8px;background:#0E0F11;color:#F2F2F3;font:12px 'Geist Mono',ui-monospace,monospace;outline:0;min-width:0";
 
-/// What is wrong with a model to add, in the design's words; `None` when it
-/// may go to the server (which checks it again).
+/// What is wrong with a model to add or, with `own` (the name of the line
+/// being changed), to save; `None` when it may go to the server (which checks
+/// it again).
 fn refusal(
     chain: &api::ChainInfo,
     kind: &str,
     model: &str,
     effort: &str,
     hourly: &str,
+    own: Option<&str>,
 ) -> Option<&'static str> {
     let name_ok = model
         .bytes()
@@ -246,13 +292,33 @@ fn refusal(
     Some(if model.is_empty() {
         tr("Type a model name first")
     } else if !name_ok {
-        tr("Not added. A model name is letters, digits and . _ - : /")
+        if own.is_some() {
+            tr("Not saved. A model name is letters, digits and . _ - : /")
+        } else {
+            tr("Not added. A model name is letters, digits and . _ - : /")
+        }
     } else if !effort.is_empty() && !effort.bytes().all(|b| b.is_ascii_lowercase()) {
-        tr("Not added. Effort is one short word, like think or high")
+        if own.is_some() {
+            tr("Not saved. Effort is one short word, like think or high")
+        } else {
+            tr("Not added. Effort is one short word, like think or high")
+        }
     } else if !hourly.is_empty() && !hourly.bytes().all(|b| b.is_ascii_digit()) {
-        tr("Not added. Calls per hour is a number, or empty for no limit")
-    } else if chain.lines.iter().any(|l| l.name == name) {
-        tr("Not added. This model is already in the chain")
+        if own.is_some() {
+            tr("Not saved. Calls per hour is a number, or empty for no limit")
+        } else {
+            tr("Not added. Calls per hour is a number, or empty for no limit")
+        }
+    } else if chain
+        .lines
+        .iter()
+        .any(|l| l.name == name && Some(l.name.as_str()) != own)
+    {
+        if own.is_some() {
+            tr("Not saved. This model is already in the chain")
+        } else {
+            tr("Not added. This model is already in the chain")
+        }
     } else {
         return None;
     })
@@ -267,25 +333,8 @@ pub fn AddForm(ops: Ops) -> impl IntoView {
     let effort = RwSignal::new(String::new());
     let hourly = RwSignal::new(String::new());
     let edited = move || ops.note.set(None);
-    // The names to pick from, asked once when the form appears.
-    let available =
-        LocalResource::new(|| async { api::get::<api::Available>("/api/models/available").await });
     let options = move |efforts: bool| {
-        let k = kind.get();
-        available
-            .get()
-            .and_then(Result::ok)
-            .map(|a| match (k.as_str(), efforts) {
-                ("claude", false) => a.claude.models,
-                ("codex", false) => a.codex.models,
-                ("opencode", false) => a.opencode.models,
-                (_, false) => a.ollama.models,
-                ("claude", true) => a.efforts.claude,
-                ("codex", true) => a.efforts.codex,
-                ("opencode", true) => a.efforts.opencode,
-                (_, true) => a.efforts.ollama,
-            })
-            .unwrap_or_default()
+        ops.offered(&kind.get(), efforts)
             .into_iter()
             .map(|name| view! { <option value=name></option> })
             .collect_view()
@@ -300,7 +349,7 @@ pub fn AddForm(ops: Ops) -> impl IntoView {
         let m = model.get_untracked().trim().to_string();
         let e = effort.get_untracked().trim().to_string();
         let l = hourly.get_untracked().trim().to_string();
-        if let Some(why) = refusal(&ops.chain.get_untracked(), &k, &m, &e, &l) {
+        if let Some(why) = refusal(&ops.chain.get_untracked(), &k, &m, &e, &l, None) {
             ops.note.set(Some((false, why.to_string())));
             return;
         }
@@ -356,6 +405,114 @@ pub fn AddForm(ops: Ops) -> impl IntoView {
                 <button type="button" class="btn" disabled=move || ops.busy.get() on:click=add style="background: #F2F2F3; color: #0E0F11">{tr("Add a model")}</button>
             </div>
             <span style=move || format!("font-size:12px;min-height:18px;color:{}", message().0)>{move || message().1}</span>
+        </div>
+    }
+}
+
+/// The effort word and the hourly limit a line of the chain carries.
+fn options_of(text: &str) -> (String, String) {
+    let (mut effort, mut hourly) = (String::new(), String::new());
+    for word in text.split_whitespace().skip(2) {
+        if let Some(n) = word.strip_prefix("hourly=") {
+            hourly = n.to_string();
+        } else if !word.contains('=') {
+            effort = word.to_string();
+        }
+    }
+    (effort, hourly)
+}
+
+const EDIT_FIELD: &str = "height:32px;padding:0 10px;border:1px solid #303136;border-radius:8px;background:#17181B;color:#F2F2F3;font:12px 'Geist Mono',ui-monospace,monospace;outline:0;min-width:0";
+
+/// The form under a model's row that changes it where it stands: the fields of
+/// the form that adds one, filled with what the line holds, and the names its
+/// provider offers as buttons. Enter saves, Esc cancels.
+#[component]
+pub fn EditForm(ops: Ops) -> impl IntoView {
+    let name = ops.editing.get_untracked().unwrap_or_default();
+    let line = ops
+        .chain
+        .with_untracked(|c| c.lines.iter().find(|l| l.name == name).cloned())
+        .unwrap_or_default();
+    let (effort, hourly) = options_of(&line.text);
+    let kind = RwSignal::new(line.kind);
+    let model = RwSignal::new(line.model);
+    let effort = RwSignal::new(effort);
+    let hourly = RwSignal::new(hourly);
+    let wrong = RwSignal::new(None::<&'static str>);
+    let save = move || {
+        let Some(name) = ops.editing.get_untracked() else {
+            return;
+        };
+        if ops.busy.get_untracked() {
+            return;
+        }
+        let chain = ops.chain.get_untracked();
+        let Some(at) = chain.lines.iter().position(|l| l.name == name) else {
+            return;
+        };
+        let k = kind.get_untracked();
+        let m = model.get_untracked().trim().to_string();
+        let e = effort.get_untracked().trim().to_string();
+        let l = hourly.get_untracked().trim().to_string();
+        if let Some(why) = refusal(&chain, &k, &m, &e, &l, Some(&name)) {
+            wrong.set(Some(why));
+            return;
+        }
+        ops.editing.set(None);
+        ops.said.update(|said| said.retain(|(n, ..)| *n != name));
+        ops.replace(at, k, m, e, l.parse().unwrap_or(0));
+    };
+    let key = move |ev: web_sys::KeyboardEvent| match ev.key().as_str() {
+        "Enter" => save(),
+        "Escape" => ops.editing.set(None),
+        _ => {}
+    };
+    let offers = move || {
+        let k = kind.get();
+        let names = ops.offered(&k, false);
+        (!names.is_empty()).then(|| {
+            view! {
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px">
+                    <span class="t3" style="font-size: 12px">{tf("{provider} offers", &[("provider", crate::screens::models::provider(&k))])}</span>
+                    {names.into_iter().map(|t| {
+                        let (pick, shown) = (t.clone(), t.clone());
+                        view! {
+                            <button type="button" on:click=move |_| { model.set(pick.clone()); wrong.set(None) } style=move || format!("height:24px;padding:0 8px;border-radius:6px;font:12px 'Geist Mono',ui-monospace,monospace;transition:background .15s;{}", if model.get() == shown { "background:#F2F2F3;color:#0E0F11" } else { "background:#26272C;color:#C9CACE" })>{t}</button>
+                        }
+                    }).collect_view()}
+                </div>
+            }
+        })
+    };
+    view! {
+        <div class="fade" style="display: flex; flex-direction: column; gap: 10px; margin-top: -10px; padding: 6px 14px 14px 54px; border-radius: 0 0 10px 10px; background: #0E0F11">
+            <div class="wrap-narrow" style="display: flex; align-items: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid #232428">
+                <label class="t3" style="display: flex; flex-direction: column; gap: 4px; font-size: 12px">
+                    {tr("Kind")}
+                    <select class="sel" style="height: 32px; background: #17181B; border: 1px solid #303136; border-radius: 8px" on:change=move |ev| { kind.set(event_target_value(&ev)); wrong.set(None) }>
+                        {["ollama", "opencode", "claude", "codex"].into_iter().map(|k| view! { <option value=k selected=move || kind.get() == k>{k}</option> }).collect_view()}
+                    </select>
+                </label>
+                <label class="t3" style="flex: 2; display: flex; flex-direction: column; gap: 4px; font-size: 12px; min-width: 0">
+                    {tr("Model")}
+                    <input prop:value=move || model.get() on:input=move |ev| { model.set(event_target_value(&ev)); wrong.set(None) } on:keydown=key spellcheck="false" autocomplete="off" style=EDIT_FIELD/>
+                </label>
+                <label class="t3" style="flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: 12px; min-width: 0">
+                    {tr("Effort")}
+                    <input prop:value=move || effort.get() on:input=move |ev| { effort.set(event_target_value(&ev)); wrong.set(None) } on:keydown=key placeholder=move || ops.offered(&kind.get(), true).join(", ") spellcheck="false" autocomplete="off" style=EDIT_FIELD/>
+                </label>
+                <label class="t3" style="flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: 12px; min-width: 0">
+                    {tr("Calls per hour")}
+                    <input prop:value=move || hourly.get() on:input=move |ev| { hourly.set(event_target_value(&ev)); wrong.set(None) } on:keydown=key placeholder=tr("no limit") spellcheck="false" autocomplete="off" style=EDIT_FIELD/>
+                </label>
+                <button type="button" class="btn" disabled=move || ops.busy.get() on:click=move |_| save() style="background: #F2F2F3; color: #0E0F11">{tr("Save")}</button>
+                <button type="button" class="btn" on:click=move |_| ops.editing.set(None)>{tr("Cancel")}</button>
+            </div>
+            {offers}
+            <span style=move || format!("font-size:12px;color:{}", if wrong.get().is_some() { "#FF6B6B" } else { "#85868C" })>
+                {move || wrong.get().unwrap_or_else(|| tr("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain"))}
+            </span>
         </div>
     }
 }

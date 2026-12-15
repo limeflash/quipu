@@ -149,6 +149,7 @@ The owner's requirement (2026-11-23): choose the model, connect subscriptions, a
   - the first row is marked **main**, the others **backup 1, 2, …**; drag to reorder, or "make main";
   - per row: provider · model (chosen from that provider's list, or typed) · reasoning effort where the provider has it · state (ready / backing off until *time* / retired / needs sign-in) · calls in the last hour against its limit;
   - per backup: an hourly and a daily limit on calls, because backups are the paid or quota-bound ones;
+  - the name of a row opens a form under it that changes the model where it stands (kind, model, effort, calls per hour), with the names its provider offers as buttons; a row whose options were set by hand in the config file is changed there;
   - enable / disable without removing; **probe** one row or all — a tiny real request that shows latency, tokens and the error if any.
 - **What each step uses.** Today there is one job (compression). When consolidation exists it may use a different row; the screen should leave room for "used for: compression / consolidation".
 - **Cost:** model calls and tokens per day and per hour of work, as a chart over 30 days; a table per provider, with the share that went to backups.

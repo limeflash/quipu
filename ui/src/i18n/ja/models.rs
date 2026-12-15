@@ -163,6 +163,17 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Calls per hour", "1時間あたりの呼び出し回数"),
     ("no limit", "上限なし"),
     ("Add a model", "モデルを追加"),
+    // Changing a model where it stands
+    ("Change the model", "モデルを変更"),
+    ("Its options were set by hand in the config file. Change it there", "オプションは設定ファイルで手動設定されています。そちらで変更してください"),
+    ("Save", "保存"),
+    ("{provider} offers", "{provider} が提供"),
+    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter で保存、Esc でキャンセル。変更はすぐに書き込まれ、モデルはチェーン内の位置を保ちます"),
+    ("Changed to {model}. Try it with Probe", "{model} に変更しました。テストで試してください"),
+    ("Not saved. A model name is letters, digits and . _ - : /", "保存されませんでした。モデル名は英字、数字、. _ - : / です"),
+    ("Not saved. Effort is one short word, like think or high", "保存されませんでした。強度は think や high のような短い1語です"),
+    ("Not saved. Calls per hour is a number, or empty for no limit", "保存されませんでした。1時間あたりの呼び出し回数は数値、制限なしなら空欄です"),
+    ("Not saved. This model is already in the chain", "保存されませんでした。このモデルはすでにチェーンにあります"),
     // Keys
     (
         "Saved. A hook started by an agent can use it",

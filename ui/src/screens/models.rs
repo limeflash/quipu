@@ -1,6 +1,6 @@
 //! Models and their call usage: the chain with its rows, the form that adds
 //! a model, the day-by-day calls and the keys the models need.
-use crate::screens::model_ops::{AddForm, Ops};
+use crate::screens::model_ops::{AddForm, EditForm, Ops};
 use crate::{
     api,
     app::{Failed, ctx},
@@ -56,7 +56,7 @@ fn chain_note(models: &[api::Model], waiting: usize) -> Option<(&'static str, St
 }
 
 /// The provider's name as the design writes it under a model.
-fn provider(kind: &str) -> String {
+pub(crate) fn provider(kind: &str) -> String {
     match kind {
         "ollama" => "Ollama Cloud".to_string(),
         "opencode" => "OpenCode Go".to_string(),
@@ -145,13 +145,23 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
                 .unwrap_or_else(|| fallback.clone())
         }
     };
-    let hand = {
+    let hand = Signal::derive({
         let name = name.clone();
         move || {
             ops.chain
                 .with(|c| c.lines.iter().any(|l| l.name == name && l.custom))
         }
+    });
+    // The page writes a line anew when it changes one, so a line whose options
+    // it may not write is changed in the config file.
+    let edit_tip = move || {
+        if hand.get() {
+            tr("Its options were set by hand in the config file. Change it there")
+        } else {
+            tr("Change the model")
+        }
     };
+    let name_edit = name.clone();
     let sub = {
         let name = name.clone();
         move || {
@@ -162,7 +172,7 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
                 .with(|s| s.iter().find(|(n, ..)| *n == name).cloned())
             {
                 (if ok { "#3DDC6E" } else { "#FF6B6B" }, text)
-            } else if hand() {
+            } else if hand.get() {
                 (
                     "#85868C",
                     tr("Has options set by hand, kept as they are").to_string(),
@@ -200,7 +210,10 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
             <span class="mono" style=format!("font-size:12px;width:24px;height:24px;line-height:24px;text-align:center;border-radius:6px;background:{};color:{}", if main { accent } else { "#232428" }, if main { "#0E0F11" } else { "#9A9BA1" })>{num}</span>
             <span style="display: flex; flex-direction: column; gap: 4px; min-width: 0">
                 <span style="display: flex; align-items: baseline; gap: 8px; min-width: 0">
-                    <span class="mono" style="font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{line}</span>
+                    <button type="button" class="nm" disabled=move || ops.busy.get() || hand.get() title=edit_tip aria-label=edit_tip on:click=move |_| ops.editing.update(|open| *open = if open.as_deref() == Some(name_edit.as_str()) { None } else { Some(name_edit.clone()) })>
+                        <span class="mono" style="font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{line}</span>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"></path></svg>
+                    </button>
                     <span style=format!("font-size:12px;white-space:nowrap;color:{}", if main { accent } else { "#85868C" })>{role}</span>
                 </span>
                 <span style="display: flex; align-items: center; gap: 8px; min-width: 0">
@@ -233,32 +246,62 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
     }
 }
 
+/// A model of the status by name: itself, its place among the models in use,
+/// whether the main one is down, and whether another one in use follows it.
+fn placed(
+    status: RwSignal<Option<Result<api::Status, api::Failure>>>,
+    name: &str,
+) -> Option<(api::Model, Option<usize>, bool, bool)> {
+    status.with(|s| {
+        let models = &s.as_ref()?.as_ref().ok()?.models;
+        let at = models.iter().position(|m| m.name == name)?;
+        // A model switched off by hand has no place in the order of the others.
+        let on = |m: &api::Model| m.state != "switched_off";
+        let rank = on(&models[at]).then(|| models[..at].iter().filter(|m| on(m)).count());
+        let main_down = models.iter().find(|m| on(m)).is_some_and(|m| m.state != "ready");
+        let more = rank.is_some() && models[at + 1..].iter().any(on);
+        Some((models[at].clone(), rank, main_down, more))
+    })
+}
+
 #[component]
 pub fn Models() -> impl IntoView {
     let ops = Ops::new();
+    let status = ctx().status;
+    // The rows are kept by name: a status that arrives while a model's line is
+    // being changed redraws the row and leaves the form under it alone.
+    let names = Memo::new(move |_| {
+        let mut names: Vec<String> = Vec::new();
+        status.with(|s| {
+            if let Some(Ok(s)) = s {
+                for m in &s.models {
+                    if !names.contains(&m.name) {
+                        names.push(m.name.clone());
+                    }
+                }
+            }
+        });
+        names
+    });
     let calls = LocalResource::new(|| async { api::get::<api::Calls>("/api/calls").await });
     view! { <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px"><section class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 16px"><div style="display: flex; align-items: center; gap: 10px"><div style="display: flex; flex-direction: column; gap: 2px; margin-right: auto"><h1 style="margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em">{tr("Models and cost")}</h1><span class="t2">{tr("A model turns each captured session into records. They are tried from the top down, and every change is written at once")}</span></div><button type="button" class="btn" disabled=move || ops.busy.get() on:click=move |_| ops.probe(None) style=move || format!("flex:none;white-space:nowrap;{}", if ops.busy.get() { "opacity:.5;cursor:default" } else { "" })>{move || if ops.probing_all.get() { tr("Probing") } else { tr("Probe all") }}</button></div>
     {move || ctx().status.get().map(|r| match r { Err(f) => view!{<Failed failure=f/>}.into_any(), Ok(s) => {
        let empty = s.models.is_empty();
        let note = chain_note(&s.models, s.capture.waiting);
-       let main_down = s.models.iter().find(|m| m.state != "switched_off").is_some_and(|m| m.state != "ready");
-       // A model switched off by hand has no place in the order of the others.
-       let mut next_rank = 0;
-       let ranked: Vec<(api::Model, Option<usize>)> = s.models.into_iter().map(|m| {
-           let rank = (m.state != "switched_off").then(|| { next_rank += 1; next_rank - 1 });
-           (m, rank)
-       }).collect();
-       let last_on = ranked.iter().rposition(|(_, rank)| rank.is_some());
        view! {
            {note.map(|(color, text)| view! { <div role="status" style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 10px; background: #0E0F11"><span style=format!("width:8px;height:8px;border-radius:2px;flex:none;background:{color}")></span><span>{text}</span></div> })}
            {empty.then(|| view! { <div style="padding: 16px; border-radius: 10px; border: 1px dashed #303136; display: flex; flex-direction: column; gap: 2px"><span>{tr("No model yet")}</span><span class="t2">{tr("Sessions are captured but not turned into records. Add the first model below")}</span></div> })}
-           <div style="display: flex; flex-direction: column">
-               {ranked.into_iter().enumerate().map(|(i, (m, rank))| view! {
-                   {model_row(m, rank, main_down, ops)}
-                   {(rank.is_some() && Some(i) != last_on).then(|| view! { <span class="mono t3" aria-hidden="true" style="padding-left: 27px; font-size: 12px; line-height: 20px"><span style="color: #3A3B41">"│"</span>"  "{tr("if it does not answer")}</span> })}
-               }).collect_view()}
-           </div>
        }.into_any() } })}
+    <div style="display: flex; flex-direction: column">
+        <For each=move || names.get() key=|name| name.clone() children=move |name: String| {
+            let (row, open, after) = (name.clone(), name.clone(), name);
+            view! {
+                {move || placed(status, &row).map(|(m, rank, main_down, _)| model_row(m, rank, main_down, ops))}
+                {move || (ops.editing.get().as_deref() == Some(open.as_str())).then(|| view! { <EditForm ops=ops/> })}
+                {move || placed(status, &after).is_some_and(|p| p.3).then(|| view! { <span class="mono t3" aria-hidden="true" style="padding-left: 27px; font-size: 12px; line-height: 20px"><span style="color: #3A3B41">"│"</span>"  "{tr("if it does not answer")}</span> })}
+            }
+        }/>
+    </div>
     <crate::screens::model_second::SecondOpinion ops=ops/>
     <AddForm ops=ops/>
     </section>

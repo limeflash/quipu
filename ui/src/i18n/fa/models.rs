@@ -135,6 +135,17 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Calls per hour", "فراخوانی در ساعت"),
     ("no limit", "بدون سقف"),
     ("Add a model", "افزودن مدل"),
+    // Changing a model where it stands
+    ("Change the model", "تغییر مدل"),
+    ("Its options were set by hand in the config file. Change it there", "گزینه‌های آن دستی در فایل پیکربندی تنظیم شده‌اند. همان‌جا تغییرش دهید"),
+    ("Save", "ذخیره"),
+    ("{provider} offers", "{provider} ارائه می‌دهد"),
+    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter ذخیره می‌کند، Esc لغو می‌کند. تغییر بی‌درنگ نوشته می‌شود و مدل جای خود را در زنجیره نگه می‌دارد"),
+    ("Changed to {model}. Try it with Probe", "به {model} تغییر کرد. با «آزمایش» امتحانش کنید"),
+    ("Not saved. A model name is letters, digits and . _ - : /", "ذخیره نشد. نام مدل از حروف، رقم‌ها و . _ - : / ساخته می‌شود"),
+    ("Not saved. Effort is one short word, like think or high", "ذخیره نشد. تلاش یک واژهٔ کوتاه است، مانند think یا high"),
+    ("Not saved. Calls per hour is a number, or empty for no limit", "ذخیره نشد. فراخوانی در ساعت یک عدد است، یا خالی برای بدون محدودیت"),
+    ("Not saved. This model is already in the chain", "ذخیره نشد. این مدل از قبل در زنجیره است"),
     (
         "Saved. A hook started by an agent can use it",
         "ذخیره شد. هوکی که عامل راه می‌اندازد می‌تواند از آن استفاده کند",

@@ -163,6 +163,17 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Calls per hour", "每小时调用次数"),
     ("no limit", "不限"),
     ("Add a model", "添加模型"),
+    // Changing a model where it stands
+    ("Change the model", "更改模型"),
+    ("Its options were set by hand in the config file. Change it there", "它的选项是在配置文件中手动设置的，请在那里修改"),
+    ("Save", "保存"),
+    ("{provider} offers", "{provider} 提供"),
+    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter 保存，Esc 取消。更改会立即写入，模型在链中的位置不变"),
+    ("Changed to {model}. Try it with Probe", "已改为 {model}。用“测试”试一下"),
+    ("Not saved. A model name is letters, digits and . _ - : /", "未保存。模型名称由字母、数字和 . _ - : / 组成"),
+    ("Not saved. Effort is one short word, like think or high", "未保存。强度是一个简短的词，例如 think 或 high"),
+    ("Not saved. Calls per hour is a number, or empty for no limit", "未保存。每小时调用次数是一个数字，留空表示不限"),
+    ("Not saved. This model is already in the chain", "未保存。该模型已在链中"),
     // Keys
     (
         "Saved. A hook started by an agent can use it",

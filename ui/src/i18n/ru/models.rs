@@ -163,6 +163,17 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Calls per hour", "Вызовов в час"),
     ("no limit", "без лимита"),
     ("Add a model", "Добавить модель"),
+    // Changing a model where it stands
+    ("Change the model", "Изменить модель"),
+    ("Its options were set by hand in the config file. Change it there", "Её параметры заданы вручную в файле настроек. Меняйте её там"),
+    ("Save", "Сохранить"),
+    ("{provider} offers", "{provider} предлагает"),
+    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter сохраняет, Esc отменяет. Изменение записывается сразу, модель остаётся на своём месте в цепочке"),
+    ("Changed to {model}. Try it with Probe", "Изменено на {model}. Проверьте её кнопкой «Проверить»"),
+    ("Not saved. A model name is letters, digits and . _ - : /", "Не сохранено. Название модели — буквы, цифры и . _ - : /"),
+    ("Not saved. Effort is one short word, like think or high", "Не сохранено. Усилие — одно короткое слово, например think или high"),
+    ("Not saved. Calls per hour is a number, or empty for no limit", "Не сохранено. Вызовов в час — число, или пусто, если лимита нет"),
+    ("Not saved. This model is already in the chain", "Не сохранено. Эта модель уже в цепочке"),
     // Keys
     (
         "Saved. A hook started by an agent can use it",
