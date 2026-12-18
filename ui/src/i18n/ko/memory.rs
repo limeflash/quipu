@@ -167,4 +167,57 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Open records", "기록 열기"),
     ("Keep on this machine only", "이 기기에만 보관"),
     ("Merge with another key", "다른 키와 병합"),
+    // Projects: search, order, pins and the archive
+    (
+        "{n} with records · {active} active, {archived} in the archive. They sync to this space's other machines",
+        "기록 있음 {n} · 활성 {active}, 보관함 {archived}. 이 공간의 다른 기기와 동기화됩니다",
+    ),
+    (
+        "{n} with records · {active} active, {archived} in the archive. None leave this machine, because no store is connected",
+        "기록 있음 {n} · 활성 {active}, 보관함 {archived}. 저장소가 연결되지 않아 이 기기를 벗어나지 않습니다",
+    ),
+    (
+        "Clear",
+        "지우기",
+    ),
+    (
+        "Name",
+        "이름",
+    ),
+    (
+        "pinned",
+        "고정됨",
+    ),
+    (
+        "Unpin",
+        "고정 해제",
+    ),
+    (
+        "Pin to the map",
+        "지도에 고정",
+    ),
+    (
+        "Archive · {n} · nothing new for over 30 days",
+        "보관함 · {n} · 30일 넘게 새 기록 없음",
+    ),
+    (
+        "Archive · {n} found · nothing new for over 30 days",
+        "보관함 · {n}개 찾음 · 30일 넘게 새 기록 없음",
+    ),
+    (
+        "No project has that in its name",
+        "이름에 그것이 들어간 프로젝트가 없습니다",
+    ),
+    (
+        "Nothing new since {date}. On the map it sits in the archive block",
+        "{date} 이후 새 기록 없음. 지도에서는 보관함 블록에 있습니다",
+    ),
+    (
+        ", but it is pinned, so it keeps its colour",
+        ", 하지만 고정되어 있어 색을 유지합니다",
+    ),
+    (
+        "Pinned. It keeps its colour on the map whatever the order",
+        "고정됨. 순서와 상관없이 지도에서 색을 유지합니다",
+    ),
 ];

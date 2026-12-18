@@ -176,4 +176,57 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Open records", "Kayıtları aç"),
     ("Keep on this machine only", "Yalnızca bu makinede tut"),
     ("Merge with another key", "Başka bir anahtarla birleştir"),
+    // Projects: search, order, pins and the archive
+    (
+        "{n} with records · {active} active, {archived} in the archive. They sync to this space's other machines",
+        "Kayıtlı {n} · {active} etkin, {archived} arşivde. Bu alanın diğer makineleriyle eşitlenir",
+    ),
+    (
+        "{n} with records · {active} active, {archived} in the archive. None leave this machine, because no store is connected",
+        "Kayıtlı {n} · {active} etkin, {archived} arşivde. Depo bağlı olmadığı için hiçbiri bu makineden çıkmaz",
+    ),
+    (
+        "Clear",
+        "Temizle",
+    ),
+    (
+        "Name",
+        "Ad",
+    ),
+    (
+        "pinned",
+        "sabitlendi",
+    ),
+    (
+        "Unpin",
+        "Sabitlemeyi kaldır",
+    ),
+    (
+        "Pin to the map",
+        "Haritaya sabitle",
+    ),
+    (
+        "Archive · {n} · nothing new for over 30 days",
+        "Arşiv · {n} · 30 günden uzun süredir yeni bir şey yok",
+    ),
+    (
+        "Archive · {n} found · nothing new for over 30 days",
+        "Arşiv · {n} bulundu · 30 günden uzun süredir yeni bir şey yok",
+    ),
+    (
+        "No project has that in its name",
+        "Adında bu geçen proje yok",
+    ),
+    (
+        "Nothing new since {date}. On the map it sits in the archive block",
+        "{date} tarihinden beri yeni bir şey yok. Haritada arşiv bloğunda",
+    ),
+    (
+        ", but it is pinned, so it keeps its colour",
+        ", ama sabitlendiği için rengini korur",
+    ),
+    (
+        "Pinned. It keeps its colour on the map whatever the order",
+        "Sabitlendi. Sıra ne olursa olsun haritada rengini korur",
+    ),
 ];

@@ -14,6 +14,7 @@ use crate::api;
 use crate::app::{Screen, ctx};
 use crate::fmt;
 use crate::i18n::{tf, tn, tr};
+use crate::pins::{MAX_PINS, Sort, Stat};
 
 const W: f64 = 780.0;
 /// The grid: one dot every 7 px, a field 14 to 22 rows high.
@@ -28,10 +29,6 @@ const GAP_TAIL: f64 = 10.0;
 const GAP_ARCH: f64 = 12.0;
 /// How many records one dot may stand for, the smallest that fits first.
 const PER_DOT: [usize; 9] = [1, 2, 3, 4, 5, 10, 20, 50, 100];
-/// Projects with nothing new for longer than this go to the archive.
-const ARCHIVE_DAYS: u32 = 30;
-/// At most this many projects are pinned.
-pub const MAX_PINS: usize = 4;
 const SCAN_MS: f64 = 1900.0;
 const RECOLOR_MS: f64 = 650.0;
 const PROJECT_COLORS: [&str; 9] = [
@@ -57,13 +54,6 @@ const MODES: [(Mode, &str); 3] = [
     (Mode::Kind, "Kind"),
     (Mode::Machine, "Machine"),
 ];
-
-/// Which projects get a color first.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Sort {
-    Size,
-    Recent,
-}
 
 /// One entry of a legend: the mode it belongs to and its place there.
 type Pick = (Mode, usize);
@@ -192,13 +182,6 @@ fn machine_color(i: usize) -> &'static str {
     MACHINE_COLORS[i % MACHINE_COLORS.len()]
 }
 
-/// What one project holds, for the order of the map.
-struct Stat {
-    n: usize,
-    /// Days since its newest record.
-    days: u32,
-}
-
 impl Engine {
     /// Lays the records out as the design does. The pinned projects and the
     /// largest (or most recently written) active ones get a color and a
@@ -209,43 +192,17 @@ impl Engine {
         let today = now() / 1000.0;
         let day_of = |written: f64| ((today - written) / 86_400.0).max(0.0) as u32;
         let len = map.projects.len();
-        let mut stats: Vec<Stat> = (0..len).map(|_| Stat { n: 0, days: u32::MAX }).collect();
+        let mut stats: Vec<Stat> = vec![Stat { n: 0, days: u32::MAX }; len];
         for d in &map.dots {
             if let Some(s) = stats.get_mut(d.0) {
                 s.n += 1;
                 s.days = s.days.min(day_of(d.3));
             }
         }
-        let by = |a: &usize, b: &usize| {
-            let (x, y) = (&stats[*a], &stats[*b]);
-            match sort {
-                Sort::Size => y.n.cmp(&x.n).then(x.days.cmp(&y.days)),
-                Sort::Recent => x.days.cmp(&y.days).then(y.n.cmp(&x.n)),
-            }
-            .then(a.cmp(b))
-        };
-        let pinned: Vec<usize> = pins
-            .iter()
-            .filter_map(|key| map.projects.iter().position(|p| p == key))
-            .filter(|&i| stats[i].n > 0)
-            .collect();
-        let rest = (0..len).filter(|i| stats[*i].n > 0 && !pinned.contains(i));
-        let (mut active, mut archived): (Vec<usize>, Vec<usize>) =
-            rest.partition(|&i| stats[i].days <= ARCHIVE_DAYS);
-        active.sort_by(by);
-        archived.sort_by(by);
-        let all = pinned.len() + active.len() + archived.len();
-        let slots = if all <= 9 { 9 } else { 8 };
-        let take = (slots as usize).saturating_sub(pinned.len()).min(active.len());
-        let colored: Vec<usize> = pinned.iter().copied().chain(active[..take].iter().copied()).collect();
-        let tail: Vec<usize> = active[take..].to_vec();
-        let order: Vec<usize> = colored
-            .iter()
-            .chain(&tail)
-            .chain(&archived)
-            .copied()
-            .collect();
-        let (top, arch_at) = (colored.len(), colored.len() + tail.len());
+        let (order, top, arch_at) = crate::pins::layout(&map.projects, &stats, sort, pins);
+        let colored: Vec<usize> = order[..top].to_vec();
+        let tail: Vec<usize> = order[top..arch_at].to_vec();
+        let archived: Vec<usize> = order[arch_at..].to_vec();
 
         // A project keeps its color while it stays colored.
         let mut used = Vec::new();
@@ -777,16 +734,8 @@ pub fn MemoryMap() -> impl IntoView {
         .status
         .with_untracked(|s| s.as_ref().and_then(|s| s.as_ref().ok()).map(|s| s.space.clone()))
         .unwrap_or_default();
-    let sort = RwSignal::new(if saved(&format!("quipu.map.sort.{space}")).as_deref() == Some("recent") {
-        Sort::Recent
-    } else {
-        Sort::Size
-    });
-    let pins = RwSignal::new(
-        saved(&format!("quipu.map.pins.{space}"))
-            .map(|v| v.split('\n').filter(|p| !p.is_empty()).map(str::to_string).collect::<Vec<_>>())
-            .unwrap_or_default(),
-    );
+    let sort = RwSignal::new(crate::pins::sort(&space));
+    let pins = RwSignal::new(crate::pins::pins(&space));
     let raw = StoredValue::new_local(None::<api::Map>);
     let palette = StoredValue::new_local(Vec::<(String, usize)>::new());
     // Which list under the legend is open: the other projects or the archive.
@@ -984,26 +933,22 @@ pub fn MemoryMap() -> impl IntoView {
         loaded.update(|n| *n += 1);
     };
     let pin = move |key: String| {
-        let mut now_pinned = pins.get_untracked();
-        if let Some(at) = now_pinned.iter().position(|p| *p == key) {
-            now_pinned.remove(at);
-        } else if now_pinned.len() < MAX_PINS {
-            now_pinned.push(key);
-        } else {
-            return;
-        }
-        store(&format!("quipu.map.pins.{}", space_v.get_value()), &now_pinned.join("\n"));
-        pins.set(now_pinned);
-        rebuild();
+        crate::pins::toggle(&space_v.get_value(), &key, shared.pins);
     };
+    // A pin set here or on the Projects screen lays the map out again.
+    Effect::new(move |seen: Option<u32>| {
+        let n = shared.pins.get();
+        if seen.is_some_and(|s| s != n) {
+            pins.set(crate::pins::pins(&space_v.get_value()));
+            rebuild();
+        }
+        n
+    });
     let set_sort = move |next: Sort| {
         if sort.get_untracked() == next {
             return;
         }
-        store(
-            &format!("quipu.map.sort.{}", space_v.get_value()),
-            if next == Sort::Recent { "recent" } else { "size" },
-        );
+        crate::pins::set_sort(&space_v.get_value(), next);
         sort.set(next);
         rebuild();
     };
@@ -1691,17 +1636,6 @@ pub fn MemoryMap() -> impl IntoView {
                 </Show>
             </Show>
         </section>
-    }
-}
-
-/// A value this page kept in the browser, by key.
-fn saved(key: &str) -> Option<String> {
-    window().local_storage().ok().flatten()?.get_item(key).ok().flatten()
-}
-
-fn store(key: &str, value: &str) {
-    if let Some(storage) = window().local_storage().ok().flatten() {
-        let _ = storage.set_item(key, value);
     }
 }
 

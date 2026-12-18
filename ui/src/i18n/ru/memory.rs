@@ -216,4 +216,57 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Open records", "Открыть записи"),
     ("Keep on this machine only", "Хранить только на этой машине"),
     ("Merge with another key", "Объединить с другим ключом"),
+    // Projects: search, order, pins and the archive
+    (
+        "{n} with records · {active} active, {archived} in the archive. They sync to this space's other machines",
+        "С записями: {n} · активных {active}, в архиве {archived}. Они синхронизируются с другими машинами этого пространства",
+    ),
+    (
+        "{n} with records · {active} active, {archived} in the archive. None leave this machine, because no store is connected",
+        "С записями: {n} · активных {active}, в архиве {archived}. Ничего не покидает эту машину, потому что хранилище не подключено",
+    ),
+    (
+        "Clear",
+        "Очистить",
+    ),
+    (
+        "Name",
+        "Имя",
+    ),
+    (
+        "pinned",
+        "закреплён",
+    ),
+    (
+        "Unpin",
+        "Открепить",
+    ),
+    (
+        "Pin to the map",
+        "Закрепить на карте",
+    ),
+    (
+        "Archive · {n} · nothing new for over 30 days",
+        "Архив · {n} · ничего нового больше 30 дней",
+    ),
+    (
+        "Archive · {n} found · nothing new for over 30 days",
+        "Архив · найдено {n} · ничего нового больше 30 дней",
+    ),
+    (
+        "No project has that in its name",
+        "Нет проекта с таким названием",
+    ),
+    (
+        "Nothing new since {date}. On the map it sits in the archive block",
+        "Ничего нового с {date}. На карте он в блоке архива",
+    ),
+    (
+        ", but it is pinned, so it keeps its colour",
+        ", но он закреплён и сохраняет свой цвет",
+    ),
+    (
+        "Pinned. It keeps its colour on the map whatever the order",
+        "Закреплён. Он сохраняет свой цвет на карте при любом порядке",
+    ),
 ];

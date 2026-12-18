@@ -176,4 +176,57 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Open records", "باز کردن رکورد‌ها"),
     ("Keep on this machine only", "فقط روی این ماشین نگه دار"),
     ("Merge with another key", "ادغام با کلید دیگر"),
+    // Projects: search, order, pins and the archive
+    (
+        "{n} with records · {active} active, {archived} in the archive. They sync to this space's other machines",
+        "{n} با رکورد · {active} فعال، {archived} در بایگانی. با دیگر ماشین‌های این فضا همگام می‌شوند",
+    ),
+    (
+        "{n} with records · {active} active, {archived} in the archive. None leave this machine, because no store is connected",
+        "{n} با رکورد · {active} فعال، {archived} در بایگانی. هیچ‌کدام از این ماشین خارج نمی‌شود، چون مخزنی وصل نیست",
+    ),
+    (
+        "Clear",
+        "پاک کردن",
+    ),
+    (
+        "Name",
+        "نام",
+    ),
+    (
+        "pinned",
+        "سنجاق‌شده",
+    ),
+    (
+        "Unpin",
+        "برداشتن سنجاق",
+    ),
+    (
+        "Pin to the map",
+        "سنجاق روی نقشه",
+    ),
+    (
+        "Archive · {n} · nothing new for over 30 days",
+        "بایگانی · {n} · بیش از ۳۰ روز بدون چیز تازه",
+    ),
+    (
+        "Archive · {n} found · nothing new for over 30 days",
+        "بایگانی · {n} یافت شد · بیش از ۳۰ روز بدون چیز تازه",
+    ),
+    (
+        "No project has that in its name",
+        "هیچ پروژه‌ای این را در نامش ندارد",
+    ),
+    (
+        "Nothing new since {date}. On the map it sits in the archive block",
+        "از {date} چیز تازه‌ای نیست. روی نقشه در بلوک بایگانی است",
+    ),
+    (
+        ", but it is pinned, so it keeps its colour",
+        "، اما سنجاق شده و رنگش را نگه می‌دارد",
+    ),
+    (
+        "Pinned. It keeps its colour on the map whatever the order",
+        "سنجاق‌شده. ترتیب هرچه باشد رنگش روی نقشه می‌ماند",
+    ),
 ];

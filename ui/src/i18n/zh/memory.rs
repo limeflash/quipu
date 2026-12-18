@@ -214,4 +214,57 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Open records", "查看记录"),
     ("Keep on this machine only", "仅保存在本设备"),
     ("Merge with another key", "与另一个密钥合并"),
+    // Projects: search, order, pins and the archive
+    (
+        "{n} with records · {active} active, {archived} in the archive. They sync to this space's other machines",
+        "有记录的 {n} 个 · 活跃 {active} 个，归档 {archived} 个。它们会同步到此空间的其他机器",
+    ),
+    (
+        "{n} with records · {active} active, {archived} in the archive. None leave this machine, because no store is connected",
+        "有记录的 {n} 个 · 活跃 {active} 个，归档 {archived} 个。没有连接存储，所以都不会离开这台机器",
+    ),
+    (
+        "Clear",
+        "清除",
+    ),
+    (
+        "Name",
+        "名称",
+    ),
+    (
+        "pinned",
+        "已固定",
+    ),
+    (
+        "Unpin",
+        "取消固定",
+    ),
+    (
+        "Pin to the map",
+        "固定到地图",
+    ),
+    (
+        "Archive · {n} · nothing new for over 30 days",
+        "归档 · {n} · 超过 30 天没有新内容",
+    ),
+    (
+        "Archive · {n} found · nothing new for over 30 days",
+        "归档 · 找到 {n} 个 · 超过 30 天没有新内容",
+    ),
+    (
+        "No project has that in its name",
+        "没有名称包含它的项目",
+    ),
+    (
+        "Nothing new since {date}. On the map it sits in the archive block",
+        "自 {date} 起没有新内容。在地图上位于归档区",
+    ),
+    (
+        ", but it is pinned, so it keeps its colour",
+        "，但它已固定，所以保留颜色",
+    ),
+    (
+        "Pinned. It keeps its colour on the map whatever the order",
+        "已固定。无论顺序如何，它在地图上都保留颜色",
+    ),
 ];

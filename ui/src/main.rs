@@ -5,6 +5,7 @@ mod api;
 mod app;
 mod fmt;
 mod i18n;
+mod pins;
 mod screens;
 
 fn main() {

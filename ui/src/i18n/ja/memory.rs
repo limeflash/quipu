@@ -214,4 +214,57 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Open records", "記録を開く"),
     ("Keep on this machine only", "このマシンだけに保存"),
     ("Merge with another key", "別のキーと統合"),
+    // Projects: search, order, pins and the archive
+    (
+        "{n} with records · {active} active, {archived} in the archive. They sync to this space's other machines",
+        "記録あり {n} · 活動中 {active}、アーカイブ {archived}。この空間のほかのマシンと同期されます",
+    ),
+    (
+        "{n} with records · {active} active, {archived} in the archive. None leave this machine, because no store is connected",
+        "記録あり {n} · 活動中 {active}、アーカイブ {archived}。ストアが接続されていないため、このマシンから出ません",
+    ),
+    (
+        "Clear",
+        "クリア",
+    ),
+    (
+        "Name",
+        "名前",
+    ),
+    (
+        "pinned",
+        "ピン留め",
+    ),
+    (
+        "Unpin",
+        "ピン留めを外す",
+    ),
+    (
+        "Pin to the map",
+        "マップにピン留め",
+    ),
+    (
+        "Archive · {n} · nothing new for over 30 days",
+        "アーカイブ · {n} · 30 日以上更新なし",
+    ),
+    (
+        "Archive · {n} found · nothing new for over 30 days",
+        "アーカイブ · {n} 件一致 · 30 日以上更新なし",
+    ),
+    (
+        "No project has that in its name",
+        "その名前のプロジェクトはありません",
+    ),
+    (
+        "Nothing new since {date}. On the map it sits in the archive block",
+        "{date} 以降更新なし。マップではアーカイブのブロックにあります",
+    ),
+    (
+        ", but it is pinned, so it keeps its colour",
+        "。ただしピン留めされているので色を保ちます",
+    ),
+    (
+        "Pinned. It keeps its colour on the map whatever the order",
+        "ピン留め済み。並び順に関係なくマップで色を保ちます",
+    ),
 ];

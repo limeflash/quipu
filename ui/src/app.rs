@@ -54,6 +54,9 @@ pub struct Ctx {
     pub project_card: RwSignal<Option<String>>,
     /// A project the map of the Overview should open focused on, once.
     pub map_focus: RwSignal<Option<String>>,
+    /// Counts up when a project is pinned or unpinned anywhere, so that the
+    /// map and the Projects screen read the pins again.
+    pub pins: RwSignal<u32>,
     /// The last answer of `/api/status`; `None` until the first one.
     pub status: RwSignal<Option<Result<Status, Failure>>>,
 }
@@ -250,6 +253,7 @@ pub fn App() -> impl IntoView {
         record_list: RwSignal::new(Vec::new()),
         project_card: RwSignal::new(None),
         map_focus: RwSignal::new(None),
+        pins: RwSignal::new(0),
         status: RwSignal::new(None),
     };
     provide_context(shared);

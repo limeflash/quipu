@@ -176,4 +176,57 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Open records", "Abrir registros"),
     ("Keep on this machine only", "Mantener solo en este dispositivo"),
     ("Merge with another key", "Combinar con otra clave"),
+    // Projects: search, order, pins and the archive
+    (
+        "{n} with records · {active} active, {archived} in the archive. They sync to this space's other machines",
+        "{n} con registros · {active} activos, {archived} en el archivo. Se sincronizan con las otras máquinas de este espacio",
+    ),
+    (
+        "{n} with records · {active} active, {archived} in the archive. None leave this machine, because no store is connected",
+        "{n} con registros · {active} activos, {archived} en el archivo. Ninguno sale de esta máquina, porque no hay almacén conectado",
+    ),
+    (
+        "Clear",
+        "Borrar",
+    ),
+    (
+        "Name",
+        "Nombre",
+    ),
+    (
+        "pinned",
+        "fijado",
+    ),
+    (
+        "Unpin",
+        "Desfijar",
+    ),
+    (
+        "Pin to the map",
+        "Fijar en el mapa",
+    ),
+    (
+        "Archive · {n} · nothing new for over 30 days",
+        "Archivo · {n} · nada nuevo en más de 30 días",
+    ),
+    (
+        "Archive · {n} found · nothing new for over 30 days",
+        "Archivo · {n} encontrados · nada nuevo en más de 30 días",
+    ),
+    (
+        "No project has that in its name",
+        "Ningún proyecto tiene eso en su nombre",
+    ),
+    (
+        "Nothing new since {date}. On the map it sits in the archive block",
+        "Nada nuevo desde el {date}. En el mapa está en el bloque del archivo",
+    ),
+    (
+        ", but it is pinned, so it keeps its colour",
+        ", pero está fijado, así que conserva su color",
+    ),
+    (
+        "Pinned. It keeps its colour on the map whatever the order",
+        "Fijado. Conserva su color en el mapa sea cual sea el orden",
+    ),
 ];
