@@ -305,4 +305,5 @@ pub const TABLE: &[(&str, &str)] = &[
     ("not built yet", "尚未实现"),
     ("Share a project", "共享项目"),
     ("Join a share", "加入共享"),
+    ("No model can answer", "没有能回答的模型"),
 ];

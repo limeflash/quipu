@@ -267,6 +267,25 @@ pub struct Model {
     pub access: Option<Access>,
 }
 
+impl Status {
+    /// How many models, the second opinion among them, cannot get in: not
+    /// signed in, or their key refused. Each is a problem of its own.
+    pub fn locked(&self) -> usize {
+        self.models.iter().filter(|m| m.locked().is_some()).count()
+            + usize::from(
+                self.compression
+                    .second_opinion
+                    .as_ref()
+                    .is_some_and(|o| o.access.is_some()),
+            )
+    }
+
+    /// Models are set up, and none of them can answer now.
+    pub fn none_answers(&self) -> bool {
+        !self.models.is_empty() && !self.models.iter().any(Model::usable)
+    }
+}
+
 impl Model {
     /// Why this model cannot answer, when it is in use and something is in
     /// the way. A model switched off by hand is not asked, so nothing is.

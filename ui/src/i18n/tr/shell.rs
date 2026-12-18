@@ -239,4 +239,5 @@ pub const TABLE: &[(&str, &str)] = &[
     ("not built yet", "henüz yapılmadı"),
     ("Share a project", "Bir projeyi paylaş"),
     ("Join a share", "Bir paylaşıma katıl"),
+    ("No model can answer", "Hiçbir model yanıt veremiyor"),
 ];

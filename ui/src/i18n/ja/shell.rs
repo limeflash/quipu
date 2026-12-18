@@ -305,4 +305,5 @@ pub const TABLE: &[(&str, &str)] = &[
     ("not built yet", "未実装"),
     ("Share a project", "プロジェクトを共有"),
     ("Join a share", "共有に参加"),
+    ("No model can answer", "応答できるモデルがありません"),
 ];

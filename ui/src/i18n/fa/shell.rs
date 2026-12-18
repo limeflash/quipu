@@ -233,4 +233,5 @@ pub const TABLE: &[(&str, &str)] = &[
     ("not built yet", "هنوز ساخته نشده"),
     ("Share a project", "اشتراک یک پروژه"),
     ("Join a share", "پیوستن به یک اشتراک"),
+    ("No model can answer", "هیچ مدلی نمی‌تواند پاسخ دهد"),
 ];

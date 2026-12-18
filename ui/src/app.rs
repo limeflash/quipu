@@ -220,6 +220,14 @@ fn health(status: &Option<Result<Status, Failure>>) -> (&'static str, bool, Stri
             false,
             tn("{n} problem|{n} problems", s.problems.len() as u64),
         ),
+        Some(Ok(s)) if s.none_answers() && s.locked() > 0 => {
+            (RED, false, tr("No model can answer").to_string())
+        }
+        Some(Ok(s)) if s.locked() > 0 => (
+            ORANGE,
+            false,
+            tn("{n} problem|{n} problems", s.locked() as u64),
+        ),
         Some(Ok(s)) if s.models.is_empty() => {
             (ORANGE, false, tr("Capturing, not compressing").to_string())
         }

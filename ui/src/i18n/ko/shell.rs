@@ -212,4 +212,5 @@ pub const TABLE: &[(&str, &str)] = &[
     ("not built yet", "아직 구현되지 않았어요"),
     ("Share a project", "프로젝트 공유"),
     ("Join a share", "공유 참여"),
+    ("No model can answer", "응답할 수 있는 모델이 없습니다"),
 ];

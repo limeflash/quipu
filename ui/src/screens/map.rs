@@ -772,10 +772,13 @@ pub fn MemoryMap() -> impl IntoView {
                         ),
                     )
                 } else {
-                    let color = if s.problems.is_empty() {
-                        "#3DDC6E"
-                    } else {
+                    let color = if !s.problems.is_empty() {
                         "#FF6B6B"
+                    } else if s.locked() > 0 {
+                        // A model that cannot get in, as the header says.
+                        "#FF8A3D"
+                    } else {
+                        "#3DDC6E"
                     };
                     let written = match s.compression.last_24h.records {
                         0 => tr("Nothing written in the last day").to_string(),

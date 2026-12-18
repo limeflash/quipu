@@ -306,4 +306,5 @@ pub const TABLE: &[(&str, &str)] = &[
     ("not built yet", "ещё не сделано"),
     ("Share a project", "Поделиться проектом"),
     ("Join a share", "Присоединиться к общему доступу"),
+    ("No model can answer", "Ни одна модель не отвечает"),
 ];
