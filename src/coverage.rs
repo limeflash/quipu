@@ -60,6 +60,10 @@ const MAX_MARKS: usize = 256;
 /// may have been written: the prompt hook can run before the line is
 /// written, a hook runs in its own process and a busy machine is slow.
 const BEFORE_SECS: u64 = 10;
+/// Codex runs its stop hook before it writes `task_complete`, and the gap is
+/// not small: 20 s and 76 s were measured on Codex 0.178 started by another
+/// agent. A turn's end is looked for this far before the transcript's line.
+const END_BEFORE_SECS: u64 = 180;
 const AFTER_SECS: u64 = 60;
 /// Moments tried before a session counts as missing, or as missing a kind.
 const TRIES_ANY: usize = 8;
@@ -875,21 +879,26 @@ impl Events {
         // The distinct moments, newest first, then `tries` of them spread
         // from the newest to the oldest: a session whose hook stopped
         // part-way still shows its early events.
-        let mut moments: Vec<u64> = Vec::new();
+        let mut moments: Vec<(u64, Mark)> = Vec::new();
         for &(at, mark) in marks.iter().rev() {
-            if !only.is_some_and(|o| o != mark) && !moments.contains(&at) {
-                moments.push(at);
+            if !only.is_some_and(|o| o != mark) && !moments.iter().any(|m| m.0 == at) {
+                moments.push((at, mark));
             }
         }
-        let picked: Vec<u64> = if moments.len() <= tries || tries < 2 {
+        let picked: Vec<(u64, Mark)> = if moments.len() <= tries || tries < 2 {
             moments.into_iter().take(tries.max(1)).collect()
         } else {
             (0..tries)
                 .map(|i| moments[i * (moments.len() - 1) / (tries - 1)])
                 .collect()
         };
-        for at in picked {
-            let from = at.saturating_sub(BEFORE_SECS);
+        for (at, mark) in picked {
+            let before = if mark == Mark::End {
+                END_BEFORE_SECS
+            } else {
+                BEFORE_SECS
+            };
+            let from = at.saturating_sub(before);
             let start = self.files.partition_point(|f| f.0 < from);
             let mut index = start;
             while index < self.files.len() && self.files[index].0 <= at + AFTER_SECS {
@@ -1287,6 +1296,58 @@ mod tests {
         }
         claude_transcript(&w.sources[0].root.join("C--proj"), "partway", &lines);
         w.event("partway", Kind::Prompt, first);
+        let lines = w.check(&no_fences());
+        assert!(
+            lines.iter().all(|l| !l.contains("have no events")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_codex_turn_whose_stop_hook_ran_long_before_task_complete_is_captured() {
+        let mut w = World::new("coverage-codex-late-end");
+        let proj = w.folder("proj");
+        w.sources.push(Source {
+            label: "codex".into(),
+            format: Format::Codex,
+            root: w.root.join("home/.codex/sessions"),
+            hooked: true,
+        });
+        let id = "01a27f82-9d87-7580-80df-cf2e6ebf97a5";
+        let end = w.now - 3600;
+        // The start is far above the tail that is read first, so only the end is seen.
+        let mut lines = vec![
+            format!(
+                r#"{{"timestamp":"{}","type":"session_meta","payload":{{"id":"{id}","cwd":{}}}}}"#,
+                iso(end - 80),
+                quoted(&proj)
+            ),
+            format!(
+                r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"task_started"}}}}"#,
+                iso(end - 78)
+            ),
+        ];
+        let filler = "x".repeat(1000);
+        for _ in 0..(TAIL_FIRST as usize / 1000 + 10) {
+            lines.push(format!(
+                r#"{{"timestamp":"{}","type":"response_item","payload":{{"type":"message","text":"{filler}"}}}}"#,
+                iso(end - 70)
+            ));
+        }
+        lines.push(format!(
+            r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"task_complete"}}}}"#,
+            iso(end)
+        ));
+        let dir = w.sources[2].root.join("2026/12/16");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("rollout-2026-12-16T18-39-56-{id}.jsonl")),
+            lines.join("\n"),
+        )
+        .unwrap();
+        // The stop hook ran 76 s before Codex wrote task_complete.
+        w.event(id, Kind::Prompt, end - 76);
+        w.event(id, Kind::TurnEnd, end - 76);
         let lines = w.check(&no_fences());
         assert!(
             lines.iter().all(|l| !l.contains("have no events")),
