@@ -110,6 +110,19 @@ pub fn SecondOpinion(ops: Ops) -> impl IntoView {
             let line = format!("{} {}", s.service, s.model);
             let service = service_name(&s.service);
             let problem = s.problem.clone();
+            let counts = status.with(|r| {
+                r.as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .and_then(|st| st.compression.second_opinion.clone())
+            });
+            // Its key was refused: said under the line and in a note.
+            let refused = counts
+                .as_ref()
+                .and_then(|c| c.access.clone())
+                .filter(|a| on && a.kind == "key");
+            let refused_sub = refused.is_some();
+            let refused_service = service.clone();
+            let hint_service = service.clone();
             let change = move |_| go.go(Screen::Settings);
             let probe = move |_| {
                 if on {
@@ -133,6 +146,12 @@ pub fn SecondOpinion(ops: Ops) -> impl IntoView {
                         "#85868C",
                     );
                 }
+                if refused_sub {
+                    return (
+                        format!("{} · {}", tr("Key rejected"), refused_service),
+                        RED,
+                    );
+                }
                 if let Some(why) = problem.clone() {
                     return (tr_dyn(&why), RED);
                 }
@@ -140,16 +159,13 @@ pub fn SecondOpinion(ops: Ops) -> impl IntoView {
             };
             let (dot, dot_color) = if !on {
                 (false, "")
+            } else if refused.is_some() {
+                (false, RED)
             } else if s.problem.is_some() {
                 (true, RED)
             } else {
                 (true, GREEN)
             };
-            let counts = status.with(|r| {
-                r.as_ref()
-                    .and_then(|r| r.as_ref().ok())
-                    .and_then(|st| st.compression.second_opinion.clone())
-            });
             let strip = if !on {
                 view! { <span class="t3" style="font-size: 12px">{tr("Nothing judged while off")}</span> }.into_any()
             } else {
@@ -194,7 +210,7 @@ pub fn SecondOpinion(ops: Ops) -> impl IntoView {
                         <span style="display: flex; flex-direction: column; gap: 4px; min-width: 0">
                             <span class="mono" style="font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{line}</span>
                             <span style="display: flex; align-items: center; gap: 8px; min-width: 0">
-                                <span style=format!("width: 8px; height: 8px; border-radius: 2px; flex: none; box-sizing: border-box; {}", if dot { format!("background: {dot_color}") } else { "border: 1px solid #85868C".to_string() })></span>
+                                <span style=format!("width: 8px; height: 8px; border-radius: 2px; flex: none; box-sizing: border-box; {}", if dot { format!("background: {dot_color}") } else if dot_color == RED { format!("border: 1.5px solid {RED}") } else { "border: 1px solid #85868C".to_string() })></span>
                                 {move || {
                                     let (text, color) = sub();
                                     view! { <span style=format!("font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: {color}")>{text}</span> }
@@ -210,6 +226,17 @@ pub fn SecondOpinion(ops: Ops) -> impl IntoView {
                             </button>
                         </span>
                     </div>
+                    {move || {
+                        let quiet = ops.trying.with(|t| t.iter().any(|n| n == PROBE_NAME))
+                            || ops.said.with(|said| said.iter().any(|(n, ..)| n == PROBE_NAME));
+                        refused.clone().filter(|_| !quiet).map(|a| {
+                            crate::screens::access_hint::hint(
+                                a,
+                                hint_service.clone(),
+                                Some("Until then, records are kept without a second look"),
+                            )
+                        })
+                    }}
                 </div>
             }.into_any())
         }}

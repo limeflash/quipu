@@ -190,6 +190,30 @@ fn n(number: usize) -> Value {
     Value::Num(number as f64)
 }
 
+/// Why a model cannot answer, for the page: `null`, or its kind (`signin`
+/// or `key`), when it was seen, what was said, and how to fix it — the
+/// command that signs its agent in, or the key that was refused.
+fn access_json(locked: Option<&crate::access::Locked>, provider: &str, fix: (&str, &str)) -> Value {
+    let Some(l) = locked else {
+        return Value::Null;
+    };
+    let (agent, key) = match provider {
+        "claude" => ("Claude Code", fix.1),
+        "codex" => ("Codex", fix.1),
+        "ollama" => ("", "OLLAMA_API_KEY"),
+        "opencode" => ("", "OPENCODE_API_KEY"),
+        service => ("", crate::worth::service_secret(service).unwrap_or("")),
+    };
+    obj(vec![
+        ("kind", s(l.lock.word())),
+        ("seen", at(l.at)),
+        ("said", s(&l.said)),
+        ("agent", s(agent)),
+        ("command", s(fix.0)),
+        ("key", s(key)),
+    ])
+}
+
 fn at(unix_secs: u64) -> Value {
     Value::Str(time::iso_utc(unix_secs))
 }
@@ -500,7 +524,7 @@ impl Server {
         };
         let none_ready = models
             .iter()
-            .all(|m| m.condition != chain::Condition::Ready);
+            .all(|m| m.condition != chain::Condition::Ready || m.access.is_some());
         if health.waiting > 0 && models.is_empty() {
             problem(
                 format!(
@@ -649,6 +673,14 @@ impl Server {
                                 ("name", s(&judge.name)),
                                 ("judged", Value::Num(day.judged as f64)),
                                 ("doubted", Value::Num(day.doubted as f64)),
+                                (
+                                    "access",
+                                    access_json(
+                                        crate::access::known(&self.dir, "second_opinion").as_ref(),
+                                        judge.name.split(':').next().unwrap_or(""),
+                                        ("", ""),
+                                    ),
+                                ),
                             ])
                         }),
                     ),
@@ -685,6 +717,10 @@ impl Server {
                                 },
                             ));
                             members.push(("detail", s(&m.detail)));
+                            members.push((
+                                "access",
+                                access_json(m.access.as_ref(), &m.provider, m.fix),
+                            ));
                             obj(members)
                         })
                         .collect(),

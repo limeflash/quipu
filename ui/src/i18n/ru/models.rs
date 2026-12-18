@@ -352,4 +352,85 @@ pub const TABLE: &[(&str, &str)] = &[
         "Capture runs as a hook for about 10 ms per event, so it never shows in memory",
         "Захват работает как хук примерно по 10 мс на событие, поэтому в памяти его не видно",
     ),
+    // Models: a model that is not signed in or whose key was refused
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
+        "{agent} на этом компьютере не выполнил вход. Записи пишет резервная модель {n}, в пределах её часового лимита",
+    ),
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
+        "{agent} на этом компьютере не выполнил вход. Записи пишет резервная модель {n}",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
+        "{provider} не принял ключ основной модели. Записи пишет резервная модель {n}, в пределах её часового лимита",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records",
+        "{provider} не принял ключ основной модели. Записи пишет резервная модель {n}",
+    ),
+    (
+        "Sign-in needed",
+        "Нужен вход",
+    ),
+    (
+        "Key rejected",
+        "Ключ не подошёл",
+    ),
+    (
+        "The Claude Code token Quipu uses was refused, so this model won’t answer. Make a new one in a terminal and paste it below",
+        "Токен Claude Code, с которым работает Quipu, отклонён, поэтому модель не ответит. Создайте новый в терминале и вставьте его ниже",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so this model won’t answer. Sign in from a terminal, then press Probe",
+        "{agent} на этом компьютере не выполнил вход, поэтому модель не ответит. Войдите из терминала, затем нажмите «Проверить»",
+    ),
+    (
+        "{provider} rejected the key. Paste a new one and the model is checked again",
+        "{provider} не принял ключ. Вставьте новый, и модель будет проверена заново",
+    ),
+    (
+        "seen {time}",
+        "замечено {time}",
+    ),
+    (
+        "Replace key",
+        "Заменить ключ",
+    ),
+    (
+        "Opens the key field below. The old key is never shown",
+        "Откроет поле ключа ниже. Старый ключ никогда не показывается",
+    ),
+    (
+        "Until then, records are kept without a second look",
+        "До тех пор записи сохраняются без второго взгляда",
+    ),
+    (
+        "Refused, seen {time}. Models that use it don’t answer until you paste a new one",
+        "Отклонён, замечено {time}. Модели, которые его используют, не ответят, пока вы не вставите новый",
+    ),
+    (
+        "Rejected by {provider}, seen {time}. Models that use it don’t answer until you paste a new one",
+        "{provider} отклонил ключ, замечено {time}. Модели, которые его используют, не ответят, пока вы не вставите новый",
+    ),
+    (
+        "Paste the new key",
+        "Вставьте новый ключ",
+    ),
+    (
+        "the main model",
+        "основная модель",
+    ),
+    (
+        "Its Claude Code token was refused, so {which} won’t answer",
+        "Её токен Claude Code отклонён, поэтому {which} не ответит",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so {which} won’t answer",
+        "{agent} на этом компьютере не выполнил вход, поэтому {which} не ответит",
+    ),
+    (
+        "{provider} rejected the key, so {which} won’t answer",
+        "{provider} не принял ключ, поэтому {which} не ответит",
+    ),
 ];

@@ -185,15 +185,34 @@ fn judge(
         .filter(|t| (0.0..=1.0).contains(t))
         .ok_or_else(|| format!("{key_name}: {threshold:?} is not a threshold from 0 to 1"))?;
     let key = lookup(secret).ok_or_else(|| format!("{key_name}: no {secret} for {service}"))?;
-    let (url, model, scratch) = (
+    let (url, model, scratch, space) = (
         (*url).to_string(),
         model.to_string(),
         space_dir.join("state/scratch"),
+        space_dir.to_path_buf(),
     );
+    // What the service says about the key is kept, so the page can say the
+    // second opinion is paused and why (docs/DESIGN.md §9.4).
+    let access_name = key_name.to_string();
     Ok(Some(Judge {
         name: format!("{service}:{model}"),
         threshold,
-        ask: Box::new(move |text| ask(&url, &key, &model, &scratch, text, question)),
+        ask: Box::new(move |text| {
+            let answer = ask(&url, &key, &model, &scratch, text, question);
+            match &answer {
+                Ok(_) => crate::access::clear(&space, &access_name),
+                Err(why) if crate::access::refused(why) => crate::access::record(
+                    &space,
+                    &access_name,
+                    crate::access::Lock::Key,
+                    why,
+                    crate::access::Source::Call,
+                    crate::time::now_secs(),
+                ),
+                Err(_) => {}
+            }
+            answer
+        }),
     }))
 }
 

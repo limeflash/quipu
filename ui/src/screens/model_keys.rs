@@ -29,11 +29,29 @@ fn KeyRow(
     let busy = RwSignal::new(false);
     let name = key.name.clone();
     let name_said = key.name.clone();
-    let (swatch, state_color, state) = if key.in_file {
+    let rejected = key.rejected_at.clone();
+    let (swatch, state_color, state) = if let Some(at) = &rejected {
+        let time = crate::fmt::clock(at);
+        (
+            "#FF6B6B",
+            "#FF6B6B",
+            if key.name == crate::screens::access_hint::CLAUDE_TOKEN {
+                tf(
+                    "Refused, seen {time}. Models that use it don’t answer until you paste a new one",
+                    &[("time", time)],
+                )
+            } else {
+                tf(
+                    "Rejected by {provider}, seen {time}. Models that use it don’t answer until you paste a new one",
+                    &[("provider", key.label.clone()), ("time", time)],
+                )
+            },
+        )
+    } else if key.in_file {
         (
             "#3DDC6E",
             "#C9CACE",
-            tr("Saved. A hook started by an agent can use it"),
+            tr("Saved. A hook started by an agent can use it").to_string(),
         )
     } else if key.set {
         (
@@ -41,16 +59,20 @@ fn KeyRow(
             "#F5C518",
             tr(
                 "Only in the environment of this page\u{2019}s program. A hook started by an agent does not see that: save it here too",
-            ),
+            )
+            .to_string(),
         )
     } else {
         (
             "#FF6B6B",
             "#FF6B6B",
-            tr("Missing. Events wait in the queue and no records are written from them"),
+            tr("Missing. Events wait in the queue and no records are written from them")
+                .to_string(),
         )
     };
-    let placeholder = if key.in_file {
+    let placeholder = if rejected.is_some() {
+        tr("Paste the new key")
+    } else if key.in_file {
         tr("Paste a new key to replace it")
     } else {
         tr("Paste the key")
@@ -108,14 +130,14 @@ fn KeyRow(
     };
     let empty = move || value.with(|v| v.trim().is_empty());
     view! {
-        <div style="display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 10px; background: #0E0F11">
+        <div class="keybox" style="display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 10px; background: #0E0F11">
             <div style="display: flex; align-items: baseline; gap: 10px">
                 <span style="font-weight: 600">{key.label.clone()}</span>
                 <span class="mono t2" style="font-size: 12px">{key.name.clone()}</span>
                 <span class="mono t3" style="margin-left: auto; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{key.models.join(", ")}</span>
             </div>
             <div style="display: flex; align-items: center; gap: 8px">
-                <span style=format!("width:8px;height:8px;border-radius:2px;flex:none;background:{swatch}")></span>
+                <span style=format!("width:8px;height:8px;border-radius:2px;flex:none;box-sizing:border-box;{}", if rejected.is_some() { format!("border:1.5px solid {swatch}") } else { format!("background:{swatch}") })></span>
                 <span style=format!("color:{state_color}")>{state}</span>
             </div>
             <div class="wrap-narrow" style="display: flex; align-items: center; gap: 8px">
@@ -126,6 +148,7 @@ fn KeyRow(
                         on:input=move |ev| value.set(event_target_value(&ev))
                         placeholder=placeholder
                         aria-label=aria
+                        id=crate::screens::access_hint::key_input_id(&key.name)
                         spellcheck="false"
                         autocomplete="off"
                         style="flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: #F2F2F3; font: 12px 'Geist Mono', ui-monospace, monospace"

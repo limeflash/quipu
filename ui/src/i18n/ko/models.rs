@@ -253,4 +253,85 @@ pub const TABLE: &[(&str, &str)] = &[
         "Capture runs as a hook for about 10 ms per event, so it never shows in memory",
         "수집은 이벤트당 약 10ms짜리 훅으로 실행되므로 메모리에는 보이지 않아요",
     ),
+    // Models: a model that is not signed in or whose key was refused
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
+        "이 컴퓨터의 {agent}에 로그인되어 있지 않습니다. 백업 {n}이 시간당 한도 안에서 기록을 쓰고 있습니다",
+    ),
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
+        "이 컴퓨터의 {agent}에 로그인되어 있지 않습니다. 백업 {n}이 기록을 쓰고 있습니다",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
+        "{provider}가 메인 모델의 키를 거부했습니다. 백업 {n}이 시간당 한도 안에서 기록을 쓰고 있습니다",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records",
+        "{provider}가 메인 모델의 키를 거부했습니다. 백업 {n}이 기록을 쓰고 있습니다",
+    ),
+    (
+        "Sign-in needed",
+        "로그인 필요",
+    ),
+    (
+        "Key rejected",
+        "키 거부됨",
+    ),
+    (
+        "The Claude Code token Quipu uses was refused, so this model won’t answer. Make a new one in a terminal and paste it below",
+        "Quipu가 쓰는 Claude Code 토큰이 거부되어 이 모델은 응답하지 않습니다. 터미널에서 새 토큰을 만들어 아래에 붙여 넣으세요",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so this model won’t answer. Sign in from a terminal, then press Probe",
+        "이 컴퓨터의 {agent}에 로그인되어 있지 않아 이 모델은 응답하지 않습니다. 터미널에서 로그인한 뒤 테스트를 누르세요",
+    ),
+    (
+        "{provider} rejected the key. Paste a new one and the model is checked again",
+        "{provider}가 키를 거부했습니다. 새 키를 붙여 넣으면 모델을 다시 확인합니다",
+    ),
+    (
+        "seen {time}",
+        "{time}에 확인",
+    ),
+    (
+        "Replace key",
+        "키 바꾸기",
+    ),
+    (
+        "Opens the key field below. The old key is never shown",
+        "아래의 키 입력란을 엽니다. 이전 키는 표시되지 않습니다",
+    ),
+    (
+        "Until then, records are kept without a second look",
+        "그때까지 기록은 두 번째 검토 없이 보관됩니다",
+    ),
+    (
+        "Refused, seen {time}. Models that use it don’t answer until you paste a new one",
+        "거부됨, {time}에 확인. 이를 쓰는 모델은 새것을 붙여 넣을 때까지 응답하지 않습니다",
+    ),
+    (
+        "Rejected by {provider}, seen {time}. Models that use it don’t answer until you paste a new one",
+        "{provider}가 거부함, {time}에 확인. 이를 쓰는 모델은 새 키를 붙여 넣을 때까지 응답하지 않습니다",
+    ),
+    (
+        "Paste the new key",
+        "새 키 붙여 넣기",
+    ),
+    (
+        "the main model",
+        "메인 모델",
+    ),
+    (
+        "Its Claude Code token was refused, so {which} won’t answer",
+        "Claude Code 토큰이 거부되어 {which}은 응답하지 않습니다",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so {which} won’t answer",
+        "이 컴퓨터의 {agent}에 로그인되어 있지 않아 {which}은 응답하지 않습니다",
+    ),
+    (
+        "{provider} rejected the key, so {which} won’t answer",
+        "{provider}가 키를 거부하여 {which}은 응답하지 않습니다",
+    ),
 ];

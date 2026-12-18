@@ -286,4 +286,85 @@ pub const TABLE: &[(&str, &str)] = &[
         "Capture runs as a hook for about 10 ms per event, so it never shows in memory",
         "ضبط به‌صورت یک هوک و حدود 10 میلی‌ثانیه برای هر رویداد اجرا می‌شود، پس هرگز در حافظه دیده نمی‌شود",
     ),
+    // Models: a model that is not signed in or whose key was refused
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
+        "{agent} روی این رایانه وارد نشده است. پشتیبان {n} در محدودهٔ سقف ساعتی‌اش رکوردها را می‌نویسد",
+    ),
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
+        "{agent} روی این رایانه وارد نشده است. پشتیبان {n} رکوردها را می‌نویسد",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
+        "{provider} کلید مدل اصلی را رد کرد. پشتیبان {n} در محدودهٔ سقف ساعتی‌اش رکوردها را می‌نویسد",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records",
+        "{provider} کلید مدل اصلی را رد کرد. پشتیبان {n} رکوردها را می‌نویسد",
+    ),
+    (
+        "Sign-in needed",
+        "ورود لازم است",
+    ),
+    (
+        "Key rejected",
+        "کلید رد شد",
+    ),
+    (
+        "The Claude Code token Quipu uses was refused, so this model won’t answer. Make a new one in a terminal and paste it below",
+        "توکن Claude Code که Quipu به کار می‌برد رد شد، پس این مدل پاسخ نمی‌دهد. در ترمینال یک توکن تازه بسازید و پایین بچسبانید",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so this model won’t answer. Sign in from a terminal, then press Probe",
+        "{agent} روی این رایانه وارد نشده است، پس این مدل پاسخ نمی‌دهد. از ترمینال وارد شوید، سپس «آزمایش» را بزنید",
+    ),
+    (
+        "{provider} rejected the key. Paste a new one and the model is checked again",
+        "{provider} کلید را رد کرد. کلید تازه‌ای بچسبانید تا مدل دوباره بررسی شود",
+    ),
+    (
+        "seen {time}",
+        "دیده‌شده {time}",
+    ),
+    (
+        "Replace key",
+        "جایگزینی کلید",
+    ),
+    (
+        "Opens the key field below. The old key is never shown",
+        "فیلد کلید پایین را باز می‌کند. کلید قبلی هرگز نشان داده نمی‌شود",
+    ),
+    (
+        "Until then, records are kept without a second look",
+        "تا آن موقع رکوردها بدون نظر دوم نگه داشته می‌شوند",
+    ),
+    (
+        "Refused, seen {time}. Models that use it don’t answer until you paste a new one",
+        "رد شد، دیده‌شده {time}. مدل‌هایی که از آن استفاده می‌کنند تا وقتی تازه‌اش را نچسبانید پاسخ نمی‌دهند",
+    ),
+    (
+        "Rejected by {provider}, seen {time}. Models that use it don’t answer until you paste a new one",
+        "{provider} رد کرد، دیده‌شده {time}. مدل‌هایی که از آن استفاده می‌کنند تا وقتی کلید تازه را نچسبانید پاسخ نمی‌دهند",
+    ),
+    (
+        "Paste the new key",
+        "کلید تازه را بچسبانید",
+    ),
+    (
+        "the main model",
+        "مدل اصلی",
+    ),
+    (
+        "Its Claude Code token was refused, so {which} won’t answer",
+        "توکن Claude Code آن رد شد، پس {which} پاسخ نمی‌دهد",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so {which} won’t answer",
+        "{agent} روی این رایانه وارد نشده است، پس {which} پاسخ نمی‌دهد",
+    ),
+    (
+        "{provider} rejected the key, so {which} won’t answer",
+        "{provider} کلید را رد کرد، پس {which} پاسخ نمی‌دهد",
+    ),
 ];

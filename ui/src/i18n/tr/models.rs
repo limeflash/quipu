@@ -280,4 +280,85 @@ pub const TABLE: &[(&str, &str)] = &[
         "Capture runs as a hook for about 10 ms per event, so it never shows in memory",
         "Yakalama, olay başına yaklaşık 10 ms süren bir kanca olarak çalışır, bu yüzden bellekte hiç görünmez",
     ),
+    // Models: a model that is not signed in or whose key was refused
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
+        "{agent} bu bilgisayarda oturum açmamış. Kayıtları yedek {n} saatlik sınırı içinde yazıyor",
+    ),
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
+        "{agent} bu bilgisayarda oturum açmamış. Kayıtları yedek {n} yazıyor",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
+        "{provider} ana modelin anahtarını reddetti. Kayıtları yedek {n} saatlik sınırı içinde yazıyor",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records",
+        "{provider} ana modelin anahtarını reddetti. Kayıtları yedek {n} yazıyor",
+    ),
+    (
+        "Sign-in needed",
+        "Oturum açılmalı",
+    ),
+    (
+        "Key rejected",
+        "Anahtar reddedildi",
+    ),
+    (
+        "The Claude Code token Quipu uses was refused, so this model won’t answer. Make a new one in a terminal and paste it below",
+        "Quipu'nun kullandığı Claude Code belirteci reddedildi, bu yüzden bu model yanıt vermeyecek. Terminalde yenisini oluşturup aşağıya yapıştırın",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so this model won’t answer. Sign in from a terminal, then press Probe",
+        "{agent} bu bilgisayarda oturum açmamış, bu yüzden bu model yanıt vermeyecek. Terminalden oturum açın, sonra Yokla'ya basın",
+    ),
+    (
+        "{provider} rejected the key. Paste a new one and the model is checked again",
+        "{provider} anahtarı reddetti. Yenisini yapıştırın, model yeniden denenir",
+    ),
+    (
+        "seen {time}",
+        "görüldü {time}",
+    ),
+    (
+        "Replace key",
+        "Anahtarı değiştir",
+    ),
+    (
+        "Opens the key field below. The old key is never shown",
+        "Aşağıdaki anahtar alanını açar. Eski anahtar hiç gösterilmez",
+    ),
+    (
+        "Until then, records are kept without a second look",
+        "O zamana kadar kayıtlar ikinci bir bakış olmadan saklanır",
+    ),
+    (
+        "Refused, seen {time}. Models that use it don’t answer until you paste a new one",
+        "Reddedildi, görüldü {time}. Onu kullanan modeller yenisini yapıştırana kadar yanıt vermez",
+    ),
+    (
+        "Rejected by {provider}, seen {time}. Models that use it don’t answer until you paste a new one",
+        "{provider} reddetti, görüldü {time}. Onu kullanan modeller yenisini yapıştırana kadar yanıt vermez",
+    ),
+    (
+        "Paste the new key",
+        "Yeni anahtarı yapıştırın",
+    ),
+    (
+        "the main model",
+        "ana model",
+    ),
+    (
+        "Its Claude Code token was refused, so {which} won’t answer",
+        "Claude Code belirteci reddedildi, bu yüzden {which} yanıt vermeyecek",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so {which} won’t answer",
+        "{agent} bu bilgisayarda oturum açmamış, bu yüzden {which} yanıt vermeyecek",
+    ),
+    (
+        "{provider} rejected the key, so {which} won’t answer",
+        "{provider} anahtarı reddetti, bu yüzden {which} yanıt vermeyecek",
+    ),
 ];

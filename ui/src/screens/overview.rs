@@ -39,7 +39,7 @@ pub fn Overview() -> impl IntoView {
                     {(!problems.is_empty()).then(|| view! { <section class="card" aria-label=tr("Needs attention") style="padding: 16px 20px 6px; display: flex; flex-direction: column"><span class="t3 mono" style="font-size: 12px; padding-bottom: 6px">{tr("[ NEEDS ATTENTION ]")}</span>{problems.into_iter().map(|p| view! { <div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #232428"><span style="width:8px;height:8px;border-radius:2px;flex:none;background:#FF6B6B"></span><span style="flex: 1">{p.what}</span>{p.action.and_then(|a| match a.as_str() { "retry_parked" => Some(tr("Retry")), "reindex" => Some(tr("Rebuild index")), _ => None }).map(|label| view! { <button type="button" class="btn" disabled title=tr("Not available yet")>{label}</button> })}</div> }).collect_view()}</section> })}
                     <section style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px">
                         <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 4px"><span class="t3 mono" style="font-size: 12px">{tr("[ CAPTURE ]")}</span><span style="font-size: 18px; line-height: 26px; font-weight: 600">{if capture.waiting == 0 { tr("Nothing waiting").to_string() } else { fmt::counted("{n} event waiting|{n} events waiting", capture.waiting as u64) }}</span><span class="t2">{capture.oldest_waiting_at.map(|t| tf("oldest {when}", &[("when", fmt::ago(&t))]))}</span><span class="t3">{(capture.parked > 0).then(|| fmt::counted("{n} session set aside|{n} sessions set aside", capture.parked as u64))}</span></div>
-                        <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 4px"><span class="t3 mono" style="font-size: 12px">{tr("[ MODELS ]")}</span>{if models.is_empty() { view! { <span style="font-size: 18px; line-height: 26px; font-weight: 600">{tr("None connected")}</span><span class="t2">{tr("Sessions are captured but not turned into records")}</span> }.into_any() } else { models.into_iter().map(|m| { let color = match m.state.as_str() { "ready" => "#3DDC6E", "waiting" => "#FF8A3D", _ => "#FF6B6B" }; let by_hand = m.detail == "switched off by hand"; let detail = if m.state != "ready" { Some(format!("{}{}", fmt::model_detail(&m.detail), if by_hand { None } else { m.until }.map(|t| tf(" · tried again at {time}", &[("time", fmt::clock(&t))])).unwrap_or_default())) } else { None }; view! { <span class="mono" style="display: flex; gap: 10px; font-size: 12px; line-height: 22px"><span style=format!("color:{color}")>"●"</span><span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{m.name}</span><span class="t3">{fmt::role(&m.role)}</span></span><span class="t3" style="padding-left: 18px; font-size: 12px">{detail}</span> } }).collect_view().into_any() }}</div>
+                        <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 4px"><span class="t3 mono" style="font-size: 12px">{tr("[ MODELS ]")}</span>{if models.is_empty() { view! { <span style="font-size: 18px; line-height: 26px; font-weight: 600">{tr("None connected")}</span><span class="t2">{tr("Sessions are captured but not turned into records")}</span> }.into_any() } else { models.into_iter().map(|m| { let locked = m.locked().cloned(); let color = if locked.is_some() { "#FF6B6B" } else { match m.state.as_str() { "ready" => "#3DDC6E", "waiting" => "#FF8A3D", _ => "#FF6B6B" } }; let by_hand = m.detail == "switched off by hand"; let detail = if let Some(a) = &locked { Some(locked_line(a, &m)) } else if m.state != "ready" { Some(format!("{}{}", fmt::model_detail(&m.detail), if by_hand { None } else { m.until }.map(|t| tf(" · tried again at {time}", &[("time", fmt::clock(&t))])).unwrap_or_default())) } else { None }; view! { <span class="mono" style="display: flex; gap: 10px; font-size: 12px; line-height: 22px"><span style=format!("color:{color}")>"●"</span><span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{m.name}</span><span class="t3">{fmt::role(&m.role)}</span></span><span class="t3" style="padding-left: 18px; font-size: 12px">{detail}</span> } }).collect_view().into_any() }}</div>
                         <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 4px"><span class="t3 mono" style="font-size: 12px">{tr("[ LAST 24 HOURS ]")}</span><span style="font-size: 18px; line-height: 26px; font-weight: 600">{fmt::counted("{n} record|{n} records", day.records)}</span><span class="t2">{tf("from {calls} calls, {input} tokens in, {output} out", &[("calls", fmt::count(day.calls)), ("input", fmt::tokens(day.input_tokens)), ("output", fmt::tokens(day.output_tokens))])}</span><span class="t3">{(day.failed_rounds > 0).then(|| fmt::counted("{n} failed round|{n} failed rounds", day.failed_rounds))}</span><span class="t3">{opinion.map(|o| tf("second opinion: {judged} judged, {doubted} doubted", &[("judged", fmt::count(o.judged)), ("doubted", fmt::count(o.doubted))]))}</span></div>
                         <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 4px"><span class="t3 mono" style="font-size: 12px">{tr("[ SYNC ]")}</span>{match sync {
                             None => view! { <span style="font-size: 18px; line-height: 26px; font-weight: 600">{tr("Local only")}</span><span class="t2">{tr("No store connected, which is a complete setup")}</span> }.into_any(),
@@ -67,4 +67,32 @@ pub fn Overview() -> impl IntoView {
             },
         })}
     </div> }
+}
+
+/// Why a model cannot answer, as the overview says it: who refused, and
+/// which model of the chain falls silent.
+fn locked_line(a: &api::Access, m: &api::Model) -> String {
+    let which = if m.role == "main" {
+        tr("the main model").to_string()
+    } else {
+        fmt::role(&m.role)
+    };
+    let kind = m.name.split(':').next().unwrap_or("");
+    let text = if a.key == crate::screens::access_hint::CLAUDE_TOKEN {
+        tf(
+            "Its Claude Code token was refused, so {which} won’t answer",
+            &[("which", which)],
+        )
+    } else if a.kind == "signin" {
+        tf(
+            "{agent} on this computer isn’t signed in, so {which} won’t answer",
+            &[("agent", a.agent.clone()), ("which", which)],
+        )
+    } else {
+        tf(
+            "{provider} rejected the key, so {which} won’t answer",
+            &[("provider", crate::screens::models::provider(kind)), ("which", which)],
+        )
+    };
+    format!("{} · {}", crate::screens::access_hint::word(a), text)
 }

@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use crate::json::{self, Value};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
+/// An agent's own sign-in check is local and quick; a hung one tells nothing.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10);
 const HOUR: u64 = 3600;
 const QUOTA_FIRST_BLOCK: u64 = 900;
 const QUOTA_MAX_BLOCK: u64 = 7200;
@@ -82,6 +84,21 @@ pub trait Backend {
         0
     }
     fn call(&self, system: &str, user: &str) -> Result<Reply, Failure>;
+    /// Whether its command-line agent says it is signed in, asked without a
+    /// request to the model. `None` for a backend with no such agent, or
+    /// when the agent could not tell.
+    fn signed_in(&self) -> Option<bool> {
+        None
+    }
+    /// Whether [`Backend::signed_in`] has anyone to ask.
+    fn has_sign_in(&self) -> bool {
+        false
+    }
+    /// How a person restores its access: the command that signs its agent
+    /// in or makes a new token, and the secret it is saved as, if any.
+    fn access_fix(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -122,6 +139,7 @@ struct BackendState {
 pub struct Chain {
     backends: Vec<Box<dyn Backend>>,
     state_path: PathBuf,
+    space_dir: PathBuf,
 }
 
 impl Chain {
@@ -129,6 +147,7 @@ impl Chain {
         Chain {
             backends,
             state_path: space_dir.join(STATE_FILE),
+            space_dir: space_dir.to_path_buf(),
         }
     }
 
@@ -274,6 +293,8 @@ impl Chain {
                             Ok(value) => {
                                 st.strikes = 0;
                                 st.last_error.clear();
+                                crate::access::clear(&self.space_dir, name);
+                                crate::access::touch(&self.space_dir, name, now);
                                 call.backend = name.to_string();
                                 call.ms = started.elapsed().as_millis() as u64;
                                 self.save(&state);
@@ -299,6 +320,14 @@ impl Chain {
                             Class::Auth => {
                                 st.blocked_until = now + AUTH_BLOCK;
                                 no_auth.push(backend.provider().to_string());
+                                crate::access::record(
+                                    &self.space_dir,
+                                    name,
+                                    crate::access::Lock::of_provider(backend.provider()),
+                                    &failure.message,
+                                    crate::access::Source::Call,
+                                    now,
+                                );
                             }
                             Class::Transient | Class::Output => {
                                 st.blocked_until = now + TRANSIENT_BLOCK
@@ -336,38 +365,78 @@ impl Chain {
         &self,
         check: &dyn Fn(&str) -> Result<(), String>,
     ) -> Vec<(String, Result<Call, String>)> {
-        let system = "Reply with one JSON object and nothing else: {\"records\": []}";
         self.backends
             .iter()
-            .map(|b| {
-                let started = Instant::now();
-                let result = match b.call(
-                    system,
-                    "This is a connection test. There is nothing to record.",
-                ) {
-                    Ok(reply) => check(&reply.text)
-                        .map(|()| {
-                            // It answered: whatever kept it out of the chain is
-                            // over, and `status` should say so.
-                            let mut state = self.load();
-                            if state.remove(b.name()).is_some() {
-                                self.save(&state);
-                            }
-                        })
-                        .map(|()| Call {
-                            backend: b.name().to_string(),
-                            input_tokens: reply.input_tokens,
-                            cached_tokens: reply.cached_tokens,
-                            output_tokens: reply.output_tokens,
-                            attempts: 1,
-                            ms: started.elapsed().as_millis() as u64,
-                            note: String::new(),
-                        }),
-                    Err(failure) => Err(format!("{:?}: {}", failure.class, failure.message)),
-                };
-                (b.name().to_string(), result)
-            })
+            .map(|b| (b.name().to_string(), self.probe_one(b.as_ref(), check)))
             .collect()
+    }
+
+    /// One small fixed request to one backend; what it shows about access
+    /// is kept (see [`crate::access`]).
+    fn probe_one(
+        &self,
+        b: &dyn Backend,
+        check: &dyn Fn(&str) -> Result<(), String>,
+    ) -> Result<Call, String> {
+        let system = "Reply with one JSON object and nothing else: {\"records\": []}";
+        let started = Instant::now();
+        let now = crate::time::now_secs();
+        crate::access::touch(&self.space_dir, b.name(), now);
+        match b.call(
+            system,
+            "This is a connection test. There is nothing to record.",
+        ) {
+            Ok(reply) => check(&reply.text)
+                .map(|()| {
+                    // It answered: whatever kept it out of the chain is
+                    // over, and `status` should say so.
+                    let mut state = self.load();
+                    if state.remove(b.name()).is_some() {
+                        self.save(&state);
+                    }
+                    crate::access::clear(&self.space_dir, b.name());
+                })
+                .map(|()| Call {
+                    backend: b.name().to_string(),
+                    input_tokens: reply.input_tokens,
+                    cached_tokens: reply.cached_tokens,
+                    output_tokens: reply.output_tokens,
+                    attempts: 1,
+                    ms: started.elapsed().as_millis() as u64,
+                    note: String::new(),
+                }),
+            Err(failure) => {
+                if failure.class == Class::Auth {
+                    crate::access::record(
+                        &self.space_dir,
+                        b.name(),
+                        crate::access::Lock::of_provider(b.provider()),
+                        &failure.message,
+                        crate::access::Source::Call,
+                        now,
+                    );
+                }
+                Err(format!("{:?}: {}", failure.class, failure.message))
+            }
+        }
+    }
+
+    /// Sends one small request to each backend that went a day without a
+    /// call or a probe, so that a backup that lost its sign-in or its key is
+    /// known before it is needed. Backends switched off or waiting are left
+    /// alone. Returns the names tried.
+    pub fn check_idle(&self, now: u64, check: &dyn Fn(&str) -> Result<(), String>) -> Vec<String> {
+        let state = self.load();
+        let mut tried = Vec::new();
+        for b in &self.backends {
+            let st = state.get(b.name()).cloned().unwrap_or_default();
+            if st.blocked_until > now || !crate::access::due(&self.space_dir, b.name(), now) {
+                continue;
+            }
+            let _ = self.probe_one(b.as_ref(), check);
+            tried.push(b.name().to_string());
+        }
+        tried
     }
 
     /// Whether some backend could be called right now. A chain with every
@@ -408,8 +477,23 @@ impl Chain {
             .map(|(i, b)| {
                 let st = state.get(b.name()).cloned().unwrap_or_default();
                 let blocked = st.blocked_until > now;
+                let ask = || b.signed_in();
+                let access = if st.disabled && st.blocked_until > now {
+                    // Off by hand or gone: its access does not matter now.
+                    None
+                } else {
+                    crate::access::checked(
+                        &self.space_dir,
+                        b.name(),
+                        now,
+                        b.has_sign_in().then_some(&ask as &dyn Fn() -> Option<bool>),
+                    )
+                };
                 Standing {
                     name: b.name().to_string(),
+                    provider: b.provider().to_string(),
+                    fix: b.access_fix(),
+                    access,
                     role: if i == 0 {
                         "main".to_string()
                     } else {
@@ -438,7 +522,9 @@ impl Chain {
         self.report(now)
             .into_iter()
             .map(|s| {
+                let locked = s.access.is_some() && s.condition != Condition::SwitchedOff;
                 let condition = match s.condition {
+                    _ if locked => String::new(),
                     Condition::SwitchedOff => format!(
                         "switched off for {} h: {}",
                         (s.until - now).div_ceil(3600),
@@ -448,6 +534,25 @@ impl Chain {
                         format!("waiting {} min: {}", (s.until - now).div_ceil(60), s.detail)
                     }
                     Condition::Ready => "ready".to_string(),
+                };
+                let condition = match &s.access {
+                    _ if !locked => condition,
+                    Some(l) if l.lock == crate::access::Lock::SignIn => format!(
+                        "sign-in needed since {}: run `{}`{}, then `quipu probe`",
+                        crate::time::iso_local(l.at)[..16].replace('T', " "),
+                        s.fix.0,
+                        if s.fix.1.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" and save the new token as {} on the page", s.fix.1)
+                        }
+                    ),
+                    Some(l) => format!(
+                        "key rejected since {}: {}",
+                        crate::time::iso_local(l.at)[..16].replace('T', " "),
+                        l.said
+                    ),
+                    None => "ready".to_string(),
                 };
                 let limit = if s.hourly_limit > 0 {
                     format!("/{}", s.hourly_limit)
@@ -476,6 +581,12 @@ pub enum Condition {
 /// One backend as [`Chain::report`] describes it.
 pub struct Standing {
     pub name: String,
+    /// `claude`, `codex`, `ollama`, `opencode` or a program's name.
+    pub provider: String,
+    /// Why it cannot answer, when it is known: not signed in, key refused.
+    pub access: Option<crate::access::Locked>,
+    /// The command that restores its access and the secret it is saved as.
+    pub fix: (&'static str, &'static str),
     pub role: String,
     pub condition: Condition,
     /// Unix seconds; 0 when ready.
@@ -1122,6 +1233,34 @@ impl Backend for Claude {
         self.hourly
     }
 
+    fn has_sign_in(&self) -> bool {
+        true
+    }
+
+    /// With a token from `claude setup-token`, the agent's own login is not
+    /// used at all: a new token is the fix, saved where Quipu reads it.
+    fn access_fix(&self) -> (&'static str, &'static str) {
+        if self.token.is_some() {
+            ("claude setup-token", "QUIPU_CLAUDE_TOKEN")
+        } else {
+            ("claude auth login", "")
+        }
+    }
+
+    /// `claude auth status` prints `loggedIn` as JSON, with the same
+    /// configuration and token as a call.
+    fn signed_in(&self) -> Option<bool> {
+        fs::create_dir_all(&self.work_dir).ok()?;
+        let mut command = self.program.command();
+        command.current_dir(&self.work_dir).args(["auth", "status"]);
+        self.environment(&mut command);
+        let (_, out, _) = run(command, b"", SIGN_IN_TIMEOUT).ok()?;
+        match json::parse(out.trim()).ok()?.get("loggedIn") {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        }
+    }
+
     fn call(&self, system: &str, user: &str) -> Result<Reply, Failure> {
         fs::create_dir_all(&self.work_dir)
             .map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
@@ -1148,16 +1287,7 @@ impl Backend for Claude {
         if !self.effort.is_empty() {
             command.args(["--effort", &self.effort]);
         }
-        // Variables inherited from a desktop app point the CLI at the app's
-        // relay and break its own login.
-        scrub_env(&mut command, &["ANTHROPIC_", "CLAUDE"], &[]);
-        if let Some(dir) = &self.config_dir {
-            command.env("CLAUDE_CONFIG_DIR", dir);
-        }
-        if let Some(token) = &self.token {
-            command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
-        }
-        mark_internal(&mut command);
+        self.environment(&mut command);
         let (code, out, err) = run(command, user.as_bytes(), CALL_TIMEOUT)
             .map_err(|e| cannot_start(&self.program.program, &e))?;
         let Some(code) = code else {
@@ -1195,6 +1325,23 @@ impl Backend for Claude {
     }
 }
 
+impl Claude {
+    /// What a call and a sign-in check share: the configuration and token
+    /// this backend names, nothing inherited from a desktop app.
+    fn environment(&self, command: &mut Command) {
+        // Variables inherited from a desktop app point the CLI at the app's
+        // relay and break its own login.
+        scrub_env(command, &["ANTHROPIC_", "CLAUDE"], &[]);
+        if let Some(dir) = &self.config_dir {
+            command.env("CLAUDE_CONFIG_DIR", dir);
+        }
+        if let Some(token) = &self.token {
+            command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
+        }
+        mark_internal(command);
+    }
+}
+
 /// A Codex subscription through `codex exec`, read-only and without the
 /// user's configuration or hooks.
 pub struct Codex {
@@ -1218,6 +1365,33 @@ impl Backend for Codex {
 
     fn hourly_limit(&self) -> usize {
         self.hourly
+    }
+
+    fn has_sign_in(&self) -> bool {
+        true
+    }
+
+    fn access_fix(&self) -> (&'static str, &'static str) {
+        ("codex login", "")
+    }
+
+    /// `codex login status` succeeds when signed in and says "Not logged in"
+    /// when not; anything else (no configuration, a crash) tells nothing.
+    fn signed_in(&self) -> Option<bool> {
+        fs::create_dir_all(&self.work_dir).ok()?;
+        let mut command = self.program.command();
+        command
+            .current_dir(&self.work_dir)
+            .args(["login", "status"]);
+        scrub_env(&mut command, &["CODEX_"], &["CODEX_HOME"]);
+        mark_internal(&mut command);
+        let (code, out, err) = run(command, b"", SIGN_IN_TIMEOUT).ok()?;
+        let said = format!("{out} {err}").to_lowercase();
+        match code {
+            Some(0) if !said.contains("not logged in") => Some(true),
+            Some(_) if said.contains("not logged in") => Some(false),
+            _ => None,
+        }
     }
 
     fn call(&self, system: &str, user: &str) -> Result<Reply, Failure> {

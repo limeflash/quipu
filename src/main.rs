@@ -1,5 +1,6 @@
 //! Quipu memory. See README.md and docs/DESIGN.md.
 
+mod access;
 mod agent_eval;
 mod agents;
 mod attacks;

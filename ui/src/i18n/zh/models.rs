@@ -352,4 +352,85 @@ pub const TABLE: &[(&str, &str)] = &[
         "Capture runs as a hook for about 10 ms per event, so it never shows in memory",
         "捕获以钩子的形式运行，每个事件约 10 毫秒，因此不会占用可见的内存",
     ),
+    // Models: a model that is not signed in or whose key was refused
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
+        "这台电脑上的 {agent} 未登录。备用 {n} 正在按每小时限额写入记录",
+    ),
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
+        "这台电脑上的 {agent} 未登录。备用 {n} 正在写入记录",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
+        "{provider} 拒绝了主模型的密钥。备用 {n} 正在按每小时限额写入记录",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records",
+        "{provider} 拒绝了主模型的密钥。备用 {n} 正在写入记录",
+    ),
+    (
+        "Sign-in needed",
+        "需要登录",
+    ),
+    (
+        "Key rejected",
+        "密钥被拒",
+    ),
+    (
+        "The Claude Code token Quipu uses was refused, so this model won’t answer. Make a new one in a terminal and paste it below",
+        "Quipu 使用的 Claude Code 令牌被拒绝，此模型不会回答。请在终端中生成新令牌并粘贴到下方",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so this model won’t answer. Sign in from a terminal, then press Probe",
+        "这台电脑上的 {agent} 未登录，此模型不会回答。请在终端中登录，然后点“测试”",
+    ),
+    (
+        "{provider} rejected the key. Paste a new one and the model is checked again",
+        "{provider} 拒绝了密钥。粘贴新密钥后会重新检查模型",
+    ),
+    (
+        "seen {time}",
+        "发现于 {time}",
+    ),
+    (
+        "Replace key",
+        "替换密钥",
+    ),
+    (
+        "Opens the key field below. The old key is never shown",
+        "打开下方的密钥输入框。旧密钥不会显示",
+    ),
+    (
+        "Until then, records are kept without a second look",
+        "在此之前，记录不经第二意见直接保存",
+    ),
+    (
+        "Refused, seen {time}. Models that use it don’t answer until you paste a new one",
+        "已被拒绝，发现于 {time}。使用它的模型在你粘贴新的之前不会回答",
+    ),
+    (
+        "Rejected by {provider}, seen {time}. Models that use it don’t answer until you paste a new one",
+        "被 {provider} 拒绝，发现于 {time}。使用它的模型在你粘贴新密钥之前不会回答",
+    ),
+    (
+        "Paste the new key",
+        "粘贴新密钥",
+    ),
+    (
+        "the main model",
+        "主模型",
+    ),
+    (
+        "Its Claude Code token was refused, so {which} won’t answer",
+        "其 Claude Code 令牌被拒绝，{which} 不会回答",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so {which} won’t answer",
+        "这台电脑上的 {agent} 未登录，{which} 不会回答",
+    ),
+    (
+        "{provider} rejected the key, so {which} won’t answer",
+        "{provider} 拒绝了密钥，{which} 不会回答",
+    ),
 ];

@@ -14,11 +14,11 @@ use std::collections::BTreeMap;
 /// its color and its sentence. Only the models that are in use count: one
 /// switched off by hand is not a backup.
 fn chain_note(models: &[api::Model], waiting: usize) -> Option<(&'static str, String)> {
-    let ready = |m: &&api::Model| m.state == "ready";
+    let usable = |m: &&api::Model| m.usable();
     if models.is_empty() {
         return None;
     }
-    if !models.iter().any(|m| m.state == "ready") {
+    if !models.iter().any(api::Model::usable) {
         return Some((
             "#FF6B6B",
             tf(
@@ -37,19 +37,38 @@ fn chain_note(models: &[api::Model], waiting: usize) -> Option<(&'static str, St
             tr("There is no backup. If this model stops answering, sessions wait until it is back")
                 .to_string(),
         )),
-        [main, rest @ ..] if !ready(main) => {
-            let at = rest.iter().position(ready)?;
-            Some((
-                "#FF8A3D",
-                tf(
-                    if rest[at].hourly_limit.is_some() {
+        [main, rest @ ..] if !usable(main) => {
+            let at = rest.iter().position(usable)?;
+            let n = (at + 1).to_string();
+            let limited = rest[at].hourly_limit.is_some();
+            let kind = main.name.split(':').next().unwrap_or("");
+            let text = match main.locked() {
+                Some(a) if a.kind == "signin" => tf(
+                    if limited {
+                        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit"
+                    } else {
+                        "{agent} on this computer isn’t signed in. Backup {n} is writing the records"
+                    },
+                    &[("agent", a.agent.clone()), ("n", n)],
+                ),
+                Some(_) => tf(
+                    if limited {
+                        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit"
+                    } else {
+                        "{provider} rejected the key of the main model. Backup {n} is writing the records"
+                    },
+                    &[("provider", provider(kind)), ("n", n)],
+                ),
+                None => tf(
+                    if limited {
                         "The main model is not answering. Backup {n} is writing the records, within its hourly limit"
                     } else {
                         "The main model is not answering. Backup {n} is writing the records"
                     },
-                    &[("n", (at + 1).to_string())],
+                    &[("n", n)],
                 ),
-            ))
+            };
+            Some(("#FF8A3D", text))
         }
         _ => None,
     }
@@ -79,11 +98,8 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
         Some(n) => tf("backup {n}", &[("n", n.to_string())]),
     };
     let num = rank.map_or("–".to_string(), |n| (n + 1).to_string());
-    let color = if m.state == "ready" {
-        "#3DDC6E"
-    } else {
-        "#FF6B6B"
-    };
+    let locked = m.locked().cloned();
+    let color = if m.usable() { "#3DDC6E" } else { "#FF6B6B" };
     // The state says what happened and when it is tried again, as the
     // design's "Timed out, next try 13:20".
     let by_hand = m.detail.contains("by hand");
@@ -108,6 +124,8 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
     // hand, why the model is off, or its use this hour.
     let sub_default = if by_hand {
         tr("Switched off by hand").to_string()
+    } else if let Some(a) = &locked {
+        format!("{} · {}", crate::screens::access_hint::word(a), provider(kind))
     } else if m.state != "ready" && !m.detail.is_empty() {
         m.detail.clone()
     } else {
@@ -162,6 +180,7 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
         }
     };
     let name_edit = name.clone();
+    let locked_sub = locked.is_some();
     let sub = {
         let name = name.clone();
         move || {
@@ -177,6 +196,8 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
                     "#85868C",
                     tr("Has options set by hand, kept as they are").to_string(),
                 )
+            } else if locked_sub {
+                ("#FF6B6B", sub_default.clone())
             } else {
                 ("#85868C", sub_default.clone())
             };
@@ -196,17 +217,29 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
     let (name_main, name_probe, name_switch) = (name.clone(), name.clone(), name);
     let dot = if !on {
         "border:1px solid #85868C".to_string()
+    } else if locked.is_some() {
+        "border:1.5px solid #FF6B6B".to_string()
     } else {
         format!("background:{color}")
     };
     let no_main = Signal::derive(move || ops.busy.get() || main || !on);
+    // The note under the row, until a try of this model is on its way or
+    // has said something of its own.
+    let hint = locked.map(|a| {
+        let (name, provider) = (name_probe.clone(), provider(kind));
+        move || {
+            let quiet = ops.trying.with(|t| t.contains(&name))
+                || ops.said.with(|s| s.iter().any(|(n, ..)| *n == name));
+            (!quiet).then(|| crate::screens::access_hint::hint(a.clone(), provider.clone(), None))
+        }
+    });
     let icon = |path: &'static str| {
         view! {
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=path></path></svg>
         }
     };
     view! {
-        <div style=format!("display:grid;grid-template-columns:24px minmax(0,1fr) 190px auto;gap:16px;align-items:center;padding:12px 14px;border-radius:10px;background:#0E0F11;transition:opacity .2s;opacity:{}{}", if on { "1" } else { "0.65" }, if on { "" } else { ";margin-top:8px" })>
+        <div style=format!("display:grid;grid-template-columns:24px minmax(0,1fr) 190px auto;gap:16px;align-items:center;padding:12px 14px;border-radius:10px;background:#0E0F11;position:relative;transition:opacity .2s;opacity:{}{}", if on { "1" } else { "0.65" }, if on { "" } else { ";margin-top:8px" })>
             <span class="mono" style=format!("font-size:12px;width:24px;height:24px;line-height:24px;text-align:center;border-radius:6px;background:{};color:{}", if main { accent } else { "#232428" }, if main { "#0E0F11" } else { "#9A9BA1" })>{num}</span>
             <span style="display: flex; flex-direction: column; gap: 4px; min-width: 0">
                 <span style="display: flex; align-items: baseline; gap: 8px; min-width: 0">
@@ -243,6 +276,7 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
                 </button>
             </span>
         </div>
+        {hint}
     }
 }
 
@@ -258,7 +292,7 @@ fn placed(
         // A model switched off by hand has no place in the order of the others.
         let on = |m: &api::Model| m.state != "switched_off";
         let rank = on(&models[at]).then(|| models[..at].iter().filter(|m| on(m)).count());
-        let main_down = models.iter().find(|m| on(m)).is_some_and(|m| m.state != "ready");
+        let main_down = models.iter().find(|m| on(m)).is_some_and(|m| !m.usable());
         let more = rank.is_some() && models[at + 1..].iter().any(on);
         Some((models[at].clone(), rank, main_down, more))
     })

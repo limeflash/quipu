@@ -1,5 +1,6 @@
 //! One file per screen of docs/UI.md A.5.
 
+pub mod access_hint;
 pub mod machines;
 pub mod map;
 pub mod model_keys;

@@ -1189,6 +1189,14 @@ pub fn run_locked(opts: &Options, chain: &Chain) -> io::Result<Option<Report>> {
             }
         }
     }
+    // A backup that went a day unused is tried once with a small request,
+    // so a lost sign-in or a refused key shows before it is needed. A dry
+    // run or a drain that failed leaves it.
+    if result.is_ok() && !opts.dry_run {
+        chain.check_idle(opts.now, &|reply| {
+            crate::prompt::parse(reply, false, 0).map(|_| ())
+        });
+    }
     result.map(|()| Some(total))
 }
 

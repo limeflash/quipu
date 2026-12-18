@@ -352,4 +352,85 @@ pub const TABLE: &[(&str, &str)] = &[
         "Capture runs as a hook for about 10 ms per event, so it never shows in memory",
         "取り込みはフックとして動き、1イベントあたり約10 msなので、メモリ上には現れません",
     ),
+    // Models: a model that is not signed in or whose key was refused
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
+        "このコンピューターの{agent}はサインインしていません。バックアップ{n}が時間あたりの上限内で記録を書いています",
+    ),
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
+        "このコンピューターの{agent}はサインインしていません。バックアップ{n}が記録を書いています",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
+        "{provider}がメインモデルのキーを拒否しました。バックアップ{n}が時間あたりの上限内で記録を書いています",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records",
+        "{provider}がメインモデルのキーを拒否しました。バックアップ{n}が記録を書いています",
+    ),
+    (
+        "Sign-in needed",
+        "サインインが必要",
+    ),
+    (
+        "Key rejected",
+        "キーが拒否されました",
+    ),
+    (
+        "The Claude Code token Quipu uses was refused, so this model won’t answer. Make a new one in a terminal and paste it below",
+        "Quipuが使うClaude Codeのトークンが拒否されたため、このモデルは応答しません。ターミナルで新しいトークンを作り、下に貼り付けてください",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so this model won’t answer. Sign in from a terminal, then press Probe",
+        "このコンピューターの{agent}はサインインしていないため、このモデルは応答しません。ターミナルからサインインし、「テスト」を押してください",
+    ),
+    (
+        "{provider} rejected the key. Paste a new one and the model is checked again",
+        "{provider}がキーを拒否しました。新しいキーを貼り付けると、モデルをもう一度確認します",
+    ),
+    (
+        "seen {time}",
+        "{time}に確認",
+    ),
+    (
+        "Replace key",
+        "キーを置き換える",
+    ),
+    (
+        "Opens the key field below. The old key is never shown",
+        "下のキー欄を開きます。古いキーは表示されません",
+    ),
+    (
+        "Until then, records are kept without a second look",
+        "それまで、記録はセカンドオピニオンなしで保存されます",
+    ),
+    (
+        "Refused, seen {time}. Models that use it don’t answer until you paste a new one",
+        "拒否されました（{time}に確認）。使っているモデルは、新しいものを貼り付けるまで応答しません",
+    ),
+    (
+        "Rejected by {provider}, seen {time}. Models that use it don’t answer until you paste a new one",
+        "{provider}に拒否されました（{time}に確認）。使っているモデルは、新しいキーを貼り付けるまで応答しません",
+    ),
+    (
+        "Paste the new key",
+        "新しいキーを貼り付け",
+    ),
+    (
+        "the main model",
+        "メインモデル",
+    ),
+    (
+        "Its Claude Code token was refused, so {which} won’t answer",
+        "Claude Codeのトークンが拒否されたため、{which}は応答しません",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so {which} won’t answer",
+        "このコンピューターの{agent}はサインインしていないため、{which}は応答しません",
+    ),
+    (
+        "{provider} rejected the key, so {which} won’t answer",
+        "{provider}がキーを拒否したため、{which}は応答しません",
+    ),
 ];

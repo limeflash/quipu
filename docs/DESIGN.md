@@ -532,6 +532,19 @@ Error classes (engram.md §3.4 table, `chain.go:163-181`):
 - **Health = records written** (C4). `quipu status` shows records in the last 24 h, the failure streak, parked batches, blocked or retired backends, last sync. When unhealthy, one line of it is put into the session-start block, so a failure streak reaches the person within one session, not after four days.
 - `quipu probe` sends one fixed tiny batch to every backend, bypassing state (`runner.go:80-111`).
 
+### 9.4 A model that cannot get in
+
+**Problem (2026-12-18).** A backup is called only when every model above it fails, and an auth failure blocked its provider for an hour and was then forgotten. A backup whose sign-in or key had gone bad therefore showed "Ready" for weeks, and the person learned of it only on the day it was needed. The case that showed it: a Claude Code token passed as `QUIPU_CLAUDE_TOKEN` had been revoked, and `claude auth status` still said "logged in", because it reports the token's presence, not its validity.
+
+**Decision.** What is known about a model's access is kept apart from the chain's backoff state, in `state/access.json` (`src/access.rs`), and stays until that model answers again.
+
+- **Two locks.** *Sign-in needed*: the model's agent (Claude Code, Codex) is not signed in on this computer, or its token was refused. *Key rejected*: the provider refused the key (401/403 and the providers' own wording). The lock keeps when it was first seen and what was said.
+- **Where it comes from.** A real call or `quipu probe` that fails with the auth class; the second opinion's call when its service refuses the key; and, for agents, the agent's own answer (`claude auth status`, `codex login status`), asked at most once a minute when the status is read. That answer is free but cannot tell a revoked token from a good one, so:
+- **A daily probe of idle models.** After a drain that worked, every model that has neither answered nor been probed for a day (`IDLE_SECS`) gets the same tiny request as `quipu probe`, once. A model in backoff is left alone. Cost: at most one small call per idle model per day.
+- **What clears it.** Any answer from that model, a probe that succeeds, or a key saved on the page that the provider accepts. A lock set by the agent's own answer is cleared by the agent's answer too; one set by a refused call is not, since the agent cannot see a refused token.
+- **What the person is told.** `quipu status` names the lock and the fix: the command to run (`claude auth login`, `codex login`, or `claude setup-token` when a token is in use, with where to save it), then `quipu probe`. The page shows the same in the model's row, with the command to copy or the key field to open; the chain note and the overview count a locked model as not answering. When a token is in use, it is listed among the keys, so a new one is pasted where the others are and tested before it is kept.
+- **Rejected:** blocking the provider for longer (it hides the cause just the same); probing every backup on each drain (a paid call per drain for nothing).
+
 ---
 
 ## 10. Interfaces (question 9)

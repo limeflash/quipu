@@ -11,7 +11,11 @@ use crate::chain;
 
 /// The key a model line needs, what a person calls it, and what uses it.
 /// The chain's models, and the second opinion's service.
-fn needed(lines: &[String], second_opinion: &str) -> Vec<(&'static str, &'static str, String)> {
+fn needed(
+    lines: &[String],
+    second_opinion: &str,
+    space_dir: &Path,
+) -> Vec<(&'static str, &'static str, String)> {
     let mut out: Vec<(&'static str, &'static str, String)> = lines
         .iter()
         .filter_map(|line| {
@@ -25,6 +29,17 @@ fn needed(lines: &[String], second_opinion: &str) -> Vec<(&'static str, &'static
                     "OpenCode Go",
                     format!("opencode {model}"),
                 )),
+                // Only when a token is in use: without one the agent's own
+                // login is used, and it is signed in from a terminal.
+                (Some("claude"), Some(model))
+                    if chain::secret_source(space_dir, "QUIPU_CLAUDE_TOKEN").is_some() =>
+                {
+                    Some((
+                        "QUIPU_CLAUDE_TOKEN",
+                        "Claude Code token",
+                        format!("claude {model}"),
+                    ))
+                }
                 _ => None,
             }
         })
@@ -54,27 +69,47 @@ impl Server {
     pub(super) fn models_keys(&self) -> Answer {
         let config = space::read_config(&self.dir)?;
         let (lines, second) = (config.backends, config.second_opinion);
-        let mut names: Vec<&str> = needed(&lines, &second).iter().map(|(n, ..)| *n).collect();
+        let mut names: Vec<&str> = needed(&lines, &second, &self.dir)
+            .iter()
+            .map(|(n, ..)| *n)
+            .collect();
         names.dedup();
         let keys = names
             .into_iter()
             .map(|name| {
-                let label = needed(&lines, &second)
+                let label = needed(&lines, &second, &self.dir)
                     .iter()
                     .find(|(n, ..)| *n == name)
                     .map_or("", |(_, l, _)| *l);
-                let models: Vec<Value> = needed(&lines, &second)
+                let models: Vec<Value> = needed(&lines, &second, &self.dir)
                     .iter()
                     .filter(|(n, ..)| *n == name)
                     .map(|(.., model)| s(model))
                     .collect();
                 let source = chain::secret_source(&self.dir, name);
+                // Refused by its provider on a real call: the first of its
+                // models that was, since the key is shared.
+                let refused = needed(&lines, &second, &self.dir)
+                    .iter()
+                    .filter(|(n, ..)| *n == name)
+                    .filter_map(|(.., model)| {
+                        let who = match model.strip_prefix("second opinion ") {
+                            Some(_) => "second_opinion".to_string(),
+                            None => model.replacen(' ', ":", 1),
+                        };
+                        crate::access::known(&self.dir, &who)
+                    })
+                    // A token is a key too, though its agent calls the refusal a sign-in.
+                    .filter(|l| l.lock == crate::access::Lock::Key || name == "QUIPU_CLAUDE_TOKEN")
+                    .map(|l| l.at)
+                    .min();
                 obj(vec![
                     ("name", s(name)),
                     ("label", s(label)),
                     ("models", Value::Arr(models)),
                     ("set", Value::Bool(source.is_some())),
                     ("source", source.map_or(Value::Null, s)),
+                    ("rejected_at", refused.map_or(Value::Null, at)),
                     // What a hook started by an agent can find: it does not
                     // see the environment of a shell.
                     (
@@ -99,7 +134,7 @@ impl Server {
         let (lines, second) = (config.backends, config.second_opinion);
         let name = body.str_at("name").unwrap_or("");
         let value = body.str_at("value").unwrap_or("").trim().to_string();
-        let uses: Vec<String> = needed(&lines, &second)
+        let uses: Vec<String> = needed(&lines, &second, &self.dir)
             .into_iter()
             .filter(|(n, ..)| *n == name)
             .map(|(.., model)| model)
@@ -113,7 +148,29 @@ impl Server {
             ));
         }
         let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
-        if !matches!(name, "OLLAMA_API_KEY" | "OPENCODE_API_KEY") {
+        // Trying a candidate key leaves the saved key's standing as it was,
+        // unless the candidate is taken and saved.
+        let tried: Vec<String> = if matches!(
+            name,
+            "OLLAMA_API_KEY" | "OPENCODE_API_KEY" | "QUIPU_CLAUDE_TOKEN"
+        ) {
+            uses.iter().map(|u| u.replacen(' ', ":", 1)).collect()
+        } else {
+            vec!["second_opinion".to_string()]
+        };
+        let before: Vec<(String, Option<crate::access::Locked>)> = tried
+            .iter()
+            .map(|t| (t.clone(), crate::access::known(&self.dir, t)))
+            .collect();
+        let put_back = || {
+            for (t, was) in &before {
+                crate::access::restore(&self.dir, t, was.clone());
+            }
+        };
+        if !matches!(
+            name,
+            "OLLAMA_API_KEY" | "OPENCODE_API_KEY" | "QUIPU_CLAUDE_TOKEN"
+        ) {
             // The second opinion's key: tried with one real question.
             let lookup = |n: &str| {
                 if n == name {
@@ -140,6 +197,9 @@ impl Server {
             let ok = answered.is_ok() || accepted_but_busy;
             if ok {
                 chain::save_secret(&self.dir, name, &value)?;
+                crate::access::clear(&self.dir, "second_opinion");
+            } else {
+                put_back();
             }
             let probes = vec![obj(vec![
                 ("model", s(&judge.name)),
@@ -187,6 +247,8 @@ impl Server {
             .collect();
         if ok {
             chain::save_secret(&self.dir, name, &value)?;
+        } else {
+            put_back();
         }
         Ok(obj(vec![
             ("ok", Value::Bool(ok)),

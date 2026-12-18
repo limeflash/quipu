@@ -301,4 +301,85 @@ pub const TABLE: &[(&str, &str)] = &[
         "Capture runs as a hook for about 10 ms per event, so it never shows in memory",
         "La captura se ejecuta como un hook de unos 10 ms por evento, así que nunca se nota en la memoria",
     ),
+    // Models: a model that is not signed in or whose key was refused
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
+        "{agent} no ha iniciado sesión en este equipo. La reserva {n} está escribiendo los registros, dentro de su límite por hora",
+    ),
+    (
+        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
+        "{agent} no ha iniciado sesión en este equipo. La reserva {n} está escribiendo los registros",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
+        "{provider} rechazó la clave del modelo principal. La reserva {n} está escribiendo los registros, dentro de su límite por hora",
+    ),
+    (
+        "{provider} rejected the key of the main model. Backup {n} is writing the records",
+        "{provider} rechazó la clave del modelo principal. La reserva {n} está escribiendo los registros",
+    ),
+    (
+        "Sign-in needed",
+        "Hay que iniciar sesión",
+    ),
+    (
+        "Key rejected",
+        "Clave rechazada",
+    ),
+    (
+        "The Claude Code token Quipu uses was refused, so this model won’t answer. Make a new one in a terminal and paste it below",
+        "El token de Claude Code que usa Quipu fue rechazado, así que este modelo no responderá. Crea uno nuevo en una terminal y pégalo abajo",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so this model won’t answer. Sign in from a terminal, then press Probe",
+        "{agent} no ha iniciado sesión en este equipo, así que este modelo no responderá. Inicia sesión desde una terminal y pulsa Probar",
+    ),
+    (
+        "{provider} rejected the key. Paste a new one and the model is checked again",
+        "{provider} rechazó la clave. Pega una nueva y el modelo se comprobará de nuevo",
+    ),
+    (
+        "seen {time}",
+        "visto {time}",
+    ),
+    (
+        "Replace key",
+        "Sustituir clave",
+    ),
+    (
+        "Opens the key field below. The old key is never shown",
+        "Abre el campo de la clave más abajo. La clave anterior nunca se muestra",
+    ),
+    (
+        "Until then, records are kept without a second look",
+        "Mientras tanto, los registros se guardan sin segunda opinión",
+    ),
+    (
+        "Refused, seen {time}. Models that use it don’t answer until you paste a new one",
+        "Rechazado, visto {time}. Los modelos que lo usan no responden hasta que pegues uno nuevo",
+    ),
+    (
+        "Rejected by {provider}, seen {time}. Models that use it don’t answer until you paste a new one",
+        "Rechazada por {provider}, visto {time}. Los modelos que la usan no responden hasta que pegues una nueva",
+    ),
+    (
+        "Paste the new key",
+        "Pega la clave nueva",
+    ),
+    (
+        "the main model",
+        "el modelo principal",
+    ),
+    (
+        "Its Claude Code token was refused, so {which} won’t answer",
+        "Su token de Claude Code fue rechazado, así que {which} no responderá",
+    ),
+    (
+        "{agent} on this computer isn’t signed in, so {which} won’t answer",
+        "{agent} no ha iniciado sesión en este equipo, así que {which} no responderá",
+    ),
+    (
+        "{provider} rejected the key, so {which} won’t answer",
+        "{provider} rechazó la clave, así que {which} no responderá",
+    ),
 ];

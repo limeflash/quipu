@@ -219,6 +219,28 @@ pub struct SecondOpinion {
     pub name: String,
     pub judged: u64,
     pub doubted: u64,
+    /// Its key was refused, when it was.
+    pub access: Option<Access>,
+}
+
+/// Why a model cannot answer although nothing else is wrong with it: its
+/// agent is not signed in on this computer, or its provider refused the key.
+/// It stays until the model answers again.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Access {
+    /// `signin` or `key`.
+    pub kind: String,
+    /// When it was last seen.
+    pub seen: String,
+    /// What the provider or the agent said.
+    pub said: String,
+    /// `Claude Code` or `Codex` for a model run by an agent; empty otherwise.
+    pub agent: String,
+    /// The command that signs the agent in or makes a new token, if any.
+    pub command: String,
+    /// The name of the key or token to replace on the keys box, if any.
+    pub key: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -241,6 +263,21 @@ pub struct Model {
     pub calls_this_hour: usize,
     pub hourly_limit: Option<usize>,
     pub detail: String,
+    /// Why it cannot answer: not signed in, or its key refused.
+    pub access: Option<Access>,
+}
+
+impl Model {
+    /// Why this model cannot answer, when it is in use and something is in
+    /// the way. A model switched off by hand is not asked, so nothing is.
+    pub fn locked(&self) -> Option<&Access> {
+        self.access.as_ref().filter(|_| self.state != "switched_off")
+    }
+
+    /// In use, and able to answer now.
+    pub fn usable(&self) -> bool {
+        self.state == "ready" && self.locked().is_none()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -574,6 +611,8 @@ pub struct ModelKey {
     pub set: bool,
     /// Saved where a hook started by an agent finds it.
     pub in_file: bool,
+    /// When a provider last refused it; absent when it was not.
+    pub rejected_at: Option<String>,
 }
 
 /// The answer to saving one (`POST /api/models/key`).
