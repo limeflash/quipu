@@ -213,4 +213,97 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Share a project", "프로젝트 공유"),
     ("Join a share", "공유 참여"),
     ("No model can answer", "응답할 수 있는 모델이 없습니다"),
+    // The memory map: groups, archive, pins and order
+    (
+        "{n} more project|{n} more projects",
+        "프로젝트 {n}개 더",
+    ),
+    (
+        "Archive, {n}",
+        "보관함, {n}",
+    ),
+    (
+        "One dot is one record",
+        "점 하나 = 기록 하나",
+    ),
+    (
+        "One dot is {n} records",
+        "점 하나 = 기록 {n}개",
+    ),
+    (
+        "Colour goes to the largest projects. Pin one to keep its colour",
+        "색은 가장 큰 프로젝트에 갑니다. 색을 유지하려면 고정하세요",
+    ),
+    (
+        "Colour goes to the most recently written projects. Pin one to keep its colour",
+        "색은 최근에 기록된 프로젝트에 갑니다. 색을 유지하려면 고정하세요",
+    ),
+    (
+        "{n} pinned, then the largest projects",
+        "{n}개 고정, 그다음 가장 큰 프로젝트",
+    ),
+    (
+        "{n} pinned, then the most recently written projects",
+        "{n}개 고정, 그다음 최근에 기록된 프로젝트",
+    ),
+    (
+        "Order by",
+        "정렬",
+    ),
+    (
+        "Order projects by",
+        "프로젝트 정렬",
+    ),
+    (
+        "Size",
+        "크기",
+    ),
+    (
+        "Last record",
+        "마지막 기록",
+    ),
+    (
+        "Unpin {name}",
+        "{name} 고정 해제",
+    ),
+    (
+        "Pin {name}",
+        "{name} 고정",
+    ),
+    (
+        "Written to in the last 30 days",
+        "최근 30일 안에 기록됨",
+    ),
+    (
+        "Archive",
+        "보관함",
+    ),
+    (
+        "{n} project with nothing new for over 30 days|{n} projects with nothing new for over 30 days",
+        "30일 넘게 새 기록이 없는 프로젝트 {n}개",
+    ),
+    (
+        "Find a project",
+        "프로젝트 찾기",
+    ),
+    (
+        "Pinning one brings it back into colour",
+        "고정하면 다시 색이 생깁니다",
+    ),
+    (
+        "Pin one to give it a colour on the map",
+        "고정하면 지도에서 색이 생깁니다",
+    ),
+    (
+        "No project matches",
+        "일치하는 프로젝트가 없습니다",
+    ),
+    (
+        "Pin {name} to give it a colour",
+        "{name}을(를) 고정해 색 주기",
+    ),
+    (
+        "Open {name}",
+        "{name} 열기",
+    ),
 ];

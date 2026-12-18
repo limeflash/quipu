@@ -306,4 +306,97 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Share a project", "プロジェクトを共有"),
     ("Join a share", "共有に参加"),
     ("No model can answer", "応答できるモデルがありません"),
+    // The memory map: groups, archive, pins and order
+    (
+        "{n} more project|{n} more projects",
+        "ほか {n} プロジェクト",
+    ),
+    (
+        "Archive, {n}",
+        "アーカイブ、{n}",
+    ),
+    (
+        "One dot is one record",
+        "1 点 = 1 件の記録",
+    ),
+    (
+        "One dot is {n} records",
+        "1 点 = {n} 件の記録",
+    ),
+    (
+        "Colour goes to the largest projects. Pin one to keep its colour",
+        "色は最も大きいプロジェクトに付きます。色を保つにはピン留めしてください",
+    ),
+    (
+        "Colour goes to the most recently written projects. Pin one to keep its colour",
+        "色は最近書かれたプロジェクトに付きます。色を保つにはピン留めしてください",
+    ),
+    (
+        "{n} pinned, then the largest projects",
+        "{n} 件をピン留め、残りは大きい順",
+    ),
+    (
+        "{n} pinned, then the most recently written projects",
+        "{n} 件をピン留め、残りは最近書かれた順",
+    ),
+    (
+        "Order by",
+        "並び順",
+    ),
+    (
+        "Order projects by",
+        "プロジェクトの並び順",
+    ),
+    (
+        "Size",
+        "サイズ",
+    ),
+    (
+        "Last record",
+        "最後の記録",
+    ),
+    (
+        "Unpin {name}",
+        "{name} のピン留めを外す",
+    ),
+    (
+        "Pin {name}",
+        "{name} をピン留め",
+    ),
+    (
+        "Written to in the last 30 days",
+        "過去 30 日に書き込みあり",
+    ),
+    (
+        "Archive",
+        "アーカイブ",
+    ),
+    (
+        "{n} project with nothing new for over 30 days|{n} projects with nothing new for over 30 days",
+        "30 日以上更新のない {n} プロジェクト",
+    ),
+    (
+        "Find a project",
+        "プロジェクトを探す",
+    ),
+    (
+        "Pinning one brings it back into colour",
+        "ピン留めすると再び色が付きます",
+    ),
+    (
+        "Pin one to give it a colour on the map",
+        "ピン留めするとマップで色が付きます",
+    ),
+    (
+        "No project matches",
+        "一致するプロジェクトがありません",
+    ),
+    (
+        "Pin {name} to give it a colour",
+        "{name} をピン留めして色を付ける",
+    ),
+    (
+        "Open {name}",
+        "{name} を開く",
+    ),
 ];

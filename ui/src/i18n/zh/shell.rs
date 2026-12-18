@@ -306,4 +306,97 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Share a project", "共享项目"),
     ("Join a share", "加入共享"),
     ("No model can answer", "没有能回答的模型"),
+    // The memory map: groups, archive, pins and order
+    (
+        "{n} more project|{n} more projects",
+        "另外 {n} 个项目",
+    ),
+    (
+        "Archive, {n}",
+        "归档，{n}",
+    ),
+    (
+        "One dot is one record",
+        "一个点代表一条记录",
+    ),
+    (
+        "One dot is {n} records",
+        "一个点代表 {n} 条记录",
+    ),
+    (
+        "Colour goes to the largest projects. Pin one to keep its colour",
+        "颜色给最大的项目。固定一个项目以保留它的颜色",
+    ),
+    (
+        "Colour goes to the most recently written projects. Pin one to keep its colour",
+        "颜色给最近写入的项目。固定一个项目以保留它的颜色",
+    ),
+    (
+        "{n} pinned, then the largest projects",
+        "已固定 {n} 个，其余按大小",
+    ),
+    (
+        "{n} pinned, then the most recently written projects",
+        "已固定 {n} 个，其余按最近写入",
+    ),
+    (
+        "Order by",
+        "排序",
+    ),
+    (
+        "Order projects by",
+        "项目排序",
+    ),
+    (
+        "Size",
+        "大小",
+    ),
+    (
+        "Last record",
+        "最后一条记录",
+    ),
+    (
+        "Unpin {name}",
+        "取消固定 {name}",
+    ),
+    (
+        "Pin {name}",
+        "固定 {name}",
+    ),
+    (
+        "Written to in the last 30 days",
+        "最近 30 天有写入",
+    ),
+    (
+        "Archive",
+        "归档",
+    ),
+    (
+        "{n} project with nothing new for over 30 days|{n} projects with nothing new for over 30 days",
+        "{n} 个项目超过 30 天没有新内容",
+    ),
+    (
+        "Find a project",
+        "查找项目",
+    ),
+    (
+        "Pinning one brings it back into colour",
+        "固定后会重新有颜色",
+    ),
+    (
+        "Pin one to give it a colour on the map",
+        "固定一个项目，让它在地图上有颜色",
+    ),
+    (
+        "No project matches",
+        "没有匹配的项目",
+    ),
+    (
+        "Pin {name} to give it a colour",
+        "固定 {name} 以给它颜色",
+    ),
+    (
+        "Open {name}",
+        "打开 {name}",
+    ),
 ];

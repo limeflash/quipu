@@ -16,18 +16,22 @@ use crate::fmt;
 use crate::i18n::{tf, tn, tr};
 
 const W: f64 = 780.0;
-const H: f64 = 160.0;
-/// The frame the dots sit in: from `TOP`, `BOX` high.
-const TOP: f64 = 44.5;
-const BOX: f64 = 109.0;
-const RADIUS: f64 = 10.0;
-/// The design's grid: a dot every 7 px, 14 to a column, 4 px wide.
+/// The grid: one dot every 7 px, a field 14 to 22 rows high.
 const PITCH: f64 = 7.0;
-const ROWS: usize = 14;
-/// A memory too big for that grid gets a finer one, down to this.
-const MIN_PITCH: f64 = 3.0;
-/// Space a segment keeps around its columns.
-const SEG_PAD: f64 = 12.0;
+const ROWS_MIN: usize = 14;
+const ROWS_MAX: usize = 22;
+const X0: f64 = 8.0;
+/// The width the dots may take.
+const ROOM: f64 = W - 16.0;
+/// The gaps before the grey block of the other projects and the archive.
+const GAP_TAIL: f64 = 10.0;
+const GAP_ARCH: f64 = 12.0;
+/// How many records one dot may stand for, the smallest that fits first.
+const PER_DOT: [usize; 9] = [1, 2, 3, 4, 5, 10, 20, 50, 100];
+/// Projects with nothing new for longer than this go to the archive.
+const ARCHIVE_DAYS: u32 = 30;
+/// At most this many projects are pinned.
+pub const MAX_PINS: usize = 4;
 const SCAN_MS: f64 = 1900.0;
 const RECOLOR_MS: f64 = 650.0;
 const PROJECT_COLORS: [&str; 9] = [
@@ -36,6 +40,9 @@ const PROJECT_COLORS: [&str; 9] = [
 ];
 const MACHINE_COLORS: [&str; 2] = ["#4C8DFF", "#FF8A3D"];
 const WHITE: &str = "#FFFFFF";
+/// The grey of the other projects, and of the archive.
+const TAIL_GREY: &str = "#7A7C84";
+const ARCH_GREY: &str = "#4A4C53";
 
 /// What the dots are colored by, and what the legend lists.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,6 +58,13 @@ const MODES: [(Mode, &str); 3] = [
     (Mode::Machine, "Machine"),
 ];
 
+/// Which projects get a color first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sort {
+    Size,
+    Recent,
+}
+
 /// One entry of a legend: the mode it belongs to and its place there.
 type Pick = (Mode, usize);
 
@@ -60,11 +74,15 @@ struct Dot {
     seg: usize,
     kind: usize,
     machine: usize,
-    /// Whole days since it was written.
+    /// Whole days since the newest record it stands for was written.
     day: u32,
-    /// Unix seconds.
+    /// Unix seconds, of the first record it stands for.
     written: f64,
+    /// Every record it stands for is out of date.
     old: bool,
+    /// Its project has a color of its own; or is in the archive.
+    top: bool,
+    arch: bool,
     /// Drawn at full strength: written this week, or one of the few older
     /// ones the design lights up, more of them the newer they are.
     lit: bool,
@@ -75,6 +93,16 @@ struct Dot {
     dx: f64,
     dy: f64,
     id: String,
+}
+
+/// One record, for the counts: they stay exact when a dot stands for many.
+struct Rec {
+    seg: usize,
+    kind: usize,
+    machine: usize,
+    day: u32,
+    written: f64,
+    old: bool,
 }
 
 struct Sweep {
@@ -89,13 +117,29 @@ struct Sweep {
 #[derive(Default)]
 struct Engine {
     dots: Vec<Dot>,
-    /// `(x, width)` of each project's segment.
-    segs: Vec<(f64, f64)>,
+    recs: Vec<Rec>,
+    /// `(x, width)` of each colored project's group.
+    groups: Vec<(f64, f64)>,
+    /// `(x, width)` of the grey block of the other projects, and of the archive.
+    tail: Option<(f64, f64)>,
+    arch: Option<(f64, f64)>,
+    /// From the leftmost to the rightmost dot of each project.
+    span: Vec<(f64, f64)>,
+    /// Project keys in the order they are drawn: the colored ones, the other
+    /// active ones, then the archive.
     projects: Vec<String>,
+    /// How many are colored, and where the archive begins.
+    top: usize,
+    arch_at: usize,
+    /// The palette place of each colored project.
+    colors: Vec<usize>,
+    /// Records per dot, rows, the field's height and the canvas's.
+    per_dot: usize,
+    fh: f64,
+    h: f64,
     kinds: Vec<String>,
     machines: Vec<String>,
-    pitch: f64,
-    /// Records left out because even the finest grid has no room for them.
+    /// Records left out because even the coarsest grid has no room for them.
     left_out: usize,
     mx: f64,
     my: f64,
@@ -144,110 +188,236 @@ fn reduced_motion() -> bool {
         .is_some_and(|m| m.matches())
 }
 
-fn project_color(i: usize) -> &'static str {
-    PROJECT_COLORS[i % PROJECT_COLORS.len()]
-}
-
 fn machine_color(i: usize) -> &'static str {
     MACHINE_COLORS[i % MACHINE_COLORS.len()]
 }
 
+/// What one project holds, for the order of the map.
+struct Stat {
+    n: usize,
+    /// Days since its newest record.
+    days: u32,
+}
+
 impl Engine {
-    /// Lays the records out as the design does: a segment per project, its
-    /// records down columns, oldest first.
-    fn new(map: api::Map) -> Engine {
+    /// Lays the records out as the design does. The pinned projects and the
+    /// largest (or most recently written) active ones get a color and a
+    /// group each; the other active projects share one grey block, and those
+    /// with nothing new for 30 days the archive block after it. One dot
+    /// stands for as few records as lets everything fit.
+    fn new(map: api::Map, sort: Sort, pins: &[String], palette: &mut Vec<(String, usize)>) -> Engine {
         let today = now() / 1000.0;
-        let mut per_project = vec![0usize; map.projects.len()];
-        for dot in &map.dots {
-            if let Some(n) = per_project.get_mut(dot.0) {
-                *n += 1;
+        let day_of = |written: f64| ((today - written) / 86_400.0).max(0.0) as u32;
+        let len = map.projects.len();
+        let mut stats: Vec<Stat> = (0..len).map(|_| Stat { n: 0, days: u32::MAX }).collect();
+        for d in &map.dots {
+            if let Some(s) = stats.get_mut(d.0) {
+                s.n += 1;
+                s.days = s.days.min(day_of(d.3));
             }
         }
-        // The design's grid when everything fits in it, else the finest one
-        // that holds everything, else the finest one and only the newest.
-        let width = |pitch: f64, rows: usize, counts: &[usize]| -> f64 {
-            counts
-                .iter()
-                .map(|&n| n.div_ceil(rows) as f64 * pitch + SEG_PAD)
-                .sum()
-        };
-        let rows_at = |pitch: f64| {
-            if pitch == PITCH {
-                ROWS
-            } else {
-                (ROWS as f64 * PITCH / pitch) as usize
+        let by = |a: &usize, b: &usize| {
+            let (x, y) = (&stats[*a], &stats[*b]);
+            match sort {
+                Sort::Size => y.n.cmp(&x.n).then(x.days.cmp(&y.days)),
+                Sort::Recent => x.days.cmp(&y.days).then(y.n.cmp(&x.n)),
             }
+            .then(a.cmp(b))
         };
-        let mut pitch = PITCH;
-        while pitch > MIN_PITCH && width(pitch, rows_at(pitch), &per_project) > W {
-            pitch -= 1.0;
+        let pinned: Vec<usize> = pins
+            .iter()
+            .filter_map(|key| map.projects.iter().position(|p| p == key))
+            .filter(|&i| stats[i].n > 0)
+            .collect();
+        let rest = (0..len).filter(|i| stats[*i].n > 0 && !pinned.contains(i));
+        let (mut active, mut archived): (Vec<usize>, Vec<usize>) =
+            rest.partition(|&i| stats[i].days <= ARCHIVE_DAYS);
+        active.sort_by(by);
+        archived.sort_by(by);
+        let all = pinned.len() + active.len() + archived.len();
+        let slots = if all <= 9 { 9 } else { 8 };
+        let take = (slots as usize).saturating_sub(pinned.len()).min(active.len());
+        let colored: Vec<usize> = pinned.iter().copied().chain(active[..take].iter().copied()).collect();
+        let tail: Vec<usize> = active[take..].to_vec();
+        let order: Vec<usize> = colored
+            .iter()
+            .chain(&tail)
+            .chain(&archived)
+            .copied()
+            .collect();
+        let (top, arch_at) = (colored.len(), colored.len() + tail.len());
+
+        // A project keeps its color while it stays colored.
+        let mut used = Vec::new();
+        let mut colors = vec![usize::MAX; top];
+        for (i, &p) in colored.iter().enumerate() {
+            let key = &map.projects[p];
+            if let Some(&(_, c)) = palette.iter().find(|(k, _)| k == key)
+                && !used.contains(&c)
+            {
+                colors[i] = c;
+                used.push(c);
+            }
         }
-        let rows = rows_at(pitch);
-        let mut shown = per_project.clone();
-        while width(pitch, rows, &shown) > W {
-            let Some(biggest) = shown.iter_mut().max() else {
-                break;
-            };
-            if *biggest <= rows {
-                break;
+        for (i, &p) in colored.iter().enumerate() {
+            if colors[i] == usize::MAX {
+                let c = (0..).find(|c| !used.contains(c)).unwrap_or(0);
+                colors[i] = c;
+                used.push(c);
+                let key = map.projects[p].clone();
+                palette.retain(|(k, _)| *k != key);
+                palette.push((key, c));
             }
-            *biggest -= rows;
         }
 
-        let mut segs = Vec::with_capacity(shown.len());
-        let mut x = 0.0;
-        for &n in &shown {
-            let w = n.div_ceil(rows) as f64 * pitch + SEG_PAD;
-            segs.push((x, w));
-            x += w;
-        }
-        // Of a project that does not fit whole, the oldest are left out.
-        let mut skip: Vec<usize> = per_project
+        // The coarsest grid that is still fine enough: the fewest records
+        // per dot, then the fewest rows.
+        let fits = |k: usize, rows: usize| {
+            let col = |n: usize| n.div_ceil(rows) as f64 * PITCH;
+            let mut w: f64 = colored.iter().map(|&p| col(stats[p].n.div_ceil(k)) + 6.0).sum();
+            let tail_n: usize = tail.iter().map(|&p| stats[p].n.div_ceil(k)).sum();
+            let arch_n: usize = archived.iter().map(|&p| stats[p].n.div_ceil(k)).sum();
+            if tail_n > 0 {
+                w += GAP_TAIL - 6.0 + col(tail_n) + 6.0;
+            }
+            if arch_n > 0 {
+                w += GAP_ARCH - 6.0 + col(arch_n);
+            }
+            w <= ROOM
+        };
+        let (per_dot, rows) = PER_DOT
             .iter()
-            .zip(&shown)
-            .map(|(all, kept)| all - kept)
-            .collect();
-        let left_out = skip.iter().sum();
-        let mut placed = vec![0usize; shown.len()];
-        let mut dots = Vec::with_capacity(map.dots.len());
-        for (seg, kind, machine, written, flags, id) in map.dots {
-            if seg >= shown.len() {
-                continue;
-            }
-            if skip[seg] > 0 {
-                skip[seg] -= 1;
-                continue;
-            }
-            let j = placed[seg];
-            placed[seg] += 1;
-            let day = ((today - written) / 86_400.0).max(0.0) as u32;
-            let age = (j as f64 / shown[seg].max(1) as f64).min(1.0);
-            let mut rnd = Rnd(u64::from_str_radix(&id, 16).unwrap_or(77) % 2_147_483_646 + 1);
-            rnd.next();
-            dots.push(Dot {
-                x: segs[seg].0 + SEG_PAD / 2.0 + (j / rows) as f64 * pitch + pitch / 2.0,
-                y: 50.0 + (j % rows) as f64 * pitch + pitch / 2.0,
-                seg,
-                kind,
-                machine,
-                day,
-                written,
-                old: flags & 1 != 0,
-                lit: day < 7 || rnd.next() < 0.04 + 0.22 * age * age,
-                k: 1.0,
-                speed: 0.06 + rnd.next() * 0.14,
-                dx: rnd.next() * 44.0 - 12.0,
-                dy: -(18.0 + rnd.next() * 34.0),
-                id,
-            });
+            .find_map(|&k| (ROWS_MIN..=ROWS_MAX).find(|&r| fits(k, r)).map(|r| (k, r)))
+            .unwrap_or((PER_DOT[PER_DOT.len() - 1], ROWS_MAX));
+
+        // Each project's records, oldest first, by its place on the map.
+        let mut seg_of = vec![usize::MAX; len];
+        for (seg, &p) in order.iter().enumerate() {
+            seg_of[p] = seg;
         }
+        let mut own: Vec<Vec<usize>> = vec![Vec::new(); order.len()];
+        for (n, d) in map.dots.iter().enumerate() {
+            if let Some(&seg) = seg_of.get(d.0).filter(|s| **s != usize::MAX) {
+                own[seg].push(n);
+            }
+        }
+        let recs: Vec<Rec> = map
+            .dots
+            .iter()
+            .filter_map(|d| {
+                let seg = *seg_of.get(d.0).filter(|s| **s != usize::MAX)?;
+                Some(Rec {
+                    seg,
+                    kind: d.1,
+                    machine: d.2,
+                    day: day_of(d.3),
+                    written: d.3,
+                    old: d.4 & 1 != 0,
+                })
+            })
+            .collect();
+
+        let mut dots = Vec::with_capacity(map.dots.len().div_ceil(per_dot));
+        let mut groups = Vec::with_capacity(top);
+        let mut span = Vec::with_capacity(order.len());
+        let (mut tail_box, mut arch_box) = (None::<(f64, f64)>, None::<(f64, f64)>);
+        let (mut x, mut bx, mut t) = (X0, X0, 0usize);
+        let mut left_out = 0;
+        for (seg, records) in own.iter().enumerate() {
+            let is_top = seg < top;
+            let is_arch = seg >= arch_at;
+            if seg == top && !tail.is_empty() {
+                x += GAP_TAIL - 6.0;
+                bx = x;
+                t = 0;
+                tail_box = Some((bx, 0.0));
+            }
+            if seg == arch_at && !archived.is_empty() {
+                if let Some(b) = tail_box.as_mut() {
+                    b.1 = t.div_ceil(rows) as f64 * PITCH;
+                    x = b.0 + b.1 + GAP_ARCH;
+                } else {
+                    x += GAP_ARCH - 6.0;
+                }
+                bx = x;
+                t = 0;
+                arch_box = Some((bx, 0.0));
+            }
+            let n = records.len();
+            let nd = n.div_ceil(per_dot);
+            let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
+            for j in 0..nd {
+                let chunk = &records[j * per_dot..((j + 1) * per_dot).min(n)];
+                let first = &map.dots[chunk[0]];
+                let newest = chunk.iter().map(|&r| map.dots[r].3).fold(0.0, f64::max);
+                let pos = if is_top {
+                    j
+                } else {
+                    t += 1;
+                    t - 1
+                };
+                let (col, row) = (pos / rows, pos % rows);
+                let dx = if is_top { x } else { bx } + col as f64 * PITCH + 3.5;
+                if dx > W - 4.0 {
+                    left_out += chunk.len();
+                    continue;
+                }
+                let day = day_of(newest);
+                let age = (j as f64 / nd.max(1) as f64).min(1.0);
+                let mut rnd =
+                    Rnd(u64::from_str_radix(&first.5, 16).unwrap_or(77) % 2_147_483_646 + 1);
+                rnd.next();
+                x0 = x0.min(dx - 3.5);
+                x1 = x1.max(dx + 3.5);
+                dots.push(Dot {
+                    x: dx,
+                    y: 9.0 + row as f64 * PITCH + 3.5,
+                    seg,
+                    kind: first.1,
+                    machine: first.2,
+                    day,
+                    written: first.3,
+                    old: chunk.iter().all(|&r| map.dots[r].4 & 1 != 0),
+                    top: is_top,
+                    arch: is_arch,
+                    lit: !is_arch && (day < 7 || rnd.next() < 0.04 + 0.22 * age * age),
+                    k: 1.0,
+                    speed: 0.06 + rnd.next() * 0.14,
+                    dx: rnd.next() * 44.0 - 12.0,
+                    dy: -(18.0 + rnd.next() * 34.0),
+                    id: first.5.clone(),
+                });
+            }
+            span.push((x0, x1));
+            if is_top {
+                let w = nd.div_ceil(rows) as f64 * PITCH;
+                groups.push((x, w));
+                x += w + 6.0;
+            }
+        }
+        let last = t.div_ceil(rows) as f64 * PITCH;
+        if let Some(b) = arch_box.as_mut() {
+            b.1 = last;
+        } else if let Some(b) = tail_box.as_mut().filter(|b| b.1 == 0.0) {
+            b.1 = last;
+        }
+        let fh = rows as f64 * PITCH + 18.0;
         Engine {
             dots,
-            segs,
-            projects: map.projects,
+            recs,
+            groups,
+            tail: tail_box,
+            arch: arch_box,
+            span,
+            projects: order.iter().map(|&p| map.projects[p].clone()).collect(),
+            top,
+            arch_at,
+            colors,
+            per_dot,
+            fh,
+            h: fh + 32.0,
             kinds: map.kinds,
             machines: map.machines,
-            pitch,
             left_out,
             mx: -999.0,
             my: -999.0,
@@ -255,9 +425,29 @@ impl Engine {
         }
     }
 
+    /// The color of a project: its own when it has one, else the grey of
+    /// the other projects or of the archive.
+    fn project_color(&self, seg: usize) -> &'static str {
+        if seg < self.top {
+            PROJECT_COLORS[self.colors.get(seg).copied().unwrap_or(seg) % PROJECT_COLORS.len()]
+        } else if seg >= self.arch_at {
+            ARCH_GREY
+        } else {
+            TAIL_GREY
+        }
+    }
+
     fn color(&self, dot: &Dot, mode: Mode) -> &'static str {
         match mode {
-            Mode::Project => project_color(dot.seg),
+            Mode::Project if dot.top => self.project_color(dot.seg),
+            // Neighbouring grey projects alternate two greys, so where one
+            // ends and the next begins still shows.
+            Mode::Project if dot.arch => {
+                if dot.seg % 2 == 1 { "#3E4046" } else { "#4C4E55" }
+            }
+            Mode::Project => {
+                if dot.seg % 2 == 1 { "#55575E" } else { TAIL_GREY }
+            }
             Mode::Kind => fmt::kind_color(self.kinds.get(dot.kind).map_or("", String::as_str)),
             Mode::Machine => machine_color(dot.machine),
         }
@@ -271,7 +461,7 @@ impl Engine {
         }
     }
 
-    /// How many dots each entry of a legend has, and how many dots there are
+    /// How many records each entry of a legend has, and how many there are
     /// with and without the rewind: `(per entry, visible, all)`.
     fn counts(&self, mode: Mode, rewind: u32, hide_old: bool) -> (Vec<usize>, usize, usize) {
         let len = match mode {
@@ -281,19 +471,19 @@ impl Engine {
         };
         let mut per = vec![0usize; len];
         let (mut visible, mut all) = (0, 0);
-        for d in &self.dots {
-            if d.old && hide_old {
+        for r in &self.recs {
+            if r.old && hide_old {
                 continue;
             }
             all += 1;
-            if d.day < rewind {
+            if r.day < rewind {
                 continue;
             }
             visible += 1;
             let at = match mode {
-                Mode::Project => d.seg,
-                Mode::Kind => d.kind,
-                Mode::Machine => d.machine,
+                Mode::Project => r.seg,
+                Mode::Kind => r.kind,
+                Mode::Machine => r.machine,
             };
             if let Some(n) = per.get_mut(at) {
                 *n += 1;
@@ -318,6 +508,24 @@ fn shape(c: &CanvasRenderingContext2d, x: f64, y: f64, w: f64, h: f64, left: f64
     c.close_path();
 }
 
+/// `text` cut with an ellipsis to fit `width`, or nothing when too little
+/// of it would be left.
+fn fit(c: &CanvasRenderingContext2d, text: &str, width: f64) -> String {
+    let w = |t: &str| c.measure_text(t).map_or(0.0, |m| m.width());
+    if w(text) <= width {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while chars.len() > 1 && w(&format!("{}…", chars.iter().collect::<String>())) > width {
+        chars.pop();
+    }
+    if chars.len() > 2 {
+        format!("{}…", chars.iter().collect::<String>())
+    } else {
+        String::new()
+    }
+}
+
 /// One frame, as the design's `frame`. Says whether anything is still
 /// moving, so that a still map is not drawn again.
 #[allow(clippy::too_many_arguments)]
@@ -330,8 +538,9 @@ fn draw(
     empty: bool,
 ) -> bool {
     let t = now();
+    let (fh, h) = (e.fh.max(116.0), e.h.max(148.0));
     let _ = c.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-    c.clear_rect(0.0, 0.0, W, H);
+    c.clear_rect(0.0, 0.0, W, h);
     let mut beam = f64::INFINITY;
     if let Some(sw) = &e.sweep {
         let q = (t - sw.t0) / sw.dur;
@@ -345,8 +554,9 @@ fn draw(
     let hiding = e.sweep.as_ref().is_some_and(|sw| sw.hide);
     let recolor_from = e.sweep.as_ref().filter(|sw| !sw.hide).map(|sw| sw.from);
     let sweeping = e.sweep.is_some();
+    let by_project = stamp.mode == Mode::Project;
 
-    shape(c, 0.5, TOP, W - 1.0, BOX, RADIUS, RADIUS);
+    shape(c, 0.5, 0.5, W - 1.0, fh, 10.0, 10.0);
     c.set_fill_style_str("#121316");
     c.fill();
     c.set_stroke_style_str("#232428");
@@ -355,58 +565,21 @@ fn draw(
     if empty {
         return false;
     }
-
-    c.save();
-    if hiding {
-        c.begin_path();
-        c.rect(0.0, 0.0, beam.min(W), H);
-        c.clip();
-    }
-    let last = e.segs.len().saturating_sub(1);
-    for (i, &(x, w)) in e.segs.iter().enumerate() {
-        let on = act == Some((Mode::Project, i));
-        let dim = act.is_some() && !on;
-        let color = if stamp.mode == Mode::Project {
-            project_color(i)
-        } else {
-            "#6B6C73"
-        };
-        // The outer frame is round: so is the segment that touches an end.
-        let at_end = i == last && x + w >= W - 0.5;
-        shape(
-            c,
-            x + 0.5,
-            TOP,
-            if at_end { w - 1.0 } else { w },
-            BOX,
-            if i == 0 { RADIUS } else { 0.0 },
-            if at_end { RADIUS } else { 0.0 },
-        );
-        c.set_global_alpha(if on { 0.16 } else { 0.07 } * if dim { 0.4 } else { 1.0 });
-        c.set_fill_style_str(color);
+    // The project pointed at: its index among the projects, if any.
+    let act_p = match act {
+        Some((Mode::Project, i)) => Some(i),
+        _ => None,
+    };
+    if let Some(i) = act_p.filter(|&i| i < e.top && !hiding)
+        && let Some(&(gx, gw)) = e.groups.get(i)
+    {
+        c.set_global_alpha(0.1);
+        c.set_fill_style_str(if by_project { e.project_color(i) } else { WHITE });
+        shape(c, gx - 3.0, 5.0, gw + 6.0, fh - 10.0, 6.0, 6.0);
         c.fill();
-        c.set_global_alpha(if dim {
-            0.2
-        } else if on {
-            1.0
-        } else {
-            0.6
-        });
-        c.set_stroke_style_str(color);
-        c.set_shadow_color(color);
-        c.set_shadow_blur(if dim {
-            0.0
-        } else if on {
-            18.0
-        } else {
-            7.0
-        });
-        c.stroke();
-        c.set_shadow_blur(0.0);
+        c.set_global_alpha(1.0);
     }
-    c.restore();
 
-    let base = (e.pitch - 3.0).max(2.0);
     let (mx, my) = (e.mx, e.my);
     let mut moving = sweeping;
     for n in 0..e.dots.len() {
@@ -429,7 +602,7 @@ fn draw(
         let settled = (k - target).abs() < 0.002;
         let k = if settled { target } else { k };
         moving |= !settled;
-        let (x0, y0, old, lit, dx, dy) = (d.x, d.y, d.old, d.lit, d.dx, d.dy);
+        let (x0, y0, old, lit, dx, dy, seg, arch) = (d.x, d.y, d.old, d.lit, d.dx, d.dy, d.seg, d.arch);
         let matched = act.is_none_or(|pick| Engine::matches(d, pick));
         e.dots[n].k = k;
         if k < 0.02 {
@@ -445,14 +618,14 @@ fn draw(
         if !matched {
             a *= 0.2;
         }
-        let (mut x, mut y, mut s) = (x0, y0, base);
+        let (mut x, mut y, mut s) = (x0, y0, 4.0);
         // Dots near the pointer swell, brighten and lean away from it.
         let (ox, oy) = (x - mx, y - my);
         let q2 = ox * ox + oy * oy;
         if q2 < 2500.0 {
             let dist = q2.sqrt().max(1.0);
             let f = 1.0 - dist / 50.0;
-            s += f * f * base;
+            s += f * f * 4.0;
             a = (a + f * 0.7).min(1.0);
             x += ox / dist * f * 5.0;
             y += oy / dist * f * 5.0;
@@ -463,6 +636,12 @@ fn draw(
                 color = WHITE;
             }
             a = a.max(f);
+        }
+        // A grey project pointed at shows in white; the archive stays quiet.
+        if by_project && act_p.is_some_and(|i| i >= e.top && i == seg) {
+            color = WHITE;
+        } else if by_project && arch {
+            a *= 0.7;
         }
         if k < 1.0 {
             if old {
@@ -476,7 +655,7 @@ fn draw(
         }
         if stamp.dot == Some(n) {
             a = 1.0;
-            s = base + 5.0;
+            s = 9.0;
         }
         c.set_global_alpha(a);
         if old && k > 0.98 {
@@ -486,12 +665,91 @@ fn draw(
         } else {
             c.set_fill_style_str(color);
             c.fill_rect(x - s / 2.0, y - s / 2.0, s, s);
-            if a > 0.8 {
-                c.set_global_alpha(a * 0.16);
-                c.fill_rect(x - s, y - s, s * 2.0, s * 2.0);
-            }
         }
     }
+    c.set_global_alpha(1.0);
+
+    // The ruler under the field: a colored tick and a name per colored
+    // project, one quiet tick for the others and one for the archive.
+    c.save();
+    if hiding {
+        c.begin_path();
+        c.rect(0.0, 0.0, beam.min(W), h);
+        c.clip();
+    }
+    const FG: &str = "#F2F2F3";
+    const T2: &str = "#9A9BA1";
+    const T3: &str = "#85868C";
+    c.set_font("500 11px 'Geist Mono', ui-monospace, monospace");
+    c.set_text_baseline("alphabetic");
+    let width = |t: &str| c.measure_text(t).map_or(0.0, |m| m.width());
+    for (i, &(gx, gw)) in e.groups.iter().enumerate() {
+        let on = act_p == Some(i);
+        c.set_global_alpha(if act_p.is_some() && !on { 0.3 } else { 1.0 });
+        c.set_fill_style_str(if by_project { e.project_color(i) } else { T3 });
+        c.fill_rect(gx, fh + 8.0, gw, 2.0);
+        let name = fmt::project(e.projects.get(i).map_or("", String::as_str));
+        let nw = width(&name);
+        if on {
+            c.set_fill_style_str(FG);
+            let _ = c.fill_text(&name, gx.min(W - 8.0 - nw), fh + 26.0);
+        } else if act_p.is_none() && nw <= gw - 2.0 {
+            c.set_fill_style_str(T2);
+            let _ = c.fill_text(&name, gx, fh + 26.0);
+        }
+    }
+    let block = |b: Option<(f64, f64)>, from: usize, to: usize, label: String, alpha: f64, room: f64| {
+        let Some((bx, bw)) = b else {
+            return;
+        };
+        let inside = act_p.filter(|&i| i >= from && i < to);
+        c.set_global_alpha(if act_p.is_some() && inside.is_none() { 0.3 } else { alpha });
+        c.set_fill_style_str(T3);
+        c.fill_rect(bx, fh + 8.0, bw, 2.0);
+        if let Some(i) = inside {
+            let (s0, s1) = e.span.get(i).copied().unwrap_or((bx, bx));
+            let name = fmt::project(e.projects.get(i).map_or("", String::as_str));
+            let nw = width(&name);
+            c.set_global_alpha(1.0);
+            c.set_fill_style_str(FG);
+            if s1 > s0 {
+                c.fill_rect(s0, fh + 7.0, (s1 - s0).max(4.0), 3.0);
+            }
+            let _ = c.fill_text(&name, s0.min(W - 8.0 - nw).max(8.0), fh + 26.0);
+        } else if act_p.is_none() {
+            // Near the right edge the name moves left to stay whole.
+            let start = bx.min(W - 8.0 - width(&label)).max(0.0);
+            let label = fit(c, &label, room.min(W - 8.0 - start).max(0.0));
+            c.set_global_alpha(alpha);
+            c.set_fill_style_str(T3);
+            if !label.is_empty() {
+                let _ = c.fill_text(&label, start, fh + 26.0);
+            }
+        }
+    };
+    let (top, arch_at, all) = (e.top, e.arch_at, e.projects.len());
+    let arch_label = tf("Archive, {n}", &[("n", (all - arch_at).to_string())]);
+    // The archive's name takes the room it needs at the right; the other
+    // projects' name gets what is left before it.
+    let arch_from = e.arch.map_or(W, |(bx, _)| bx.min(W - 8.0 - width(&arch_label)));
+    let tail_room = e.tail.map_or(0.0, |(bx, _)| arch_from - bx - 12.0);
+    block(
+        e.tail,
+        top,
+        arch_at,
+        tn("{n} more project|{n} more projects", (arch_at - top) as u64),
+        1.0,
+        tail_room,
+    );
+    block(
+        e.arch,
+        arch_at,
+        all,
+        arch_label,
+        0.7,
+        W,
+    );
+    c.restore();
     c.set_global_alpha(1.0);
     moving
 }
@@ -514,6 +772,26 @@ pub fn MemoryMap() -> impl IntoView {
     // Rises when new dots are in the engine, for what is worked out from them.
     let loaded = RwSignal::new(0u32);
     let failed = RwSignal::new(None::<api::Failure>);
+    // The order of the projects and the pinned ones, kept for this space.
+    let space = shared
+        .status
+        .with_untracked(|s| s.as_ref().and_then(|s| s.as_ref().ok()).map(|s| s.space.clone()))
+        .unwrap_or_default();
+    let sort = RwSignal::new(if saved(&format!("quipu.map.sort.{space}")).as_deref() == Some("recent") {
+        Sort::Recent
+    } else {
+        Sort::Size
+    });
+    let pins = RwSignal::new(
+        saved(&format!("quipu.map.pins.{space}"))
+            .map(|v| v.split('\n').filter(|p| !p.is_empty()).map(str::to_string).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    );
+    let raw = StoredValue::new_local(None::<api::Map>);
+    let palette = StoredValue::new_local(Vec::<(String, usize)>::new());
+    // Which list under the legend is open: the other projects or the archive.
+    let list_open = RwSignal::new(None::<bool>);
+    let list_q = RwSignal::new(String::new());
     let counter = StoredValue::new_local(None::<IntervalHandle>);
 
     let stop_counter = move || {
@@ -561,7 +839,11 @@ pub fn MemoryMap() -> impl IntoView {
             match api::get::<api::Map>("/api/map").await {
                 Ok(map) => {
                     failed.set(None);
-                    engine.set_value(Engine::new(map));
+                    raw.set_value(Some(map.clone()));
+                    let fresh = palette.try_update_value(|p| {
+                        Engine::new(map, sort.get_untracked(), &pins.get_untracked(), p)
+                    });
+                    engine.set_value(fresh.unwrap_or_default());
                     hover.set(None);
                     // A record's card can send the reader here to see where
                     // its project sits.
@@ -599,9 +881,13 @@ pub fn MemoryMap() -> impl IntoView {
         }
         if let Some(cv) = canvas.get_untracked() {
             let dpr = window().device_pixel_ratio().max(1.0);
-            if f64::from(cv.width()) != (W * dpr).round() {
+            let h = engine.with_value(|e| e.h.max(148.0));
+            if f64::from(cv.width()) != (W * dpr).round()
+                || f64::from(cv.height()) != (h * dpr).round()
+            {
                 cv.set_width((W * dpr).round() as u32);
-                cv.set_height((H * dpr).round() as u32);
+                let h = engine.with_value(|e| e.h.max(148.0));
+                cv.set_height((h * dpr).round() as u32);
                 engine.update_value(|e| e.drawn = None);
             }
             let context = cv
@@ -646,7 +932,7 @@ pub fn MemoryMap() -> impl IntoView {
         engine.with_value(|e| match pick.0 {
             Mode::Project => (
                 fmt::project(e.projects.get(pick.1).map_or("", String::as_str)),
-                project_color(pick.1),
+                e.project_color(pick.1),
             ),
             Mode::Kind => {
                 let kind = e.kinds.get(pick.1).map_or("", String::as_str);
@@ -667,7 +953,69 @@ pub fn MemoryMap() -> impl IntoView {
     };
     let out_of_date = move || {
         loaded.track();
-        engine.with_value(|e| e.dots.iter().filter(|d| d.old).count())
+        engine.with_value(|e| e.recs.iter().filter(|r| r.old).count())
+    };
+    let space_v = StoredValue::new(space.clone());
+    // The map laid out again for a new order or new pins, without a scan;
+    // the project in focus stays in focus.
+    let rebuild = move || {
+        let Some(map) = raw.get_value() else {
+            return;
+        };
+        let key = focus.get_untracked().and_then(|(m, i)| {
+            (m == Mode::Project)
+                .then(|| engine.with_value(|e| e.projects.get(i).cloned()))
+                .flatten()
+        });
+        let fresh = palette
+            .try_update_value(|p| Engine::new(map, sort.get_untracked(), &pins.get_untracked(), p))
+            .unwrap_or_default();
+        engine.update_value(|e| {
+            let (sweep, mx, my) = (e.sweep.take(), e.mx, e.my);
+            *e = fresh;
+            (e.sweep, e.mx, e.my) = (sweep, mx, my);
+        });
+        hover.set(None);
+        dot.set(None);
+        if let Some(key) = key {
+            let at = engine.with_value(|e| e.projects.iter().position(|p| *p == key));
+            focus.set(at.map(|i| (Mode::Project, i)));
+        }
+        loaded.update(|n| *n += 1);
+    };
+    let pin = move |key: String| {
+        let mut now_pinned = pins.get_untracked();
+        if let Some(at) = now_pinned.iter().position(|p| *p == key) {
+            now_pinned.remove(at);
+        } else if now_pinned.len() < MAX_PINS {
+            now_pinned.push(key);
+        } else {
+            return;
+        }
+        store(&format!("quipu.map.pins.{}", space_v.get_value()), &now_pinned.join("\n"));
+        pins.set(now_pinned);
+        rebuild();
+    };
+    let set_sort = move |next: Sort| {
+        if sort.get_untracked() == next {
+            return;
+        }
+        store(
+            &format!("quipu.map.sort.{}", space_v.get_value()),
+            if next == Sort::Recent { "recent" } else { "size" },
+        );
+        sort.set(next);
+        rebuild();
+    };
+    let open_project = move |seg: usize| {
+        let key = engine.with_value(|e| e.projects.get(seg).cloned());
+        if let Some(key) = key.filter(|k| k != "@user") {
+            shared.query.set(String::new());
+            shared.project.set(Some(key));
+            shared.go(Screen::Records);
+        } else {
+            shared.go(Screen::User);
+        }
     };
 
     // The line under the number: `(swatch, lead, lead color, text, mono)`.
@@ -810,20 +1158,24 @@ pub fn MemoryMap() -> impl IntoView {
         };
         let r = cv.get_bounding_client_rect();
         let mx = (f64::from(ev.client_x()) - r.left()) * W / r.width();
-        let my = (f64::from(ev.client_y()) - r.top()) * H / r.height();
+        let h = engine.with_value(|e| e.h.max(148.0));
+        let my = (f64::from(ev.client_y()) - r.top()) * h / r.height();
         let (found_dot, found_seg) = engine
             .try_update_value(|e| {
                 (e.mx, e.my) = (mx, my);
-                if !(my > 44.0 && my < 154.0) || scanning.get_untracked() || e.dots.is_empty() {
+                if !(my > 0.0 && my < e.h) || scanning.get_untracked() || e.dots.is_empty() {
                     return (None, None);
                 }
-                let seg = e.segs.iter().position(|&(x, w)| mx >= x && mx < x + w);
+                let group = e
+                    .groups
+                    .iter()
+                    .position(|&(x, w)| mx >= x - 3.0 && mx < x + w + 3.0);
                 // Outside the project coloring a dot is the only thing to
                 // point at, so the nearest one counts across the whole gap.
                 let mut best = if mode.get_untracked() == Mode::Project {
                     30.0
                 } else {
-                    e.pitch * e.pitch
+                    PITCH * PITCH
                 };
                 let mut nearest = None;
                 for (n, d) in e.dots.iter().enumerate() {
@@ -836,6 +1188,7 @@ pub fn MemoryMap() -> impl IntoView {
                         nearest = Some(n);
                     }
                 }
+                let seg = nearest.map(|n| e.dots[n].seg).or(group);
                 (nearest, seg)
             })
             .unwrap_or((None, None));
@@ -891,14 +1244,115 @@ pub fn MemoryMap() -> impl IntoView {
     };
     let open_focus = move |_| {
         if let Some((Mode::Project, i)) = focus.get_untracked() {
-            let key = engine.with_value(|e| e.projects.get(i).cloned());
-            if let Some(key) = key.filter(|k| k != "@user") {
-                shared.query.set(String::new());
-                shared.project.set(Some(key));
-                shared.go(Screen::Records);
-            } else {
-                shared.go(Screen::User);
-            }
+            open_project(i);
+        }
+    };
+    // The list behind "N more projects" or "Archive": a search, and each
+    // project with when it was last written, its records, a pin and a way
+    // to its records.
+    let project_list = move |range: std::ops::Range<usize>, is_arch: bool| {
+        let rows = move || {
+            loaded.track();
+            let q = list_q.get().trim().to_lowercase();
+            let per = counts().0;
+            engine.with_value(|e| {
+                range
+                    .clone()
+                    .filter_map(|i| {
+                        let name = fmt::project(e.projects.get(i).map_or("", String::as_str));
+                        if !q.is_empty() && !name.to_lowercase().contains(&q) {
+                            return None;
+                        }
+                        let last = e
+                            .recs
+                            .iter()
+                            .filter(|r| r.seg == i)
+                            .map(|r| r.written)
+                            .fold(0.0, f64::max);
+                        Some((i, name, e.projects[i].clone(), fmt::ago(&iso(last)), per.get(i).copied().unwrap_or(0)))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        view! {
+            <div style="display: flex; flex-direction: column; gap: 8px; margin: 4px 0 0; padding: 12px; border-radius: 10px; background: #0E0F11">
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+                    <span style="flex: 1; min-width: 200px; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid #303136; background: #17181B">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: #85868C; flex: none"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+                        <input
+                            prop:value=move || list_q.get()
+                            on:input=move |ev| list_q.set(event_target_value(&ev))
+                            placeholder=tr("Find a project")
+                            aria-label=tr("Find a project")
+                            spellcheck="false"
+                            style="flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: #F2F2F3; font: inherit"
+                        />
+                    </span>
+                    <span class="t3" style="font-size: 12px">
+                        {if is_arch { tr("Pinning one brings it back into colour") } else { tr("Pin one to give it a colour on the map") }}
+                    </span>
+                </div>
+                {move || {
+                    let rows = rows();
+                    if rows.is_empty() {
+                        return view! { <span class="t2" style="padding: 4px 0">{tr("No project matches")}</span> }.into_any();
+                    }
+                    view! {
+                        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; max-height: 256px; overflow: auto">
+                            {rows
+                                .into_iter()
+                                .map(|(i, name, key, last, n)| {
+                                    let pick = (Mode::Project, i);
+                                    let on = move || act() == Some(pick);
+                                    let pin_label = tf("Pin {name} to give it a colour", &[("name", name.clone())]);
+                                    let open_label = tf("Open {name}", &[("name", name.clone())]);
+                                    view! {
+                                        <div class="lg" style="position: relative; min-width: 0">
+                                            <button
+                                                type="button"
+                                                on:mouseenter=move |_| hover.set(Some(pick))
+                                                on:mouseleave=move |_| hover.set(None)
+                                                on:click=move |_| toggle(pick)
+                                                style=move || format!(
+                                                    "display: grid; grid-template-columns: minmax(0, 1fr) auto 40px; gap: 12px; align-items: center; width: 100%; height: 32px; padding: 0 76px 0 10px; border-radius: 6px; transition: background .15s; background: {}",
+                                                    if on() { "#232428" } else { "transparent" },
+                                                )
+                                            >
+                                                <span style=move || format!(
+                                                    "overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; color: {}",
+                                                    if on() { "#F2F2F3" } else { "#C9CACE" },
+                                                )>{name}</span>
+                                                <span class="t3" style="font-size: 12px; white-space: nowrap">{last}</span>
+                                                <span class="t3" style="font-size: 12px; text-align: right; font-variant-numeric: tabular-nums">{fmt::count(n as u64)}</span>
+                                            </button>
+                                            <span style="position: absolute; right: 4px; top: 2px; display: flex; gap: 2px">
+                                                <button
+                                                    type="button"
+                                                    class="pin"
+                                                    on:click=move |_| pin(key.clone())
+                                                    disabled=move || { pins.with(Vec::len) >= MAX_PINS }
+                                                    aria-label=pin_label.clone()
+                                                    title=pin_label
+                                                >{pin_icon()}</button>
+                                                <button
+                                                    type="button"
+                                                    class="pin go"
+                                                    on:click=move |_| open_project(i)
+                                                    aria-label=open_label.clone()
+                                                    title=open_label
+                                                >
+                                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"></path></svg>
+                                                </button>
+                                            </span>
+                                        </div>
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
+                    }
+                    .into_any()
+                }}
+            </div>
         }
     };
 
@@ -942,7 +1396,7 @@ pub fn MemoryMap() -> impl IntoView {
                                 on:click=open_focus
                                 style=move || format!(
                                     "flex: none; margin-left: 4px; color: {}",
-                                    focus.get().map_or(shared.accent(), |(_, i)| project_color(i)),
+                                    focus.get().map_or(shared.accent(), |(_, i)| engine.with_value(|e| e.project_color(i))),
                                 )
                             >{tr("Open records →")}</button>
                         </Show>
@@ -961,7 +1415,13 @@ pub fn MemoryMap() -> impl IntoView {
                 on:click=on_click
                 role="img"
                 aria-label=tr("Every record drawn as a dot, grouped by project")
-                style="display: block; width: 780px; max-width: 100%; aspect-ratio: 780 / 160; cursor: crosshair"
+                style=move || {
+                    loaded.track();
+                    format!(
+                        "display: block; width: 780px; max-width: 100%; cursor: crosshair; margin-top: 4px; aspect-ratio: 780 / {}",
+                        engine.with_value(|e| e.h.max(148.0))
+                    )
+                }
             ></canvas>
             <Show when=has_data>
                 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-top: 12px">
@@ -981,6 +1441,15 @@ pub fn MemoryMap() -> impl IntoView {
                             })
                             .collect_view()}
                     </div>
+                    <span class="t3" style="font-size: 12px; white-space: nowrap">
+                        {move || {
+                            loaded.track();
+                            match engine.with_value(|e| e.per_dot) {
+                                0 | 1 => tr("One dot is one record").to_string(),
+                                k => tf("One dot is {n} records", &[("n", k.to_string())]),
+                            }
+                        }}
+                    </span>
                     <label class="t2" style="margin-left: auto; display: flex; align-items: center; gap: 10px">
                         {tr("Rewind")}
                         <input
@@ -1001,58 +1470,207 @@ pub fn MemoryMap() -> impl IntoView {
                         </span>
                     </label>
                 </div>
-                <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px 16px; margin: 12px -10px 12px">
+                {move || (mode.get() == Mode::Project).then(|| {
+                    let head = move || {
+                        let n = pins.with(Vec::len);
+                        let recent = sort.get() == Sort::Recent;
+                        match (n, recent) {
+                            (0, false) => tr("Colour goes to the largest projects. Pin one to keep its colour").to_string(),
+                            (0, true) => tr("Colour goes to the most recently written projects. Pin one to keep its colour").to_string(),
+                            (n, false) => tf("{n} pinned, then the largest projects", &[("n", n.to_string())]),
+                            (n, true) => tf("{n} pinned, then the most recently written projects", &[("n", n.to_string())]),
+                        }
+                    };
+                    view! {
+                        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 20px">
+                            <span class="t3" style="font-size: 12px">{head}</span>
+                            <span style="margin-left: auto; display: flex; align-items: center; gap: 8px">
+                                <span class="t3" style="font-size: 12px">{tr("Order by")}</span>
+                                <span role="group" aria-label=tr("Order projects by") style="display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: #0E0F11">
+                                    {[(Sort::Size, "Size"), (Sort::Recent, "Last record")]
+                                        .into_iter()
+                                        .map(|(v, label)| view! {
+                                            <button
+                                                type="button"
+                                                on:click=move |_| set_sort(v)
+                                                aria-pressed=move || (sort.get() == v).to_string()
+                                                style=move || format!(
+                                                    "height: 24px; padding: 0 10px; border-radius: 6px; font-size: 12px; transition: background .15s, color .15s; {}",
+                                                    if sort.get() == v { "background: #26272C; color: #F2F2F3; font-weight: 500" } else { "color: #9A9BA1" },
+                                                )
+                                            >{tr(label)}</button>
+                                        })
+                                        .collect_view()}
+                                </span>
+                            </span>
+                        </div>
+                    }
+                })}
+                <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px 8px; margin: 8px -10px 0">
                     {move || {
                         let m = mode.get();
                         loaded.track();
-                        // A kind no record has is not listed; the others stay
-                        // when a filter empties them.
-                        let present: Vec<usize> = engine.with_value(|e| {
-                            let len = match m {
-                                Mode::Project => e.projects.len(),
-                                Mode::Kind => e.kinds.len(),
-                                Mode::Machine => e.machines.len(),
-                            };
-                            (0..len)
-                                .filter(|&i| m != Mode::Kind || e.dots.iter().any(|d| d.kind == i))
-                                .collect()
+                        // By project only the colored ones; the rest are in
+                        // the rows below. A kind no record has is not listed.
+                        let present: Vec<usize> = engine.with_value(|e| match m {
+                            Mode::Project => (0..e.top).collect(),
+                            Mode::Kind => (0..e.kinds.len())
+                                .filter(|&i| e.recs.iter().any(|r| r.kind == i))
+                                .collect(),
+                            Mode::Machine => (0..e.machines.len()).collect(),
                         });
+                        let most = move || {
+                            let per = counts().0;
+                            present_max(&per)
+                        };
                         present
                             .into_iter()
                             .map(|i| {
                                 let pick = (m, i);
                                 let (name, color) = entry(pick);
+                                let key = engine.with_value(|e| e.projects.get(i).cloned()).unwrap_or_default();
                                 let on = move || act() == Some(pick);
+                                let n = move || counts().0.get(i).copied().unwrap_or(0);
+                                let pinned = {
+                                    let key = key.clone();
+                                    move || pins.with(|p| p.contains(&key))
+                                };
+                                let pin_label = {
+                                    let (pinned, name) = (pinned.clone(), name.clone());
+                                    move || if pinned() { tf("Unpin {name}", &[("name", name.clone())]) } else { tf("Pin {name}", &[("name", name.clone())]) }
+                                };
+                                let pin_button = (m == Mode::Project).then(|| {
+                                    let (pinned, pinned2, key) = (pinned.clone(), pinned.clone(), key.clone());
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class=move || if pinned() { "pin on" } else { "pin" }
+                                            on:click=move |_| pin(key.clone())
+                                            disabled=move || { !pinned2() && pins.with(Vec::len) >= MAX_PINS }
+                                            aria-label=pin_label.clone()
+                                            title=pin_label
+                                            style="position: absolute; right: 48px; top: 6px"
+                                        >{pin_icon()}</button>
+                                    }
+                                });
                                 view! {
-                                    <button
-                                        type="button"
-                                        on:mouseenter=move |_| hover.set(Some(pick))
-                                        on:mouseleave=move |_| hover.set(None)
-                                        on:click=move |_| toggle(pick)
-                                        aria-pressed=move || (focus.get() == Some(pick)).to_string()
-                                        style=move || format!(
-                                            "display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 10px; border-radius: 8px; transition: background .2s cubic-bezier(.2,.7,.2,1); background: {}",
-                                            if on() { "#232428" } else { "transparent" },
-                                        )
-                                    >
-                                        <span style=move || format!(
-                                            "width: 8px; height: 8px; border-radius: 2px; flex: none; transition: opacity .2s; background: {color}; opacity: {}",
-                                            if act().is_some() && !on() { "0.35" } else { "1" },
-                                        )></span>
-                                        <span style=move || format!(
-                                            "flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color .2s; color: {}",
-                                            if on() { "#F2F2F3" } else if act().is_some() { "#85868C" } else { "#C9CACE" },
-                                        )>{name}</span>
-                                        <span style=move || format!(
-                                            "font-variant-numeric: tabular-nums; transition: color .2s; color: {}",
-                                            if on() { "#F2F2F3" } else { "#85868C" },
-                                        )>{move || fmt::count(counts().0.get(i).copied().unwrap_or(0) as u64)}</span>
-                                    </button>
+                                    <div class="lg" style="position: relative; min-width: 0">
+                                        <button
+                                            type="button"
+                                            on:mouseenter=move |_| hover.set(Some(pick))
+                                            on:mouseleave=move |_| hover.set(None)
+                                            on:click=move |_| toggle(pick)
+                                            aria-pressed=move || (focus.get() == Some(pick)).to_string()
+                                            style=move || format!(
+                                                "width: 100%; display: flex; flex-direction: column; gap: 8px; justify-content: center; height: 44px; padding: 0 10px; border-radius: 8px; transition: background .2s cubic-bezier(.2,.7,.2,1); background: {}",
+                                                if on() { "#232428" } else { "transparent" },
+                                            )
+                                        >
+                                            <span style="display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0">
+                                                <span style=move || format!(
+                                                    "width: 8px; height: 8px; border-radius: 2px; flex: none; transition: opacity .2s; background: {color}; opacity: {}",
+                                                    if act().is_some() && !on() { "0.35" } else { "1" },
+                                                )></span>
+                                                <span style=move || format!(
+                                                    "flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; padding-right: 24px; transition: color .2s; color: {}",
+                                                    if on() { "#F2F2F3" } else if act().is_some() { "#85868C" } else { "#C9CACE" },
+                                                )>{name}</span>
+                                                <span style=move || format!(
+                                                    "font-variant-numeric: tabular-nums; transition: color .2s; color: {}",
+                                                    if on() { "#F2F2F3" } else { "#85868C" },
+                                                )>{move || fmt::count(n() as u64)}</span>
+                                            </span>
+                                            <span aria-hidden="true" style="display: block; height: 2px; margin-left: 20px; border-radius: 1px; background: rgba(255,255,255,.07)">
+                                                <span style=move || format!(
+                                                    "display: block; height: 100%; border-radius: 1px; transition: width .4s cubic-bezier(.2,.7,.2,1), opacity .2s; width: {:.1}%; background: {color}; opacity: {}",
+                                                    (n() as f64 / most().max(1) as f64 * 100.0).max(2.0),
+                                                    if act().is_some() && !on() { "0.3" } else { "0.85" },
+                                                )></span>
+                                            </span>
+                                        </button>
+                                        {pin_button}
+                                    </div>
                                 }
                             })
                             .collect_view()
                     }}
                 </div>
+                {move || {
+                    loaded.track();
+                    if mode.get() != Mode::Project {
+                        return None;
+                    }
+                    let (top, arch_at, all) = engine.with_value(|e| (e.top, e.arch_at, e.projects.len()));
+                    let mut rows = Vec::new();
+                    if arch_at > top {
+                        rows.push((
+                            false,
+                            tn("{n} more project|{n} more projects", (arch_at - top) as u64),
+                            tr("Written to in the last 30 days").to_string(),
+                            top..arch_at,
+                        ));
+                    }
+                    if all > arch_at {
+                        rows.push((
+                            true,
+                            tr("Archive").to_string(),
+                            tn(
+                                "{n} project with nothing new for over 30 days|{n} projects with nothing new for over 30 days",
+                                (all - arch_at) as u64,
+                            ),
+                            arch_at..all,
+                        ));
+                    }
+                    if rows.is_empty() {
+                        return None;
+                    }
+                    Some(view! {
+                        <div style="display: flex; flex-direction: column; gap: 2px; margin: 8px -10px 0">
+                            {rows
+                                .into_iter()
+                                .map(|(is_arch, label, sub_text, range)| {
+                                    let open = move || list_open.get() == Some(is_arch);
+                                    let range2 = range.clone();
+                                    let records = move || {
+                                        let per = counts().0;
+                                        per.get(range2.clone()).map_or(0, |s| s.iter().sum::<usize>())
+                                    };
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="row"
+                                            on:click=move |_| {
+                                                list_q.set(String::new());
+                                                list_open.set(if open() { None } else { Some(is_arch) });
+                                            }
+                                            aria-expanded=move || open().to_string()
+                                            style=move || format!(
+                                                "display: grid; grid-template-columns: 8px minmax(0, 1fr) auto 104px 48px; gap: 10px; align-items: center; height: 36px; padding: 0 10px; border-radius: 8px;{}",
+                                                if open() { " background: #1C1D21" } else { "" },
+                                            )
+                                        >
+                                            <span style=if is_arch {
+                                                "width: 8px; height: 8px; border-radius: 2px; flex: none; box-sizing: border-box; border: 1px solid #5C5D63"
+                                            } else {
+                                                "width: 8px; height: 8px; border-radius: 2px; flex: none; background: #7A7C84"
+                                            }></span>
+                                            <span style="text-align: left; color: #C9CACE">{label}</span>
+                                            <span class="t3" style="font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{sub_text}</span>
+                                            <span class="t3" style="text-align: right; font-variant-numeric: tabular-nums">
+                                                {move || fmt::counted("{n} record|{n} records", records() as u64)}
+                                            </span>
+                                            <span class="t2" style="text-align: right; font-size: 12px">
+                                                {move || if open() { tr("Hide") } else { tr("Show") }}
+                                            </span>
+                                        </button>
+                                        {move || open().then(|| project_list(range.clone(), is_arch))}
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
+                    })
+                }}
+                <div style="height: 12px"></div>
                 <Show when=move || out_of_date() != 0>
                     <div style="display: flex; align-items: center; gap: 12px; margin: 0 -20px; padding: 14px 20px; border-top: 1px solid #232428">
                         <span aria-hidden="true" style="width: 7px; height: 7px; border: 1px solid #9A9BA1; flex: none"></span>
@@ -1073,5 +1691,27 @@ pub fn MemoryMap() -> impl IntoView {
                 </Show>
             </Show>
         </section>
+    }
+}
+
+/// A value this page kept in the browser, by key.
+fn saved(key: &str) -> Option<String> {
+    window().local_storage().ok().flatten()?.get_item(key).ok().flatten()
+}
+
+fn store(key: &str, value: &str) {
+    if let Some(storage) = window().local_storage().ok().flatten() {
+        let _ = storage.set_item(key, value);
+    }
+}
+
+/// The largest count of a legend, for the length of its bars.
+fn present_max(per: &[usize]) -> usize {
+    per.iter().copied().max().unwrap_or(0)
+}
+
+fn pin_icon() -> impl IntoView {
+    view! {
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2v.8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>
     }
 }

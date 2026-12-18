@@ -240,4 +240,97 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Share a project", "Bir projeyi paylaş"),
     ("Join a share", "Bir paylaşıma katıl"),
     ("No model can answer", "Hiçbir model yanıt veremiyor"),
+    // The memory map: groups, archive, pins and order
+    (
+        "{n} more project|{n} more projects",
+        "{n} proje daha|{n} proje daha",
+    ),
+    (
+        "Archive, {n}",
+        "Arşiv, {n}",
+    ),
+    (
+        "One dot is one record",
+        "Bir nokta bir kayıt",
+    ),
+    (
+        "One dot is {n} records",
+        "Bir nokta {n} kayıt",
+    ),
+    (
+        "Colour goes to the largest projects. Pin one to keep its colour",
+        "Renk en büyük projelere verilir. Rengini korumak için birini sabitleyin",
+    ),
+    (
+        "Colour goes to the most recently written projects. Pin one to keep its colour",
+        "Renk en son yazılan projelere verilir. Rengini korumak için birini sabitleyin",
+    ),
+    (
+        "{n} pinned, then the largest projects",
+        "{n} sabitlendi, sonra en büyük projeler",
+    ),
+    (
+        "{n} pinned, then the most recently written projects",
+        "{n} sabitlendi, sonra en son yazılan projeler",
+    ),
+    (
+        "Order by",
+        "Sırala",
+    ),
+    (
+        "Order projects by",
+        "Projeleri sırala",
+    ),
+    (
+        "Size",
+        "Boyut",
+    ),
+    (
+        "Last record",
+        "Son kayıt",
+    ),
+    (
+        "Unpin {name}",
+        "{name} sabitlemesini kaldır",
+    ),
+    (
+        "Pin {name}",
+        "{name} sabitle",
+    ),
+    (
+        "Written to in the last 30 days",
+        "Son 30 günde yazılanlar",
+    ),
+    (
+        "Archive",
+        "Arşiv",
+    ),
+    (
+        "{n} project with nothing new for over 30 days|{n} projects with nothing new for over 30 days",
+        "30 günden uzun süredir yeni bir şey olmayan {n} proje|30 günden uzun süredir yeni bir şey olmayan {n} proje",
+    ),
+    (
+        "Find a project",
+        "Proje bul",
+    ),
+    (
+        "Pinning one brings it back into colour",
+        "Sabitlemek onu yeniden renklendirir",
+    ),
+    (
+        "Pin one to give it a colour on the map",
+        "Haritada renk vermek için birini sabitleyin",
+    ),
+    (
+        "No project matches",
+        "Eşleşen proje yok",
+    ),
+    (
+        "Pin {name} to give it a colour",
+        "Renk vermek için {name} sabitle",
+    ),
+    (
+        "Open {name}",
+        "{name} aç",
+    ),
 ];

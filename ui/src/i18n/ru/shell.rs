@@ -307,4 +307,97 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Share a project", "Поделиться проектом"),
     ("Join a share", "Присоединиться к общему доступу"),
     ("No model can answer", "Ни одна модель не отвечает"),
+    // The memory map: groups, archive, pins and order
+    (
+        "{n} more project|{n} more projects",
+        "ещё {n} проект|ещё {n} проекта|ещё {n} проектов",
+    ),
+    (
+        "Archive, {n}",
+        "Архив, {n}",
+    ),
+    (
+        "One dot is one record",
+        "Одна точка — одна запись",
+    ),
+    (
+        "One dot is {n} records",
+        "Одна точка — {n} записей",
+    ),
+    (
+        "Colour goes to the largest projects. Pin one to keep its colour",
+        "Цвет получают самые большие проекты. Закрепите проект, чтобы сохранить его цвет",
+    ),
+    (
+        "Colour goes to the most recently written projects. Pin one to keep its colour",
+        "Цвет получают проекты, куда писали последними. Закрепите проект, чтобы сохранить его цвет",
+    ),
+    (
+        "{n} pinned, then the largest projects",
+        "Закреплено: {n}, дальше самые большие проекты",
+    ),
+    (
+        "{n} pinned, then the most recently written projects",
+        "Закреплено: {n}, дальше проекты, куда писали последними",
+    ),
+    (
+        "Order by",
+        "Порядок",
+    ),
+    (
+        "Order projects by",
+        "Порядок проектов",
+    ),
+    (
+        "Size",
+        "Размер",
+    ),
+    (
+        "Last record",
+        "Последняя запись",
+    ),
+    (
+        "Unpin {name}",
+        "Открепить {name}",
+    ),
+    (
+        "Pin {name}",
+        "Закрепить {name}",
+    ),
+    (
+        "Written to in the last 30 days",
+        "Были записи за последние 30 дней",
+    ),
+    (
+        "Archive",
+        "Архив",
+    ),
+    (
+        "{n} project with nothing new for over 30 days|{n} projects with nothing new for over 30 days",
+        "{n} проект без нового больше 30 дней|{n} проекта без нового больше 30 дней|{n} проектов без нового больше 30 дней",
+    ),
+    (
+        "Find a project",
+        "Найти проект",
+    ),
+    (
+        "Pinning one brings it back into colour",
+        "Закреплённый проект снова получает цвет",
+    ),
+    (
+        "Pin one to give it a colour on the map",
+        "Закрепите проект, чтобы дать ему цвет на карте",
+    ),
+    (
+        "No project matches",
+        "Нет такого проекта",
+    ),
+    (
+        "Pin {name} to give it a colour",
+        "Закрепить {name}, чтобы дать ему цвет",
+    ),
+    (
+        "Open {name}",
+        "Открыть {name}",
+    ),
 ];

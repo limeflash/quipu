@@ -252,4 +252,97 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Share a project", "Compartir un proyecto"),
     ("Join a share", "Unirse a un recurso compartido"),
     ("No model can answer", "Ningún modelo puede responder"),
+    // The memory map: groups, archive, pins and order
+    (
+        "{n} more project|{n} more projects",
+        "{n} proyecto más|{n} proyectos más",
+    ),
+    (
+        "Archive, {n}",
+        "Archivo, {n}",
+    ),
+    (
+        "One dot is one record",
+        "Un punto es un registro",
+    ),
+    (
+        "One dot is {n} records",
+        "Un punto son {n} registros",
+    ),
+    (
+        "Colour goes to the largest projects. Pin one to keep its colour",
+        "El color va a los proyectos más grandes. Fija uno para que conserve su color",
+    ),
+    (
+        "Colour goes to the most recently written projects. Pin one to keep its colour",
+        "El color va a los proyectos escritos más recientemente. Fija uno para que conserve su color",
+    ),
+    (
+        "{n} pinned, then the largest projects",
+        "{n} fijados, luego los proyectos más grandes",
+    ),
+    (
+        "{n} pinned, then the most recently written projects",
+        "{n} fijados, luego los escritos más recientemente",
+    ),
+    (
+        "Order by",
+        "Ordenar por",
+    ),
+    (
+        "Order projects by",
+        "Ordenar proyectos por",
+    ),
+    (
+        "Size",
+        "Tamaño",
+    ),
+    (
+        "Last record",
+        "Último registro",
+    ),
+    (
+        "Unpin {name}",
+        "Desfijar {name}",
+    ),
+    (
+        "Pin {name}",
+        "Fijar {name}",
+    ),
+    (
+        "Written to in the last 30 days",
+        "Con registros en los últimos 30 días",
+    ),
+    (
+        "Archive",
+        "Archivo",
+    ),
+    (
+        "{n} project with nothing new for over 30 days|{n} projects with nothing new for over 30 days",
+        "{n} proyecto sin nada nuevo en más de 30 días|{n} proyectos sin nada nuevo en más de 30 días",
+    ),
+    (
+        "Find a project",
+        "Buscar un proyecto",
+    ),
+    (
+        "Pinning one brings it back into colour",
+        "Al fijar uno vuelve a tener color",
+    ),
+    (
+        "Pin one to give it a colour on the map",
+        "Fija uno para darle color en el mapa",
+    ),
+    (
+        "No project matches",
+        "Ningún proyecto coincide",
+    ),
+    (
+        "Pin {name} to give it a colour",
+        "Fijar {name} para darle color",
+    ),
+    (
+        "Open {name}",
+        "Abrir {name}",
+    ),
 ];

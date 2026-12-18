@@ -234,4 +234,97 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Share a project", "اشتراک یک پروژه"),
     ("Join a share", "پیوستن به یک اشتراک"),
     ("No model can answer", "هیچ مدلی نمی‌تواند پاسخ دهد"),
+    // The memory map: groups, archive, pins and order
+    (
+        "{n} more project|{n} more projects",
+        "{n} پروژهٔ دیگر|{n} پروژهٔ دیگر",
+    ),
+    (
+        "Archive, {n}",
+        "بایگانی، {n}",
+    ),
+    (
+        "One dot is one record",
+        "هر نقطه یک رکورد است",
+    ),
+    (
+        "One dot is {n} records",
+        "هر نقطه {n} رکورد است",
+    ),
+    (
+        "Colour goes to the largest projects. Pin one to keep its colour",
+        "رنگ به بزرگ‌ترین پروژه‌ها می‌رسد. یکی را سنجاق کنید تا رنگش بماند",
+    ),
+    (
+        "Colour goes to the most recently written projects. Pin one to keep its colour",
+        "رنگ به پروژه‌هایی می‌رسد که اخیراً در آن‌ها نوشته شده. یکی را سنجاق کنید تا رنگش بماند",
+    ),
+    (
+        "{n} pinned, then the largest projects",
+        "{n} سنجاق‌شده، سپس بزرگ‌ترین پروژه‌ها",
+    ),
+    (
+        "{n} pinned, then the most recently written projects",
+        "{n} سنجاق‌شده، سپس پروژه‌هایی که اخیراً نوشته شده‌اند",
+    ),
+    (
+        "Order by",
+        "مرتب‌سازی",
+    ),
+    (
+        "Order projects by",
+        "مرتب‌سازی پروژه‌ها",
+    ),
+    (
+        "Size",
+        "اندازه",
+    ),
+    (
+        "Last record",
+        "آخرین رکورد",
+    ),
+    (
+        "Unpin {name}",
+        "برداشتن سنجاق {name}",
+    ),
+    (
+        "Pin {name}",
+        "سنجاق {name}",
+    ),
+    (
+        "Written to in the last 30 days",
+        "نوشته‌شده در ۳۰ روز گذشته",
+    ),
+    (
+        "Archive",
+        "بایگانی",
+    ),
+    (
+        "{n} project with nothing new for over 30 days|{n} projects with nothing new for over 30 days",
+        "{n} پروژه بدون چیز تازه در بیش از ۳۰ روز|{n} پروژه بدون چیز تازه در بیش از ۳۰ روز",
+    ),
+    (
+        "Find a project",
+        "یافتن پروژه",
+    ),
+    (
+        "Pinning one brings it back into colour",
+        "سنجاق‌کردن آن را دوباره رنگی می‌کند",
+    ),
+    (
+        "Pin one to give it a colour on the map",
+        "یکی را سنجاق کنید تا روی نقشه رنگ بگیرد",
+    ),
+    (
+        "No project matches",
+        "هیچ پروژه‌ای پیدا نشد",
+    ),
+    (
+        "Pin {name} to give it a colour",
+        "سنجاق {name} برای رنگ‌دادن",
+    ),
+    (
+        "Open {name}",
+        "باز کردن {name}",
+    ),
 ];
