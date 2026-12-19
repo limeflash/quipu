@@ -642,10 +642,12 @@ fn codex_block(binary: &str, space: &str) -> Result<String, String> {
     };
     let hook = format!("command = '{shell} hook codex --space {space}'");
     let context = format!("command = '{shell} context --space {space}'");
+    let remind = format!("command = '{shell} remind codex --space {space}'");
     Ok(format!(
         "{CODEX_BEGIN}\n# Capture hooks and the read tools of Quipu. Remove this block to switch it off.\n\
 [[hooks.PostToolUse]]\nmatcher = \"{CODEX_TOOLS}\"\n\n[[hooks.PostToolUse.hooks]]\ntype = \"command\"\n{hook}\ntimeout = 5\nasync = true\n\n\
 [[hooks.UserPromptSubmit]]\n\n[[hooks.UserPromptSubmit.hooks]]\ntype = \"command\"\n{hook}\ntimeout = 5\nasync = true\n\n\
+# synchronous: its answer is a hint for the model; silent unless `remind = on`\n[[hooks.UserPromptSubmit.hooks]]\ntype = \"command\"\n{remind}\ntimeout = 5\n\n\
 [[hooks.Stop]]\n\n# synchronous: codex exec exits before an async Stop hook finishes\n[[hooks.Stop.hooks]]\ntype = \"command\"\n{hook}\ntimeout = 5\n\n\
 [[hooks.SessionStart]]\nmatcher = \"startup|resume|clear|compact\"\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\n{context}\ntimeout = 5\n\n\
 [mcp_servers.quipu]\ncommand = '{q}'\nargs = [\"mcp\", \"--space\", \"{space}\"]\n{CODEX_END}\n"
@@ -1632,6 +1634,7 @@ command = \"true\"
         assert!(
             config.contains("figma")
                 && config.contains("/opt/quipu/bin/quipu hook codex --space personal")
+                && config.contains("/opt/quipu/bin/quipu remind codex --space personal")
         );
         install("codex", &roots, bin, "personal", &backups).unwrap();
         assert_eq!(

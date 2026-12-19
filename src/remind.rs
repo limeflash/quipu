@@ -1,5 +1,5 @@
-//! The prompt reminder: `quipu remind claude --space <name>`, a synchronous
-//! UserPromptSubmit hook (docs/gbrain.md §5).
+//! The prompt reminder: `quipu remind claude|codex --space <name>`, a
+//! synchronous UserPromptSubmit hook (docs/gbrain.md §5).
 //!
 //! Agents rarely search the memory on their own: in the 7 days before
 //! 2026-12-06, 5 of 177 Claude Code sessions on the Windows PC called
@@ -224,7 +224,9 @@ fn remind_once(args: &[String]) -> Option<String> {
     if std::env::var_os(space::INTERNAL_ENV).is_some_and(|v| v == "1") {
         return None;
     }
-    if args.first().map(String::as_str) != Some("claude") {
+    // Both read `hookSpecificOutput.additionalContext`; Codex shows a
+    // top-level `systemMessage` to the person only (engram v3.8.0 #2549).
+    if !matches!(args.first().map(String::as_str), Some("claude" | "codex")) {
         return None;
     }
     let name = match args.get(1).map(String::as_str) {

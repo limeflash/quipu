@@ -192,6 +192,10 @@ not depend on it.
   and with `mem_search` followed by `mem_get` (a found record was opened),
   against the baseline. The simulated-agent A/B (`eval agent-cost`) waits
   for a clear effect: it measures a stand-in, not Claude Code.
+  Since 2026-12-20 Codex gets the same hint (`quipu remind codex`, a
+  synchronous entry in Quipu's Codex block, silent unless `remind = on`), in
+  `hookSpecificOutput.additionalContext`: a top-level `systemMessage` is shown
+  to the person and never reaches Codex's model (engram v3.8.0, PR #2549).
 - **Dropping slash commands and confirmations before the model call** —
   measured on this PC's archive: 1 of 448 captured prompts starts with `/`
   (the agents do not pass slash commands to the prompt hook), so there is

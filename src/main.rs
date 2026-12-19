@@ -53,7 +53,7 @@ usage: quipu <command>
   init --space <name>              create a space
   hook <claude|codex|opencode|vibe> --space <name>
                                    capture one hook payload from stdin
-  remind claude --space <name>     UserPromptSubmit hook: a hint to search the memory, only
+  remind claude|codex --space <name>  UserPromptSubmit hook: a hint to search the memory, only
                                    with `remind = on` in the space's config (an experiment)
   add --space <name> --kind <kind> --title <text> --what <text>
       [--why <text>] [--where <text>] [--project <key>] [--topic <family/name>]
