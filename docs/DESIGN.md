@@ -307,7 +307,7 @@ project card (§8.2), highest-priority entries
 
 ### 5.2 On-demand recall
 
-`mem_search` returns 300-char previews marked `[preview]` with id, kind, date, project, origin and any `superseded by #id`; `mem_get` returns the full record and its history; `mem_timeline` returns neighbours in the session (engram.md §5.4). Results are fenced and labelled as data like the block.
+`mem_search` returns 300-char previews marked `[preview]` with id, kind, date, project, origin and any `superseded by #id`; `mem_get` returns the full record and its history; `mem_timeline` returns neighbours in the session (engram.md §5.4), kept to the record's project unless `all_projects=true`: a session that worked in two repositories would otherwise show the other one's records (engram v3.8.0, PR #2599). Results are fenced and labelled as data like the block.
 
 Heuristics as code, not as an agent (honcho.md §10.1.8): when the first query's best hit is superseded, the newer record is returned beside it; an empty result says so explicitly and suggests `all_projects`.
 

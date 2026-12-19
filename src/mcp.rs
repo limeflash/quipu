@@ -61,8 +61,8 @@ const TOOLS: &str = r#"[
   "required":["query"]}},
 {"name":"mem_get","description":"The full text of one record, by its id or the first characters of it.",
  "inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Record id, at least {MIN_ID_PREFIX} characters"}},"required":["id"]}},
-{"name":"mem_timeline","description":"What the same session recorded just before and after a record.",
- "inputSchema":{"type":"object","properties":{"id":{"type":"string"},"before":{"type":"number"},"after":{"type":"number"}},"required":["id"]}},
+{"name":"mem_timeline","description":"What the same session recorded just before and after a record, in the record's project.",
+ "inputSchema":{"type":"object","properties":{"id":{"type":"string"},"before":{"type":"number"},"after":{"type":"number"},"all_projects":{"type":"boolean","description":"Also the session's records in other projects"}},"required":["id"]}},
 {"name":"mem_projects","description":"The projects this memory has records for.",
  "inputSchema":{"type":"object","properties":{}}},
 {"name":"mem_status","description":"Whether the memory is being written: what is waiting, what is parked, which models are ready.",
@@ -185,6 +185,9 @@ impl Server {
         .text(true))
     }
 
+    /// The record's session around it, kept to the record's project: a session
+    /// that worked in two repositories would otherwise show the other one's
+    /// records here (idea: engram v3.8.0 #2599). `all_projects` shows them all.
     fn timeline(&self, args: &Value) -> Result<String, String> {
         let index = self.open()?;
         let focus = self.record(&index, args)?;
@@ -194,11 +197,18 @@ impl Server {
                 line_of(&focus)
             ));
         }
+        let every_project = arg_bool(args, "all_projects");
+        let mut elsewhere = 0;
         let all: Vec<Version> = index
             .by_session(&focus.session)
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|r| !r.deleted && r.kind != SUMMARY)
+            .filter(|r| {
+                let keep = every_project || r.project == focus.project;
+                elsewhere += usize::from(!keep);
+                keep
+            })
             .collect();
         let at = all.iter().position(|r| r.id == focus.id).unwrap_or(0);
         let from = at.saturating_sub(arg_num(args, "before").unwrap_or(5).min(MAX_LIMIT));
@@ -215,6 +225,11 @@ impl Server {
                 "{} {}\n",
                 if from + n == at { "→" } else { " " },
                 line_of(r)
+            ));
+        }
+        if elsewhere > 0 {
+            out.push_str(&format!(
+                "{elsewhere} record(s) of this session in other projects are left out; all_projects=true shows them.\n"
             ));
         }
         Ok(out)
@@ -523,6 +538,14 @@ mod tests {
                     what: "A hook in another project.".into(),
                     project: "github.com/o/other".into(),
                     session: "sess-2".into(),
+                    ..base.clone()
+                },
+                Version {
+                    id: 0xeeee_0000_0000_0000_0000_0000_0000_0005,
+                    hlc: 5_000,
+                    title: "Side trip".into(),
+                    what: "The same session in another repository.".into(),
+                    project: "github.com/o/other".into(),
                     ..base
                 },
             ],
@@ -671,7 +694,19 @@ mod tests {
             r#"{"id":"bbbb0000","before":1,"after":1}"#,
         );
         assert!(
-            text.contains("records 1-3 of 3") && text.contains("→ #bbbb0000"),
+            text.contains("records 1-3 of 3")
+                && text.contains("→ #bbbb0000")
+                && !text.contains("Side trip")
+                && text.contains("1 record(s) of this session in other projects are left out"),
+            "{text}"
+        );
+        let (text, _) = call(
+            &s,
+            "mem_timeline",
+            r#"{"id":"cccc0000","after":1,"all_projects":true}"#,
+        );
+        assert!(
+            text.contains("of 4") && text.contains("Side trip") && !text.contains("left out"),
             "{text}"
         );
 
