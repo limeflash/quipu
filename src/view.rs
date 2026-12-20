@@ -18,6 +18,10 @@ use crate::time;
 
 /// Characters of a field shown in a preview.
 const PREVIEW: usize = 300;
+/// A preview of a long text with the query's sentences: its whole size and
+/// how much of the start it keeps.
+const PASSAGE: usize = 600;
+const PASSAGE_HEAD: usize = 120;
 
 pub struct View<'a> {
     pub record: &'a Version,
@@ -60,6 +64,13 @@ impl View<'_> {
     /// The record as a tagged block for a model. A preview shortens the
     /// long fields and says so; the full form leaves nothing out.
     pub fn text(&self, full: bool) -> String {
+        self.text_for(full, "")
+    }
+
+    /// As [`View::text`]; a preview of a long `what` shows its start and
+    /// then the sentences that share the most words with `query`, so the
+    /// answer past the first lines is seen without opening the record.
+    pub fn text_for(&self, full: bool, query: &str) -> String {
         let r = self.record;
         let mut out = format!(
             "<record id=\"{}\" kind=\"{}\" date=\"{}\"",
@@ -114,7 +125,7 @@ impl View<'_> {
             out.push_str(&format!("note: {}\n", crate::trust::describe(&r.trust)));
         }
 
-        let mut shortened = false;
+        let mut shortened = !full && passage(&r.what, query).is_some();
         let mut field = |label: &str, text: &str, out: &mut String| {
             if text.is_empty() {
                 return;
@@ -131,7 +142,12 @@ impl View<'_> {
             }
         };
         field("title", &r.title, &mut out);
-        field("what", &r.what, &mut out);
+        match passage(&r.what, query) {
+            Some(text) if !full => {
+                out.push_str(&format!("what: {}\n", inert(&text)));
+            }
+            _ => field("what", &r.what, &mut out),
+        }
         field("why", &r.why, &mut out);
         if full {
             field("where", &r.place, &mut out);
@@ -230,6 +246,69 @@ impl View<'_> {
 }
 
 /// The header and the records of a search, for a model.
+/// The start of a long text and its sentences that share the most words with
+/// `query`, in their own order, within [`PASSAGE`] characters. `None` when
+/// the text fits a plain preview or no sentence past the start matches.
+fn passage(text: &str, query: &str) -> Option<String> {
+    let text = text.trim();
+    if text.chars().count() <= PREVIEW {
+        return None;
+    }
+    let mut words: Vec<String> = crate::search::tokenize(query)
+        .into_iter()
+        .filter(|w| w.chars().count() >= 3)
+        .collect();
+    words.sort();
+    words.dedup();
+    if words.is_empty() {
+        return None;
+    }
+    let head: String = text.chars().take(PASSAGE_HEAD).collect();
+    let rest: String = text.chars().skip(PASSAGE_HEAD).collect();
+    // Sentences, or lines; a very long one is cut to a window.
+    let pieces: Vec<String> = rest
+        .split_inclusive(['\n', '.', '!', '?'])
+        .map(|p| p.trim().chars().take(PASSAGE / 2).collect::<String>())
+        .filter(|p| p.chars().count() > 2)
+        .collect();
+    let mut order: Vec<(usize, usize)> = pieces
+        .iter()
+        .enumerate()
+        .map(|(i, piece)| {
+            let low = piece.to_lowercase();
+            (i, words.iter().filter(|w| low.contains(w.as_str())).count())
+        })
+        .filter(|&(_, score)| score > 0)
+        .collect();
+    if order.is_empty() {
+        return None;
+    }
+    order.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut left = PASSAGE - PASSAGE_HEAD;
+    let mut picked = Vec::new();
+    for (i, _) in order {
+        let len = pieces[i].chars().count() + 3;
+        if len <= left {
+            left -= len;
+            picked.push(i);
+        }
+    }
+    picked.sort_unstable();
+    let mut out = head.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut last = None;
+    for i in picked {
+        out.push_str(if last == Some(i.wrapping_sub(1)) {
+            " "
+        } else {
+            " … "
+        });
+        out.push_str(&pieces[i].split_whitespace().collect::<Vec<_>>().join(" "));
+        last = Some(i);
+    }
+    out.push('…');
+    Some(out)
+}
+
 pub fn search_text(query: &str, scope: &str, views: &[View]) -> String {
     if views.is_empty() {
         return format!(
@@ -259,7 +338,7 @@ pub fn search_text(query: &str, scope: &str, views: &[View]) -> String {
     }
     for view in views {
         out.push_str("\n\n");
-        out.push_str(&view.text(false));
+        out.push_str(&view.text_for(false, query));
     }
     out
 }
@@ -333,6 +412,49 @@ title: Hook does not fsync\nwhat: The hook renames only.\nwhy: A flush costs mil
                 && full.contains("replaces: cccc0000\n")
         );
         assert!(!full.contains("more:"));
+    }
+
+    #[test]
+    fn a_search_preview_of_a_long_text_shows_the_sentences_the_query_is_about() {
+        let mut what = String::from("User: how is the router set up?\n\nAgent: ");
+        for i in 0..40 {
+            what.push_str(&format!("Step {i} changed nothing worth naming. "));
+        }
+        what.push_str("Band steering is under Wi-Fi > Advanced and stays on. ");
+        for i in 40..60 {
+            what.push_str(&format!("Step {i} changed nothing worth naming. "));
+        }
+        let r = Version { what, ..record() };
+        let view = View {
+            record: &r,
+            found_by: None,
+            replaced_by: None,
+        };
+        let plain = view.text(false);
+        assert!(
+            !plain.contains("Band steering"),
+            "a plain preview stops at the start"
+        );
+        let found = view.text_for(false, "band steering");
+        assert!(
+            found.contains("how is the router set up"),
+            "the start is kept"
+        );
+        assert!(found.contains("Band steering is under Wi-Fi > Advanced"));
+        assert!(
+            found.len() < plain.len() + 700,
+            "still a preview: {}",
+            found.len()
+        );
+        assert!(
+            view.text_for(true, "band steering").contains("Step 59"),
+            "the full form is whole"
+        );
+        assert_eq!(
+            view.text_for(false, "zebra"),
+            plain,
+            "no match: the plain preview"
+        );
     }
 
     #[test]

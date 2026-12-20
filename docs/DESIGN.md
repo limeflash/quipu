@@ -873,7 +873,8 @@ Frozen corpus and 276 questions, `opencode deepseek-v4.1-flash none` writing, So
 
 - E lifts recall from 75 % to 92 % (intervals 70–80 % and 88–95 % do not overlap). By kind, `multi` goes from 11 to 22 of 23, `vague` 16 to 18, `where` 19 to 23; `absent` stays 16 correct and 7 wrong, so the exchanges do not make the reader invent more.
 - P adds nothing, alone or on top of E; it is not kept.
-- The price is store size: 330 thousand characters against 146 thousand, exchanges averaging 1.4 thousand each. Search returns them beside records, so an answer read from search is longer.
+- The price is store size: 330 thousand characters against 146 thousand, exchanges averaging 1.4 thousand each. Through the real MCP server, the same 276 queries: `mem_search` answers in 5.0 ms against 4.1 ms (median) and its output does not grow (3.2 thousand characters against 3.3, previews are capped); 1.1 exchanges come back per search, and opening one costs 2.4 thousand characters against 1.5 for a record.
+- The eval reader sees up to 1,800 characters of a record with the lines that match; an agent's search showed the first 300, which for an exchange is mostly the question. A search preview of a long `what` now shows its first 120 characters and then the sentences that share the most words with the query, within 600 (`view::passage`). Answer words visible in the search output itself, without opening a record (60 % of them or more, 253 answerable questions): 68 before, 101 after on the store with exchanges (82 on the one without), for 12 % more characters per search (3.6 thousand against 3.2).
 - A bias to keep in mind: the questions were written from the same requests and final messages that an exchange keeps, so this set favours keeping them verbatim. The gain on a question about events alone (what a command printed, what a file holds) is not measured here.
 
 ### 12.8 What "ready to replace quipu-archive" means
