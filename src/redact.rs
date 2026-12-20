@@ -33,6 +33,7 @@ pub fn redact(text: &str) -> String {
     scan.xml_secrets();
     scan.assigned_secrets();
     scan.password_prose();
+    scan.bare_passwords();
 
     if scan.hits.iter().all(|h| h.rule.is_empty()) {
         return text.to_string();
@@ -756,6 +757,57 @@ impl Scan<'_> {
         }
     }
 
+    /// A word that can only be a made-up password: 12 to 64 ASCII characters
+    /// with upper and lower case letters, a digit and two of `!#$%&*^~` (not
+    /// all `*`, which is arithmetic in code), and
+    /// none of the characters of paths, URLs, mail, code or prose around it.
+    /// Catches a password typed bare, as `ssh 10.0.0.1 admin <it>`, which no
+    /// keyword names (found 2026-12-20 in a real prompt). Markdown emphasis
+    /// at the edges, `&&`, `**` and URL escapes (`%2F`) are not passwords:
+    /// over 2.3 million transcript lines these were the false hits, with code
+    /// (`2*rowHeight`, `+$Value`). A password with one symbol, as
+    /// `2024!Welcome`, is let through: that shape is common in code.
+    fn bare_passwords(&mut self) {
+        let text = self.text;
+        let mut at = 0;
+        for raw in text.split(|c: char| c.is_whitespace()) {
+            let start = at;
+            at += raw.len() + 1;
+            let word = raw.trim_matches(['*', '_', '#', '!', '~']);
+            let offset = raw.find(word).unwrap_or(0);
+            let b = word.as_bytes();
+            let escaped = b
+                .windows(3)
+                .any(|w| w[0] == b'%' && w[1].is_ascii_hexdigit() && w[2].is_ascii_hexdigit());
+            if !(12..=64).contains(&b.len())
+                || !word.is_ascii()
+                || escaped
+                || word.contains("&&")
+                || word.contains("**")
+                || word.contains([
+                    '/', '\\', '.', ':', '=', '(', ')', '[', ']', '{', '}', '<', '>', '"', '\'',
+                    '`', ',', ';', '|', '@',
+                ])
+                || is_placeholder_like(word)
+            {
+                continue;
+            }
+            let symbols: Vec<u8> = b
+                .iter()
+                .copied()
+                .filter(|c| b"!#$%&*^~".contains(c))
+                .collect();
+            if b.iter().any(u8::is_ascii_uppercase)
+                && b.iter().any(u8::is_ascii_lowercase)
+                && b.iter().any(u8::is_ascii_digit)
+                && symbols.len() >= 2
+                && symbols.iter().any(|&c| c != b'*')
+            {
+                self.add(start + offset, start + offset + word.len(), "bare-password");
+            }
+        }
+    }
+
     /// `curl -u user:password`. A real user name is required, so
     /// `date -u +%H:%M:%S` survives.
     fn curl_basic_auth(&mut self) {
@@ -1222,6 +1274,24 @@ mod tests {
                 out.contains(&format!("[SECRET:{rule}]")),
                 "{rule}: wrong rule in {out:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_password_typed_after_a_login_is_removed() {
+        let value = "Qw%ERT*abCd7XyZz&LMN";
+        for text in [
+            format!("ssh 192.168.1.1 admin {value} yes the cable works"),
+            format!("login admin password {value}"),
+        ] {
+            let out = redact(&text);
+            assert!(!out.contains(value), "survived in {out:?}");
+        }
+        for harmless in [
+            "height = 2*rowHeight*Scale3 and **Session_2026** and HEAD~3^2",
+            "see %2FUsers%2FMeAcme1 and make&&Test1Build&&run and 2024!Welcome",
+        ] {
+            assert_eq!(redact(harmless), harmless, "false positive");
         }
     }
 
