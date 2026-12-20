@@ -1785,7 +1785,8 @@ mod tests {
             format!("Set-Location -Path \"{}\" && cargo build", there.display()),
             "cd ../there/src && make".to_string(),
             format!("git -C {} push", there.display()),
-            "cd /d ..\\there & git add .".to_string(),
+            // cmd's form; a slash so that the case holds on every OS.
+            "cd /d ../there & git add .".to_string(),
         ] {
             assert_eq!(
                 project_of(&event(Kind::Change, &command)),
