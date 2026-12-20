@@ -247,6 +247,10 @@ pub struct Options<'a> {
     pub second_opinion: Option<&'a str>,
     /// Which sessions' questions are asked; every session is replayed.
     pub split: Split,
+    /// A space whose `credentials` file is copied into the run's space, so
+    /// the writer and judge use the keys the drain uses. The space itself is
+    /// not touched.
+    pub keys: Option<&'a str>,
 }
 
 pub fn run(options: &Options) -> io::Result<bool> {
@@ -258,6 +262,13 @@ pub fn run(options: &Options) -> io::Result<bool> {
         None => Sandbox::new()?,
     };
     let space_dir = sandbox.root.join(SPACE);
+    if let Some(name) = options.keys {
+        let from = crate::space::open(name)
+            .ok_or_else(|| invalid(format!("no space named {name}")))?
+            .join(chain::CREDENTIALS_FILE);
+        fs::create_dir_all(&space_dir)?;
+        fs::copy(from, space_dir.join(chain::CREDENTIALS_FILE))?;
+    }
     let (chain, problems) = chain::from_config(&[backend.to_string()], &space_dir);
     if chain.is_empty() && write {
         return Err(invalid(format!(

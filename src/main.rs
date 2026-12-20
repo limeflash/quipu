@@ -96,7 +96,7 @@ usage: quipu <command>
                                    turn a Claude Code transcript into hook payloads
   eval replay <frozen.jsonl>       run frozen payloads through the hook in a sandbox
   eval quality --backend '<kind> <model> [effort]' [--judge '<backend>'] [--keep DIR | --store DIR]
-               [--corpus DIR] [--sessions N]
+               [--corpus DIR] [--sessions N] [--keys <space>]
                                    replay the frozen corpus; measure cost, record quality, recall.
                                    --judge: another backend answers and grades. --keep: leave the
                                    written store in DIR. --store: judge a kept store, write nothing.

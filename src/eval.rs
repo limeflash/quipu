@@ -158,6 +158,7 @@ pub fn run(args: &[String]) -> i32 {
                     .unwrap_or(crate::quality::AUDIT_SAMPLE),
                 second_opinion: flag("--second-opinion").map(String::as_str),
                 split,
+                keys: flag("--keys").map(String::as_str),
             };
             report(crate::quality::run(&options))
         }
