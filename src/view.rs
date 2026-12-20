@@ -336,6 +336,7 @@ pub fn search_text(query: &str, scope: &str, views: &[View]) -> String {
     if views.iter().any(|v| v.replaced_by.is_some()) {
         out.push_str(" A record marked out of date was replaced by the record named in replaced_by: rely on that one.");
     }
+    out.push_str(" Each record holds as of its date and branch: check that it fits the code now before reusing a fix or a setting from it.");
     for view in views {
         out.push_str("\n\n");
         out.push_str(&view.text_for(false, query));
