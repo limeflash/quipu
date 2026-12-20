@@ -39,6 +39,11 @@ pub const EVOLVING: [&str; 5] = [
 /// The kind of a session's summary. Not in [`KINDS`]: a model does not
 /// write one as a record, the drain makes it from the reply's summary.
 pub const SUMMARY: &str = "summary";
+/// The kind of a turn's exchange: the user's words and the agent's final
+/// message, kept as they were (redacted) so that what the writer model left
+/// out can still be found by search. Not in [`KINDS`], never in the
+/// session-start block.
+pub const EXCHANGE: &str = "exchange";
 /// Origin of a record the drain wrote from captured events.
 pub const CAPTURED: &str = "captured";
 /// Origin of a record written by hand (`quipu add`). The drain never

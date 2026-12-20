@@ -14,7 +14,7 @@ use std::path::Path;
 use crate::index::Index;
 use crate::json::{self, Value};
 use crate::project::{self, Key};
-use crate::record::{BY_HAND, SUMMARY, Version, short_id};
+use crate::record::{BY_HAND, EXCHANGE, SUMMARY, Version, short_id};
 use crate::{drain, space};
 
 /// Characters of the whole block; about 800 tokens.
@@ -136,7 +136,14 @@ pub fn render(
         .collect();
     let mut listed: Vec<&Version> = records
         .iter()
-        .filter(|r| r.kind != SUMMARY && !r.weak && !held(r) && !ended(r) && !superseded(r.id))
+        .filter(|r| {
+            r.kind != SUMMARY
+                && r.kind != EXCHANGE
+                && !r.weak
+                && !held(r)
+                && !ended(r)
+                && !superseded(r.id)
+        })
         .collect();
     // Stable, so each group stays newest first.
     listed.sort_by_key(|r| rank(r));

@@ -28,7 +28,8 @@ use crate::json::{self, Value};
 use crate::project::{self, Key};
 use crate::prompt::{self, Batch, Draft, Parsed};
 use crate::record::{
-    self, BY_HAND, CAPTURED, EVOLVING, SUMMARY, USER_KINDS, USER_SCOPE, Version, id_hex, short_id,
+    self, BY_HAND, CAPTURED, EVOLVING, EXCHANGE, SUMMARY, USER_KINDS, USER_SCOPE, Version, id_hex,
+    short_id,
 };
 use crate::search::{Query, tokenize};
 use crate::trust;
@@ -52,6 +53,8 @@ const MAX_RELATED_QUERY: usize = 400;
 /// A turn with no change, a final message shorter than this and nothing
 /// recorded yet for the user's words to correct costs no call.
 const MIN_FINAL_FOR_SUMMARY: usize = 500;
+/// A final message shorter than this ("Done.") is not kept as an exchange.
+const MIN_EXCHANGE: usize = 80;
 const STALE_CLAIM_SECS: u64 = 1800;
 /// A temporary file this old was left by a process that died.
 const LEFTOVER_SECS: u64 = 3600;
@@ -931,6 +934,63 @@ impl Session<'_> {
         }
     }
 
+    /// Keeps the turn's exchange as a record of its own: the writer model
+    /// leaves out much of what a final message states (an answer, a
+    /// recommendation, where something is), and run to run it varies which.
+    /// No model call; the text is already redacted at capture and again here.
+    fn exchange(
+        &mut self,
+        project: &str,
+        prompts: &[String],
+        final_message: &str,
+    ) -> Result<(), Fail> {
+        let asked: Vec<&str> = prompts
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if final_message.trim().chars().count() < MIN_EXCHANGE {
+            return Ok(());
+        }
+        let index = Index::open(self.opts.space_dir)?;
+        let mut what = String::new();
+        for p in &asked {
+            what.push_str("User: ");
+            what.push_str(p);
+            what.push_str("\n\n");
+        }
+        what.push_str("Agent: ");
+        what.push_str(final_message.trim());
+        let first = asked.first().copied().unwrap_or(final_message.trim());
+        let version = Version {
+            id: record::keyed_id(&[&self.id, project, EXCHANGE, &self.worked_at.to_string()]),
+            hlc: self.next_hlc(&index),
+            machine: self.opts.machine,
+            kind: EXCHANGE.into(),
+            origin: CAPTURED.into(),
+            project: project.to_string(),
+            session: self.id.clone(),
+            title: crate::redact::redact(
+                &first
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(90)
+                    .collect::<String>(),
+            ),
+            what: crate::redact::redact(&what),
+            trust: if self.outside { trust::EXTERNAL } else { "" }.to_string(),
+            ..Version::default()
+        };
+        if self.opts.dry_run {
+            self.report.preview.push(version);
+        } else {
+            log::append(self.opts.space_dir, self.opts.machine, &[version])?;
+        }
+        Ok(())
+    }
+
     /// Processes every event of a claimed session. On error the events not
     /// yet archived are still in the claim.
     fn run(&mut self, events: Vec<Event>) -> Result<(), Fail> {
@@ -1014,6 +1074,9 @@ impl Session<'_> {
             if summary_due || may_correct {
                 self.chunk(&project, &prompts, &touches, &[], &[], &final_message, true)?;
             }
+            if turn_ended {
+                self.exchange(&project, &prompts, &final_message)?;
+            }
             done(&other);
             return Ok(());
         }
@@ -1068,6 +1131,9 @@ impl Session<'_> {
                 done(&chunk.iter().map(|e| e.path.clone()).collect::<Vec<_>>());
                 start = end;
             }
+        }
+        if turn_ended {
+            self.exchange(&by_project[last_project].0, &prompts, &final_message)?;
         }
         done(&other);
         Ok(())
@@ -2104,6 +2170,69 @@ mod tests {
             titles(&space).len(),
             3,
             "still three records for the session"
+        );
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_turn_keeps_its_exchange_and_a_bare_done_does_not() {
+        let space = temp_space();
+        turn(&space, "s1", 1);
+        drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        let index = Index::open(&space).unwrap();
+        assert!(
+            index
+                .by_session("s1")
+                .unwrap()
+                .iter()
+                .all(|r| r.kind != EXCHANGE),
+            "\"Done.\" is not worth keeping"
+        );
+
+        let answer = "The router's band steering is on Wi-Fi > Advanced; leave it on, \
+                      because the phones roam between the two bands without dropping calls.";
+        spool(
+            &space,
+            10,
+            "s1",
+            "prompt",
+            "",
+            "",
+            "where is band steering?",
+            "",
+        );
+        spool(&space, 11, "s1", "turn_end", "", "", "", answer);
+        drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        let index = Index::open(&space).unwrap();
+        let exchanges: Vec<Version> = index
+            .by_session("s1")
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == EXCHANGE)
+            .collect();
+        assert_eq!(exchanges.len(), 1);
+        let kept = &exchanges[0];
+        assert_eq!(kept.title, "where is band steering?");
+        assert!(
+            kept.what
+                .starts_with("User: where is band steering?\n\nAgent: ")
+        );
+        assert!(kept.what.contains("leave it on"));
+        let all = index.by_session("s1").unwrap();
+        let block = crate::context::render(
+            &kept.project,
+            "s2",
+            "startup",
+            &all,
+            &[],
+            &|_| false,
+            None,
+            NOW,
+        )
+        .unwrap_or_default();
+        assert!(
+            !block.contains("leave it on"),
+            "never in the session-start block"
         );
         fs::remove_dir_all(&space).unwrap();
     }

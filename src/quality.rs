@@ -35,7 +35,7 @@ use crate::index::Index;
 use crate::json;
 use crate::questions::Split;
 use crate::receipt::{self, Receipt};
-use crate::record::{SUMMARY, Version};
+use crate::record::{EXCHANGE, SUMMARY, Version};
 use crate::search::Query;
 use crate::stats::{self, Lcg};
 use crate::{clean, time};
@@ -269,6 +269,20 @@ pub fn run(options: &Options) -> io::Result<bool> {
         fs::create_dir_all(&space_dir)?;
         fs::copy(from, space_dir.join(chain::CREDENTIALS_FILE))?;
     }
+    // The copied keys leave with the run, also from a kept store.
+    struct Forget(Option<PathBuf>);
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            if let Some(path) = &self.0 {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    let _forget = Forget(
+        options
+            .keys
+            .map(|_| space_dir.join(chain::CREDENTIALS_FILE)),
+    );
     let (chain, problems) = chain::from_config(&[backend.to_string()], &space_dir);
     if chain.is_empty() && write {
         return Err(invalid(format!(
@@ -327,7 +341,10 @@ pub fn run(options: &Options) -> io::Result<bool> {
         );
     }
     let summaries = records.iter().filter(|r| r.kind == SUMMARY).count();
-    let mut sample: Vec<&Version> = records.iter().filter(|r| r.kind != SUMMARY).collect();
+    let mut sample: Vec<&Version> = records
+        .iter()
+        .filter(|r| r.kind != SUMMARY && r.kind != EXCHANGE)
+        .collect();
     let written = sample.len();
     let mut rng = Lcg(7);
     for i in (1..sample.len()).rev() {

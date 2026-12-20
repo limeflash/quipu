@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use crate::index::{Entry, Index};
 use crate::json::{self, Value};
-use crate::record::{self, SUMMARY, USER_SCOPE, Version};
+use crate::record::{self, EXCHANGE, SUMMARY, USER_SCOPE, Version};
 use crate::search::{self, Query};
 use crate::view::View;
 use crate::{chain, cli, drain, space, time};
@@ -613,11 +613,14 @@ impl Server {
                         Some("reindex"),
                     );
                 }
-                let summary = search::kind_hash(SUMMARY);
+                let (summary, exchange) = (search::kind_hash(SUMMARY), search::kind_hash(EXCHANGE));
                 obj(vec![
                     (
                         "records",
-                        n(live.iter().filter(|e| e.meta.kind != summary).count()),
+                        n(live
+                            .iter()
+                            .filter(|e| e.meta.kind != summary && e.meta.kind != exchange)
+                            .count()),
                     ),
                     ("projects", n(projects.len())),
                     ("index_files", n(runs)),
@@ -767,9 +770,13 @@ impl Server {
             .map(|(name, _)| (search::project_hash(&name), name))
             .collect();
         let summary = search::kind_hash(SUMMARY);
+        let exchange = search::kind_hash(EXCHANGE);
         // key → (records, sessions, newest clock)
         let mut found: HashMap<u64, (usize, usize, u64)> = HashMap::new();
         for e in Self::live(&index)? {
+            if e.meta.kind == exchange {
+                continue;
+            }
             let row = found.entry(e.meta.project).or_default();
             if e.meta.kind == summary {
                 row.1 += 1;
@@ -816,7 +823,8 @@ impl Server {
         let summary = search::kind_hash(SUMMARY);
         let kinds: Vec<u32> = record::KINDS.iter().map(|k| search::kind_hash(k)).collect();
         let mut entries = Self::live(&index)?;
-        entries.retain(|e| e.meta.kind != summary);
+        let exchange = search::kind_hash(EXCHANGE);
+        entries.retain(|e| e.meta.kind != summary && e.meta.kind != exchange);
         entries.reverse();
 
         // Projects in the order of their newest record, as `/api/projects`.
@@ -1179,10 +1187,12 @@ impl Server {
             .map(|p| search::project_hash(&p.to_lowercase()));
         let kind = request.param("kind").filter(|k| !k.is_empty());
         let summary = search::kind_hash(SUMMARY);
+        let exchange = search::kind_hash(EXCHANGE);
 
         let mut entries = Self::live(&index)?;
         entries.retain(|e| {
             e.meta.kind != summary
+                && e.meta.kind != exchange
                 && project.is_none_or(|p| e.meta.project == p)
                 && (keep_replaced || !replaced.contains_key(&e.meta.id))
         });

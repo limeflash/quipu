@@ -83,7 +83,7 @@ A **record** is a sequence of immutable **versions**. The newest version by `(hl
 |---|---|
 | `id` | 128-bit. Random for ordinary records. **Derived** (hash) for keyed ones: `(project, topic_key)`, `(session, project, "summary")`, `(project, "card")`, `("user", "card")` — so two machines writing the same topic converge on one record instead of two (engram.md §7.3 "topic_key across machines") |
 | `hlc`, `machine_id` | Hybrid logical clock (max of wall-clock ms and last seen + 1) and writer. The merge order (§6.3) |
-| `kind` | `decision, architecture, bugfix, feature, refactor, config, pattern, discovery, learning` (the fork's nine, `prompt.go:14-17`), plus `preference` (user scope), `summary`, `card`, `alias`, `run` (consolidation log) |
+| `kind` | `decision, architecture, bugfix, feature, refactor, config, pattern, discovery, learning` (the fork's nine, `prompt.go:14-17`), plus `preference` (user scope), `summary`, `exchange` (§3.8), `card`, `alias`, `run` (consolidation log) |
 | `origin` | `captured` · `agent` · `imported` · `derived` |
 | `project`, `session` | ids; `project` may be `none` |
 | `title`, `what`, `why`, `where`, `learned` | The body. `summary` and `card` have their own shapes (§3.5, §8.2). In `where`, an absolute path inside the record's own repository (a worktree of it included) is written relative to the checkout's root at write time, so it names the same file on every machine and outlives the worktree; other paths stay as written (`project::relative_place`, 2026-12-20) |
@@ -218,6 +218,10 @@ Decided by the owner, when asked how Quipu should meet a benchmark made of perso
 ### 3.5 Session summary
 
 One keyed record per (session, project): `goal, discoveries[], accomplished[], next_steps[], files[]`, updated from the previous summary plus the new window, never restarted (`prompt.go:53-55, 225-243`). Guard from honcho.md §6 (`summarizer.py:117-147`): a reply whose distinct-4-gram ratio is below 0.35 is a looping model → retry, then a deterministic fallback built from event targets.
+
+### 3.8 Turn exchange (2026-12-20)
+
+One record per turn that ends with a final message of 80 characters or more: kind `exchange`, the user's requests of the turn and the agent's final message as they were (both redacted at capture and again here), title from the first request. No model call. It is searchable like any record, never in the session-start block, never in the record-quality audit. Reason: the eval's misses with the answer not in the store were read one by one, and 36 of 36 had the answer in the kept part of a final message (31) or a request (5); the writer model saw it and did not record it, and which facts it drops changes from run to run. Asking for them in the prompt did not move recall (§12.14); keeping the text did.
 
 ---
 
@@ -855,6 +859,22 @@ Every difference is inside what two runs of the same code show (coverage ±10 fr
 - The price is not the obstacle: about a cent for six sessions. A new provider is one more door for text to leave by, and would be off in a work space.
 
 None of this is a result on Windows sessions, and nothing here ran the old memory on the same corpus. On Windows the code itself is checked: 92 tests pass at `cf4443b`, the drain and the chain among them.
+
+### 12.14 Facts a final message states (2026-12-20)
+
+Frozen corpus and 276 questions, `opencode deepseek-v4.1-flash none` writing, Sonnet 5.5 judging, one run per arm. 45 of 276 answers flip between two runs of nearly the same setup, so a difference of a few answers is noise.
+
+| | Before | P: prompt asks for answers and requirements | E: turn exchange (§3.8) | E + P |
+|---|---|---|---|---|
+| Records written | 534 | 483 | 434 + 135 exchanges | 467 + exchanges |
+| Correct / partial / wrong / not found | 208 / 24 / 15 / 29 | 209 / 19 / 21 / 27 | **254 / 7 / 10 / 5** | 251 / 9 / 12 / 4 |
+| Answer not in the store | 43 | 44 | 7 | 10 |
+| Records judged useful (n=60) | 68 % | 85 % | 80 % | 65 % |
+
+- E lifts recall from 75 % to 92 % (intervals 70–80 % and 88–95 % do not overlap). By kind, `multi` goes from 11 to 22 of 23, `vague` 16 to 18, `where` 19 to 23; `absent` stays 16 correct and 7 wrong, so the exchanges do not make the reader invent more.
+- P adds nothing, alone or on top of E; it is not kept.
+- The price is store size: 330 thousand characters against 146 thousand, exchanges averaging 1.4 thousand each. Search returns them beside records, so an answer read from search is longer.
+- A bias to keep in mind: the questions were written from the same requests and final messages that an exchange keeps, so this set favours keeping them verbatim. The gain on a question about events alone (what a command printed, what a file holds) is not measured here.
 
 ### 12.8 What "ready to replace quipu-archive" means
 
