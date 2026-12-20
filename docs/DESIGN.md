@@ -65,6 +65,7 @@ Resolved for every directory, with a defined answer including "none" (lessons.md
 | 2 | Repository without a remote | `local/<machine_id>/<root path>`; never synced until aliased to a real key |
 | 3 | Not a repository | `none`: records are filed under the user scope with the cwd noted |
 
+- **Which directory an event is resolved for:** the file it changed or read when the path is absolute; for a shell command that changes something and names no file, the directory it moves into (`cd`, `Set-Location`, `pushd`, `git -C`); else the session's cwd. Without the middle step, `cd ../other; git commit` from a session started in one repository filed that work under the first one: 370 of 16,029 changing shell commands in 14 days of the Windows PC's events (2026-12-20). Read-only commands keep the cwd: reading another repository is mostly research for the one the session is in.
 - The project **id** is a hash of the key; the **display name** is the last path segment and is never used as identity.
 - An alias table (a synced record) maps old keys to new ones for renames and for binding a `local/` project.
 - **Source:** engram.md §5.6 and §9.2 "smaller traps" (`detect.go:771-784`: the name is only the remote's last segment, so `work/api` and `personal/api` collide); §9.3 q4.

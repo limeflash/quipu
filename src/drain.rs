@@ -216,11 +216,22 @@ fn set_attempts(space_dir: &Path, session: &str, count: u32) {
 }
 
 /// The project an event belongs to: the repository of the file it touched,
-/// else of the directory it ran in.
+/// else of the directory a changing shell command moved into (`cd`,
+/// `Set-Location`, `pushd`, `git -C`), else of the directory it ran in.
+/// Without the middle step, `cd ../other; git commit` from a session started
+/// in one repository filed the work under that one (about 3% of shell
+/// changes, measured 2026-12-20). Read-only commands keep the session's
+/// directory: reading another repository is mostly research for this one.
 fn project_of(event: &Event) -> String {
     let target = Path::new(&event.target);
+    let moved = (event.kind == Kind::Change
+        && event.target.is_empty()
+        && matches!(event.tool.as_str(), "Bash" | "PowerShell" | "shell"))
+    .then(|| command_dir(&event.input, Path::new(&event.cwd)))
+    .flatten();
     let dirs = [
         target.is_absolute().then(|| target.parent()).flatten(),
+        moved.as_deref(),
         Some(Path::new(&event.cwd)),
     ];
     for dir in dirs.into_iter().flatten() {
@@ -229,6 +240,41 @@ fn project_of(event: &Event) -> String {
         }
     }
     String::new()
+}
+
+/// The first directory a shell command moves into: `cd <dir>`, `cd /d <dir>`,
+/// `Set-Location [-Path|-LiteralPath] <dir>`, `pushd <dir>`, `sl <dir>` at
+/// the start of a statement, or `git -C <dir>` anywhere. Relative to `cwd`.
+fn command_dir(command: &str, cwd: &Path) -> Option<PathBuf> {
+    let unquote = |w: &str| w.trim_matches(|c| c == '"' || c == '\'').to_string();
+    let mut found = None;
+    'statements: for statement in command.split([';', '&', '|', '\n', '(']) {
+        let words: Vec<&str> = statement.split_whitespace().collect();
+        if let Some(first) = words.first()
+            && ["cd", "chdir", "set-location", "pushd", "sl"]
+                .contains(&first.to_ascii_lowercase().as_str())
+        {
+            let arg = words[1..].iter().find(|w| {
+                !w.starts_with('-') && !w.eq_ignore_ascii_case("/d") && !w.starts_with('$')
+            });
+            if let Some(arg) = arg {
+                found = Some(unquote(arg));
+                break 'statements;
+            }
+        }
+        for pair in words.windows(3) {
+            if pair[0] == "git" && pair[1] == "-C" {
+                found = Some(unquote(pair[2]));
+                break 'statements;
+            }
+        }
+    }
+    let dir = PathBuf::from(found.filter(|d| !d.is_empty() && d != "-" && d != "~")?);
+    Some(if dir.is_absolute() {
+        dir
+    } else {
+        cwd.join(dir)
+    })
 }
 
 /// Asked of a model that is shown the user's words and one statement, and
@@ -1701,6 +1747,72 @@ mod tests {
     use crate::chain::tests::Scripted;
 
     const NOW: u64 = 1_795_427_887;
+
+    #[test]
+    fn a_shell_change_in_another_repository_goes_to_that_one() {
+        let base = temp_space();
+        for (name, url) in [
+            ("here", "github.com/acme/here"),
+            ("there", "github.com/acme/there"),
+        ] {
+            fs::create_dir_all(base.join(name).join(".git")).unwrap();
+            fs::write(
+                base.join(name).join(".git/config"),
+                format!("[remote \"origin\"]\n\turl = https://{url}.git\n"),
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(base.join("there/src")).unwrap();
+        let here = base.join("here");
+        let event = |kind: Kind, input: &str| Event {
+            path: PathBuf::new(),
+            event: capture::Event {
+                kind,
+                tool: "PowerShell".into(),
+                cwd: here.to_string_lossy().into_owned(),
+                input: input.into(),
+                target: if kind == Kind::Touch {
+                    input.into()
+                } else {
+                    String::new()
+                },
+                ..capture::Event::default()
+            },
+        };
+        let there = base.join("there");
+        for command in [
+            format!("cd {}; git commit -m x", there.display()),
+            format!("Set-Location -Path \"{}\" && cargo build", there.display()),
+            "cd ../there/src && make".to_string(),
+            format!("git -C {} push", there.display()),
+            "cd /d ..\\there & git add .".to_string(),
+        ] {
+            assert_eq!(
+                project_of(&event(Kind::Change, &command)),
+                "github.com/acme/there",
+                "{command}"
+            );
+        }
+        for command in [
+            // Reading another repository stays with the session's project.
+            format!("cd {}; git log", there.display()),
+            "cargo test".to_string(),
+            "cd $root; make".to_string(),
+            "cd ../nowhere; make".to_string(),
+        ] {
+            let kind = if command.contains("git log") {
+                Kind::Touch
+            } else {
+                Kind::Change
+            };
+            assert_eq!(
+                project_of(&event(kind, &command)),
+                "github.com/acme/here",
+                "{command}"
+            );
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
 
     fn temp_space() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
