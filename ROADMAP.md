@@ -15,13 +15,12 @@ Short and honest. Nothing here is a promise or a date; the order can change with
 - **Import** from an engram export.
 - **The eval harness**: hook and search latency, redaction, record quality, recall, cost.
 - Running daily on macOS and Windows in place of the memory it replaced.
+- **Prebuilt releases** for macOS and Windows, built by CI from a tag, and CI on both operating systems for every change.
 
 ## Next
 
-- **Prebuilt releases** for macOS and Windows, built by CI, so nobody needs `cargo` and `trunk` to try it.
-- **CI on both operating systems** for every change.
 - **Less noise in records.** About a quarter of audited records are still noise; the target is under a fifth.
-- **Stale facts.** Most wrong answers come from an older state of a fact being found after a newer one was recorded.
+- **Facts that were never recorded.** In the latest run (276 questions) 68 answers were not correct; for 43 of them the answer is not in the store at all, and 25 are search misses. Questions about a changed state score like the rest (17 of 23 correct): an older state winning over a newer record is no longer the main cause, as it was in the first measurement.
 - **Three runs per measurement** instead of one, and recall measured with stronger agent models.
 - **A head-to-head on a public benchmark** against engram, Honcho and mem0, with cost reported beside quality. The plan is in [docs/benchmarks.md](docs/benchmarks.md); nothing has been run.
 
