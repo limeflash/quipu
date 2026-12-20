@@ -66,8 +66,9 @@ usage: quipu <command>
                                    make an earlier version current again; nothing is removed
   forget --space <name> <id>       take a record out of every answer, on every machine;
                                    restore brings it back
-  move --space <name> --project <host/owner/repo> <session>...
-                                   put records those sessions wrote with no project into it
+  move --space <name> --project <host/owner/repo> <session|#record>...
+                                   put records those sessions wrote with no project into it,
+                                   and records named by id from whatever project they are in
   reindex --space <name>           rebuild the search index from the log
   drain --space <name> [--dry-run] turn spooled events into records (dry run: show, write nothing)
   probe --space <name>             send one tiny request to every model backend

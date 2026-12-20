@@ -250,6 +250,42 @@ pub fn move_session(
     Ok(moved)
 }
 
+/// Puts one record into `project`, whatever project it was in: for a record
+/// filed under the repository a session started in while the work was in
+/// another one. A new version, as for [`move_session`].
+pub fn move_record(space_dir: &Path, id: &str, project: &str) -> Result<Version, String> {
+    let io_text = |e: io::Error| e.to_string();
+    let machine = crate::space::read_config(space_dir)
+        .map_err(io_text)?
+        .machine_id;
+    if machine == 0 {
+        return Err("the space's config has no machine_id".into());
+    }
+    let index = Index::open(space_dir).map_err(io_text)?;
+    let head = index
+        .by_prefix(id.trim_start_matches('#'))
+        .map_err(io_text)?
+        .ok_or_else(|| format!("no single record matches \"{id}\""))?;
+    if head.deleted {
+        return Err("that record is forgotten".into());
+    }
+    if head.project == project {
+        return Err(format!(
+            "#{} is already in {project}",
+            crate::record::short_id(head.id)
+        ));
+    }
+    let moved = Version {
+        hlc: time::now_ms().max(index.max_hlc().saturating_add(1)),
+        machine,
+        based_on: Some(head.identity()),
+        project: project.to_string(),
+        ..head
+    };
+    crate::log::append(space_dir, machine, std::slice::from_ref(&moved)).map_err(io_text)?;
+    Ok(moved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

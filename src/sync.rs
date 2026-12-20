@@ -1658,6 +1658,10 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        // One record filed under the wrong repository moves by its id.
+        let hex2 = crate::record::id_hex(2);
+        crate::heads::move_record(&a, &format!("#{hex2}"), "github.com/x/z").unwrap();
+        assert!(crate::heads::move_record(&a, &hex2, "github.com/x/z").is_err());
         cycle(&a).unwrap().unwrap();
         cycle(&b).unwrap().unwrap();
         let index = Index::open(&b).unwrap();
@@ -1669,7 +1673,7 @@ mod tests {
                 .project
         };
         assert_eq!(project(1), "gitlab.com/me/game");
-        assert_eq!(project(2), "github.com/x/y");
+        assert_eq!(project(2), "github.com/x/z");
         assert_eq!(project(3), "");
     }
 
