@@ -174,11 +174,74 @@ fn DeleteButton(id: String) -> impl IntoView {
       </span>
     }
 }
+/// Move to project on the record card: a picker of this memory's projects,
+/// then `POST /api/records/move` at once, and a toast with Undo that moves it
+/// back the same way.
+#[component]
+fn MoveButton(id: String, project: String, moved: Callback<String>) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let query = RwSignal::new(String::new());
+    // (text, the project to move back to for Undo, failed)
+    let toast = RwSignal::new(None::<(String, Option<String>, bool)>);
+    let projects = LocalResource::new(move || async move { api::get::<api::Projects>("/api/projects").await });
+    let current = StoredValue::new(project);
+    let id = StoredValue::new(id);
+    let go = move |to: String, undo: bool| {
+        let from = current.get_value();
+        open.set(false);
+        busy.set(true);
+        leptos::task::spawn_local(async move {
+            let done = match api::get::<api::StoreInfo>("/api/store").await {
+                Ok(info) => api::post_json::<serde_json::Value>("/api/records/move", &serde_json::json!({ "token": info.token, "id": id.get_value(), "project": to })).await,
+                Err(failure) => Err(failure),
+            };
+            let _ = busy.try_set(false);
+            match done {
+                Ok(_) => {
+                    current.set_value(to.clone());
+                    let name = fmt::project(&to);
+                    let _ = toast.try_set(Some(if undo { (tf("Moved back to {project}", &[("project", name)]), None, false) } else { (tf("Moved to {project}", &[("project", name)]), Some(from), false) }));
+                    moved.run(to);
+                }
+                Err(failure) => {
+                    let _ = toast.try_set(Some((tf("Not moved. {why}", &[("why", failure.sentence())]), None, true)));
+                }
+            }
+        });
+    };
+    view! {
+      <span style="position: relative">
+        <button type="button" class="btn" disabled=move || busy.get() aria-expanded=move || open.get().to_string() aria-haspopup="listbox" on:click=move |_| { query.set(String::new()); open.update(|o| *o = !*o); }>{move || if busy.get() { tr("Moving…") } else { tr("Move to project…") }}</button>
+        {move || open.get().then(|| view! {
+          <div role="dialog" aria-label=tr("Move to project") on:keydown=move |e| if e.key() == "Escape" { e.stop_propagation(); open.set(false); } style="position: absolute; left: 0; bottom: 40px; z-index: 3; width: 300px; padding: 8px; border: 1px solid #2E2F34; border-radius: 12px; background: #17181B; box-shadow: 0 16px 48px rgba(0,0,0,.45); display: flex; flex-direction: column; gap: 4px">
+            <span style="display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 1px solid #2E2F34; border-radius: 8px; background: #0E0F11"><input prop:value=move || query.get() on:input=move |e| query.set(event_target_value(&e)) placeholder=tr("Find a project") aria-label=tr("Find a project") autofocus spellcheck="false" style="flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: #F2F2F3; font: inherit; font-size: 13px"/></span>
+            <div role="listbox" style="display: flex; flex-direction: column; max-height: 232px; overflow: auto; padding-top: 4px">{move || projects.get().map(|result| match result {
+              Err(failure) => view! { <Failed failure=failure/> }.into_any(),
+              Ok(list) => {
+                let q = query.get().to_lowercase();
+                let cur = current.get_value();
+                let mut keys: Vec<String> = list.projects.into_iter().map(|p| p.key).filter(|k| !k.is_empty() && (q.is_empty() || k.to_lowercase().contains(&q))).collect();
+                keys.sort_by_key(|k| *k != cur);
+                if keys.is_empty() { return view! { <span class="t3" style="padding: 12px 10px; font-size: 12px">{tr("No project has that in its name")}</span> }.into_any(); }
+                keys.into_iter().take(60).map(|k| { let is_cur = k == cur; let name = fmt::project(&k); let title = k.clone(); view! { <button type="button" role="option" class="row" title=title aria-selected=is_cur.to_string() aria-disabled=is_cur.to_string() on:click=move |_| if !is_cur { go(k.clone(), false) } style=format!("display:flex;flex:none;align-items:center;gap:10px;width:100%;height:32px;padding:0 10px;border-radius:6px;text-align:left;{}", if is_cur { "color:#85868C;cursor:default" } else { "" })><span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{name}</span>{is_cur.then(|| view! { <span class="t3" style="font-size: 12px">{tr("current")}</span> })}</button> } }).collect_view().into_any()
+              }
+            })}</div>
+            <span class="t3" style="padding: 4px 10px 2px; font-size: 11px; border-top: 1px solid #232428">{tr("Moves at once. You can undo it right after")}</span>
+          </div>
+        })}
+        {move || toast.get().map(|(text, back, bad)| view! {
+          <div role="status" aria-live="polite" style="position: fixed; left: 50%; bottom: 24px; z-index: 30; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 6px 0 14px; border: 1px solid #2E2F34; border-radius: 10px; background: #17181B; box-shadow: 0 12px 40px rgba(0,0,0,.45); white-space: nowrap"><span style=format!("width:8px;height:8px;border-radius:2px;background:{}", if bad { "#FF6B6B" } else { "#3DDC6E" })></span><span>{text}</span>{back.map(|to| view! { <button type="button" class="btn" on:click=move |_| { toast.set(None); go(to.clone(), true); } style="height: 28px; padding: 0 10px; font-size: 12px">{tr("Undo")}</button> })}<button type="button" class="btn" aria-label=tr("Close") on:click=move |_| toast.set(None) style="height: 28px; padding: 0 10px; font-size: 12px; background: none">"×"</button></div>
+        })}
+      </span>
+    }
+}
 #[component]
 pub fn RecordModal(id: String) -> impl IntoView {
     let shared = ctx();
     let request_id = id.clone();
     let map = LocalResource::new(move || async move { api::get::<api::Map>("/api/map").await });
+    let moved_to = RwSignal::new(None::<(String, String)>);
     let record = LocalResource::new(move || {
         let id = request_id.clone();
         async move { api::get::<api::Record>(&format!("/api/records/{}", api::enc(&id))).await }
@@ -202,15 +265,17 @@ pub fn RecordModal(id: String) -> impl IntoView {
             let title_style = format!("margin:0;font-size:18px;line-height:26px;font-weight:600;letter-spacing:-0.01em;{}", if r.replaced_by.is_some() { "text-decoration:line-through;text-decoration-color:#5C5D63;color:#9A9BA1" } else { "" });
             let copy_id = r.id.clone();
             let delete_id = r.id.clone();
+            let movable = r.project != "@user" && !r.project.is_empty();
+            let (move_id, move_project) = (r.id.clone(), r.project.clone());
             let hist = history(&r); let start = start_line(&r); let strip_record = r.clone();
             view! {
               <div style="display: flex; align-items: center; gap: 8px"><span style=format!("width:8px;height:8px;border-radius:2px;background:{}", fmt::kind_color(&r.kind))></span><span>{fmt::kind_name(&r.kind)}</span><span class="t3 mono" style="font-size: 12px">"#" {r.short_id}</span><span class="t3" style="margin-left: auto; font-size: 12px">{place.map(|(at, of)| tf("{at} of {of}", &[("at", (at + 1).to_string()), ("of", of.to_string())]))}</span><button type="button" class="btn" disabled=before.is_none() on:click=move |_| if let Some(id) = before.clone() { shared.record.set(Some(id)) } aria-label=tr("Previous record") style="width: 28px; height: 28px; padding: 0; text-align: center">"↑"</button><button type="button" class="btn" disabled=after.is_none() on:click=move |_| if let Some(id) = after.clone() { shared.record.set(Some(id)) } aria-label=tr("Next record") style="width: 28px; height: 28px; padding: 0; text-align: center">"↓"</button><button type="button" class="btn" on:click=move |_| shared.record.set(None) style="height: 28px; padding: 0 10px; font-weight: 400">{tr("Close")}</button></div>
-              <div style="display: flex; flex-direction: column; gap: 8px"><h2 style=title_style><Text text=r.title highlight=highlights()/></h2><span class="t2" title=r.project.clone()>{if r.project == "@user" { tr("About you").to_string() } else { fmt::project(&r.project) }}" · "<fmt::MachineName id=r.machine.clone()/>" · "{fmt::date_time(&r.written_at)}</span>{r.doubted.then(|| view! { <span class="t2">{tr("A second opinion doubted this is worth keeping. It is still found, but ranked lower")}</span> })}{r.replaced_by.map(|id| { let label = short(&id); view! { <span class="t2">{tr("Out of date. Replaced by")}" "<button type="button" style="color: #4C8DFF" on:click=move |_| shared.record.set(Some(id.clone()))>"#"{label.clone()}</button></span> } })}</div>
+              <div style="display: flex; flex-direction: column; gap: 8px"><h2 style=title_style><Text text=r.title highlight=highlights()/></h2><span class="t2" title=r.project.clone()>{let (project, id) = (r.project.clone(), r.id.clone()); move || if project == "@user" { tr("About you").to_string() } else { fmt::project(&moved_to.get().filter(|m| m.0 == id).map_or(project.clone(), |m| m.1)) }}" · "<fmt::MachineName id=r.machine.clone()/>" · "{fmt::date_time(&r.written_at)}</span>{r.doubted.then(|| view! { <span class="t2">{tr("A second opinion doubted this is worth keeping. It is still found, but ranked lower")}</span> })}{r.replaced_by.map(|id| { let label = short(&id); view! { <span class="t2">{tr("Out of date. Replaced by")}" "<button type="button" style="color: #4C8DFF" on:click=move |_| shared.record.set(Some(id.clone()))>"#"{label.clone()}</button></span> } })}</div>
               <div style="padding: 14px 16px; border-radius: 10px; background: #0E0F11; display: flex; flex-direction: column; gap: 8px"><span class="t3 mono" style="font-size: 11px">{tr("[ MEMORY TEXT, SHOWN AS WRITTEN ]")}</span>{if let Some(s) = r.summary { view! { <div style="color: #DCDCDF; line-height: 22px; display:flex; flex-direction:column; gap:8px">{section("Goal", s.goal)}{section("Discoveries", s.discoveries)}{section("Accomplished", s.accomplished)}{section("Next steps", s.next_steps)}{section("Files", s.files)}</div> }.into_any() } else { view! { <p class="pre" style="margin: 0; color: #DCDCDF; line-height: 22px"><Text text=r.what highlight=highlights()/></p> }.into_any() }}</div>
               <dl style="margin: 0; display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 10px 16px">{field("Why", r.why)}{field("Where", r.place)}{field("Learned", r.learned)}{(!r.keywords.is_empty()).then(|| view! { <dt class="t3">{tr("words")}</dt><dd style="margin: 0; display: flex; flex-wrap: wrap; gap: 4px">{r.keywords.into_iter().map(|w| view! { <span style="height: 22px; line-height: 22px; padding: 0 8px; border-radius: 6px; background: #232428; font-size: 12px; color: #C9CACE">{w}</span> }).collect_view()}</dd> })}</dl>
               <div class="t2" style="display:flex; flex-wrap:wrap; gap:8px">{(r.recorded_again > 0).then(|| tf("seen ×{n}", &[("n", r.recorded_again.to_string())]))}{(!r.sources.is_empty()).then(|| tn("rests on {n} event|rests on {n} events", r.sources.len() as u64))}{(!r.topic_key.is_empty()).then(|| view! { <span>{r.topic_key}</span> })}{r.replaces.into_iter().map(|id| { let label = short(&id); view! { <button type="button" style="color: #4C8DFF" on:click=move |_| shared.record.set(Some(id.clone()))>{tf("replaces #{id}", &[("id", label.clone())])}</button> } }).collect_view()}</div>
               {hist}{move || { let r = strip_record.clone(); map.get().map(|result| match result { Ok(m) => memory_strip(m, r).into_any(), Err(failure) => view! { <Failed failure=failure/> }.into_any() }) }}{start}
-              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid #232428"><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Edit")}</button><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Mark replaced")}</button><button type="button" class="btn" on:click=move |_| { let _ = window().navigator().clipboard().write_text(&copy_id); }>{tr("Copy id")}</button><DeleteButton id=delete_id/></div>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid #232428"><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Edit")}</button><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Mark replaced")}</button><button type="button" class="btn" on:click=move |_| { let _ = window().navigator().clipboard().write_text(&copy_id); }>{tr("Copy id")}</button>{movable.then(|| view! { <MoveButton id=move_id project=move_project moved=Callback::new({ let id = r.id.clone(); move |to| moved_to.set(Some((id.clone(), to))) })/> })}<DeleteButton id=delete_id/></div>
             }.into_any()
           } })}
         </aside>

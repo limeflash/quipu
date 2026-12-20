@@ -269,4 +269,33 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "Закреплён. Он сохраняет свой цвет на карте при любом порядке",
     ),
+    // Overview: agents using the memory
+    ("Agents used the memory", "Агенты пользовались памятью"),
+    ("[ USED BY AGENTS · LAST 7 DAYS ]", "[ ИСПОЛЬЗУЕТСЯ АГЕНТАМИ · 7 ДНЕЙ ]"),
+    ("opened", "открыто"),
+    ("found, not opened", "найдено, не открыто"),
+    ("{opened} of {found}", "{opened} из {found}"),
+    (
+        "search that found something led to the agent opening a record|searches that found something led to the agent opening a record",
+        "поиск, который что-то нашёл, привёл к открытию записи|поиска, которые что-то нашли, привели к открытию записи|поисков, которые что-то нашли, привели к открытию записи",
+    ),
+    ("{day} · {found} found, {opened} opened", "{day} · найдено {found}, открыто {opened}"),
+    ("Reminders to search, sent at session start", "Напоминаний поискать, отправленных в начале сессии"),
+    ("No agent has searched the memory this week", "За неделю ни один агент не искал в памяти"),
+    (
+        "Agents were reminded {n} time. A search shows here once it finds something|Agents were reminded {n} times. A search shows here once it finds something",
+        "Агентам напомнили {n} раз. Поиск появится здесь, когда что-то найдёт|Агентам напомнили {n} раза. Поиск появится здесь, когда что-то найдёт|Агентам напомнили {n} раз. Поиск появится здесь, когда что-то найдёт",
+    ),
+    ("Searches are counted once agents start asking the memory", "Поиски начнут считаться, когда агенты станут обращаться к памяти"),
+    // A record: move to project
+    ("Move to project…", "Перенести в проект…"),
+    ("Move to project", "Перенести в проект"),
+    ("Moving…", "Переношу…"),
+    ("Find a project", "Найти проект"),
+    ("current", "текущий"),
+    ("No project has that in its name", "Ни в одном названии проекта этого нет"),
+    ("Moves at once. You can undo it right after", "Переносится сразу. Сразу после этого можно отменить"),
+    ("Moved to {project}", "Перенесено в {project}"),
+    ("Moved back to {project}", "Возвращено в {project}"),
+    ("Not moved. {why}", "Не перенесено. {why}"),
 ];

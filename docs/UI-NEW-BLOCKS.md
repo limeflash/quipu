@@ -100,7 +100,7 @@ States: closed · open · confirming (name typed wrongly / rightly) · working �
 
 **Built so far:** nothing. The data needed is the row's existing `installed` flag for Codex (`GET /api/agents`); no new request.
 
-## 9. Does the memory get used — Overview (proposed; the data is built)
+## 9. Does the memory get used — Overview (built)
 
 **Why.** Records are worth something only if agents read them. Since 2026-12-20 the MCP server notes every search that found something and every record an agent opened. The number that matters: of the searches that found something, how many were followed by the agent opening one of the records it found. Today only `quipu status` prints it ("recall, last 7 days: 40 search(es) found something, 12 were followed by opening a record they found").
 
@@ -113,7 +113,7 @@ States: closed · open · confirming (name typed wrongly / rightly) · working �
 
 **States to draw.** No search yet ("No agent has searched the memory this week") · fewer than 20 searches (counts only) · 20 or more (counts and share) · log unreadable (the card absent).
 
-**Built so far:** the log (`state/recall`) and its count (`mcp::recall_since`). There is no request for the page yet: it would be one more field in `GET /api/status`.
+**Built:** the card on Overview, drawn as the mockup has it: the week's count, one cell per day with a square per search (filled when the agent opened a record it found), the share from 20 searches up, and the reminders sent. Data: `"recall"` in `GET /api/status` (`mcp::recall_days`, 24-hour windows counted back from now).
 
 ## 10. Branch and "holds until" on a record — Records, the record card (proposed; nothing built)
 
@@ -130,7 +130,7 @@ States: closed · open · confirming (name typed wrongly / rightly) · working �
 
 **States to draw.** Neither field · branch only · until in the future · until passed · both · narrow width.
 
-## 11. Move a record to another project — Records, the record card (proposed; the command exists)
+## 11. Move a record to another project — Records, the record card (built)
 
 **Why.** A session started in one repository that worked in another used to file that work under the first. New records go to the right project since 2026-12-20, but the old ones stay where they are. `quipu move --project <key> #<id>` moves one; the page has no way to do it.
 
@@ -144,7 +144,7 @@ States: closed · open · confirming (name typed wrongly / rightly) · working �
 
 **States to draw.** Card with the button · picker open · picker searched · moving · moved (toast with Undo) · failed (the reason in the toast) · a forgotten record (no button).
 
-**Built so far:** the move itself (`heads::move_record`, `quipu move` with a record id). The page needs one request, `POST /api/records/<id>/move` with the project key, built when the design is chosen.
+**Built:** the button, the picker and the toast with Undo, as the mockup has them. Request: `POST /api/records/move` with `id` and `project` (409 with the reason when the record is forgotten or already there).
 
 ## What exists, for the person making the design
 

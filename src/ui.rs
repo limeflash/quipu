@@ -65,8 +65,9 @@ const BOOT_SCRIPT: &str = "boot.js";
 
 const REDACT_PATH: &str = "/api/redact";
 /// The requests that are sent with POST.
-const POSTED: [&str; 19] = [
+const POSTED: [&str; 20] = [
     "/api/records/forget",
+    "/api/records/move",
     "/api/records/restore",
     "/api/agents/install",
     "/api/agents/uninstall",
@@ -171,6 +172,31 @@ struct Server {
     changing: std::sync::Mutex<()>,
     /// Where the agents keep their configuration.
     agents: crate::agents::Roots,
+}
+
+/// The last seven days of agents using the memory, oldest first: per day
+/// `[searches that found something, followed by opening one]`, and the
+/// prompt reminders sent in that week.
+fn recall_json(dir: &Path, now: u64) -> Value {
+    let since = now.saturating_sub(7 * 86_400);
+    let reminders = std::fs::read_to_string(dir.join(crate::remind::LOG))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split('\t').next()?.parse::<u64>().ok())
+        .filter(|&at| at >= since)
+        .count();
+    obj(vec![
+        (
+            "days",
+            Value::Arr(
+                crate::mcp::recall_days(dir, now, 7)
+                    .into_iter()
+                    .map(|(found, opened)| Value::Arr(vec![n(found), n(opened)]))
+                    .collect(),
+            ),
+        ),
+        ("reminders", n(reminders)),
+    ])
 }
 
 fn obj(members: Vec<(&str, Value)>) -> Value {
@@ -644,6 +670,7 @@ impl Server {
                         .collect(),
                 ),
             ),
+            ("recall", recall_json(&self.dir, now)),
             (
                 "capture",
                 obj(vec![
@@ -1079,6 +1106,30 @@ impl Server {
         ]))
     }
 
+    /// `POST /api/records/move`: `id` (the full id) and `project` (a
+    /// repository key). Writes a new version in that project; it spreads at
+    /// the next sync. Moving it back the same way undoes it.
+    fn record_move(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let id = body
+            .str_at("id")
+            .filter(|id| record::parse_id(id).is_some())
+            .ok_or_else(|| Problem(400, "which record? give its full id".into()))?;
+        let project = body
+            .str_at("project")
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| Problem(400, "which project? give its key".into()))?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let version =
+            crate::heads::move_record(&self.dir, id, project).map_err(|why| Problem(409, why))?;
+        crate::sync::start_detached(&self.dir, &self.space);
+        Ok(obj(vec![
+            ("ok", Value::Bool(true)),
+            ("id", Value::Str(record::id_hex(version.id))),
+            ("project", s(&version.project)),
+        ]))
+    }
+
     /// Every version of a record the log holds, newest first, each as a
     /// record with `"version"` (what `quipu restore --version` takes) and
     /// `"current"`; and whether two of them were written without knowledge
@@ -1367,6 +1418,7 @@ impl Server {
             ["records"] => self.records(request),
             ["records", "forget"] => self.record_change(request, true),
             ["records", "restore"] => self.record_change(request, false),
+            ["records", "move"] => self.record_move(request),
             ["records", id] => self.record(id),
             ["records", id, "history"] => self.history(id),
             ["sessions"] => self.sessions(request),
@@ -1853,6 +1905,20 @@ mod tests {
 
         assert_eq!(change("/api/records/restore", with_token(&full)), 200);
         assert_eq!(get(&server, "/api/records/aaaa0000").0, 200, "back again");
+
+        let move_to = |project: &str| {
+            change(
+                "/api/records/move",
+                format!("{{\"token\":\"{TOKEN}\",\"id\":\"{full}\",\"project\":\"{project}\"}}"),
+            )
+        };
+        assert_eq!(move_to(""), 400, "no project");
+        assert_eq!(move_to("github.com/a/other"), 200);
+        assert_eq!(
+            get(&server, "/api/records/aaaa0000").1.str_at("project"),
+            Some("github.com/a/other")
+        );
+        assert_eq!(move_to("github.com/a/other"), 409, "already there");
     }
 
     #[test]

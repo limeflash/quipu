@@ -535,7 +535,9 @@ pub fn status(args: &[String]) -> i32 {
     if let Some(check) = &health.user_check {
         println!("records about you: also checked by {}", check.name);
     }
-    let (searches, followed) = crate::mcp::recall_since(&dir, now.saturating_sub(7 * 86_400));
+    let (searches, followed) = crate::mcp::recall_days(&dir, now, 7)
+        .iter()
+        .fold((0, 0), |a, d| (a.0 + d.0, a.1 + d.1));
     if searches > 0 {
         println!(
             "recall, last 7 days: {searches} search(es) found something, {followed} were followed by opening a record they found"

@@ -82,13 +82,16 @@ fn fenced(text: &str) -> String {
 /// Where searches and opened records are noted, under the space.
 pub(crate) const RECALL_LOG: &str = "state/recall";
 
-/// Since `since` (Unix seconds): searches that found something, and how many
-/// of them were followed, in the same session, by opening a record they found.
-pub fn recall_since(space_dir: &Path, since: u64) -> (usize, usize) {
+/// For each of the last `days` days, oldest first (24-hour windows counted
+/// back from `now`, Unix seconds): searches that found something, and how
+/// many of them were followed, in the same session, by opening a record they
+/// found. A follow counts on the day of its search.
+// ponytail: 24-hour windows, not calendar days in the person's time zone.
+pub fn recall_days(space_dir: &Path, now: u64, days: usize) -> Vec<(usize, usize)> {
     let text = std::fs::read_to_string(space_dir.join(RECALL_LOG)).unwrap_or_default();
-    // (process, ids of a search not yet followed by opening one of them)
-    let mut open: Vec<(String, Vec<String>)> = Vec::new();
-    let (mut searches, mut followed) = (0, 0);
+    let mut out = vec![(0, 0); days];
+    // (process, day of the search, ids it found not yet opened)
+    let mut open: Vec<(String, usize, Vec<String>)> = Vec::new();
     for line in text.lines() {
         let mut fields = line.split('\t');
         let (Some(at), Some(pid), Some(what), Some(ids)) =
@@ -96,9 +99,12 @@ pub fn recall_since(space_dir: &Path, since: u64) -> (usize, usize) {
         else {
             continue;
         };
-        if at.parse::<u64>().is_ok_and(|at| at < since) {
+        let Ok(at) = at.parse::<u64>() else { continue };
+        let ago = (now.saturating_sub(at) / 86_400) as usize;
+        if ago >= days {
             continue;
         }
+        let day = days - 1 - ago;
         let ids: Vec<String> = ids
             .split(',')
             .filter(|i| !i.is_empty())
@@ -106,18 +112,20 @@ pub fn recall_since(space_dir: &Path, since: u64) -> (usize, usize) {
             .collect();
         match what {
             "search" if !ids.is_empty() => {
-                searches += 1;
-                open.push((pid.to_string(), ids));
+                out[day].0 += 1;
+                open.push((pid.to_string(), day, ids));
             }
-            "get" => {
-                let before = open.len();
-                open.retain(|(p, found)| !(p == pid && found.iter().any(|f| ids.contains(f))));
-                followed += before - open.len();
-            }
+            "get" => open.retain(|(p, day, found)| {
+                let hit = p == pid && found.iter().any(|f| ids.contains(f));
+                if hit {
+                    out[*day].1 += 1;
+                }
+                !hit
+            }),
             _ => {}
         }
     }
-    (searches, followed)
+    out
 }
 
 struct Server {
@@ -744,18 +752,29 @@ mod tests {
     #[test]
     fn a_search_followed_by_opening_what_it_found_is_counted() {
         let s = server();
-        assert_eq!(recall_since(&s.space_dir, 0), (0, 0));
+        let now = crate::time::now_secs();
+        let week = |now| -> (usize, usize) {
+            recall_days(&s.space_dir, now, 7)
+                .iter()
+                .fold((0, 0), |a, d| (a.0 + d.0, a.1 + d.1))
+        };
+        assert_eq!(week(now), (0, 0));
         call(&s, "mem_search", r#"{"query":"hook"}"#);
         call(&s, "mem_search", r#"{"query":"nothing-matches-this"}"#);
-        assert_eq!(recall_since(&s.space_dir, 0), (1, 0));
+        assert_eq!(week(now), (1, 0));
         call(&s, "mem_get", r#"{"id":"cccc0000"}"#);
-        assert_eq!(recall_since(&s.space_dir, 0), (1, 0), "not one it found");
+        assert_eq!(week(now), (1, 0), "not one it found");
         call(&s, "mem_get", r#"{"id":"aaaa0000"}"#);
         call(&s, "mem_get", r#"{"id":"aaaa0000"}"#);
-        assert_eq!(recall_since(&s.space_dir, 0), (1, 1));
+        assert_eq!(week(now), (1, 1));
+        assert_eq!(
+            recall_days(&s.space_dir, now, 7)[6],
+            (1, 1),
+            "today is last"
+        );
         let log = std::fs::read_to_string(s.space_dir.join(RECALL_LOG)).unwrap();
         assert!(!log.contains("hook"), "the query is never written");
-        assert_eq!(recall_since(&s.space_dir, u64::MAX), (0, 0));
+        assert_eq!(week(now + 8 * 86_400), (0, 0), "a week later it is gone");
         std::fs::remove_dir_all(&s.space_dir).unwrap();
     }
 

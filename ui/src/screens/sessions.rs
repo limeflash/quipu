@@ -10,7 +10,7 @@ use leptos::prelude::*;
 fn day_key(d: &js_sys::Date) -> String {
     format!("{}-{}-{}", d.get_full_year(), d.get_month(), d.get_date())
 }
-fn day_name(d: &js_sys::Date, today: bool) -> String {
+pub fn day_name(d: &js_sys::Date, today: bool) -> String {
     if today {
         tr("Today").into()
     } else {

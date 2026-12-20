@@ -331,6 +331,17 @@ pub struct Sync {
     pub last_cycle_at: Option<String>,
 }
 
+/// Agents using the memory over the last seven days.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AgentRecall {
+    /// Oldest first, the last is today: `[searches that found something,
+    /// followed by opening a record they found]`.
+    pub days: Vec<(u64, u64)>,
+    /// Prompt reminders to search sent in those days.
+    pub reminders: u64,
+}
+
 /// `/api/status` (UI.md C.5).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -342,6 +353,7 @@ pub struct Status {
     pub platforms: std::collections::BTreeMap<String, String>,
     pub capture: Capture,
     pub compression: Compression,
+    pub recall: AgentRecall,
     pub models: Vec<Model>,
     /// Absent when the store cannot be read.
     pub store: Option<Store>,
