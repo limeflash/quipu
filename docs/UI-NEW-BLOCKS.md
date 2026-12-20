@@ -100,6 +100,52 @@ States: closed · open · confirming (name typed wrongly / rightly) · working �
 
 **Built so far:** nothing. The data needed is the row's existing `installed` flag for Codex (`GET /api/agents`); no new request.
 
+## 9. Does the memory get used — Overview (proposed; the data is built)
+
+**Why.** Records are worth something only if agents read them. Since 2026-12-20 the MCP server notes every search that found something and every record an agent opened. The number that matters: of the searches that found something, how many were followed by the agent opening one of the records it found. Today only `quipu status` prints it ("recall, last 7 days: 40 search(es) found something, 12 were followed by opening a record they found").
+
+**Where.** A small card or a line on Overview, near the memory map. Not in the header: it is a trend, not an alarm.
+
+**What to draw.**
+- The figure, last 7 days: "Agents opened what they found: 12 of 40 searches" (Russian: "Агенты открыли найденное: 12 из 40 поисков"). A percentage only from 20 searches up; below that the two counts alone, since a share of 3 of 5 says nothing.
+- Optionally a quiet second line with the reminders sent in the same week (the prompt reminder experiment, `state/reminders`): "Reminders to search: 31".
+- No colour judgement (no red for "low"): there is no agreed good value yet.
+
+**States to draw.** No search yet ("No agent has searched the memory this week") · fewer than 20 searches (counts only) · 20 or more (counts and share) · log unreadable (the card absent).
+
+**Built so far:** the log (`state/recall`) and its count (`mcp::recall_since`). There is no request for the page yet: it would be one more field in `GET /api/status`.
+
+## 10. Branch and "holds until" on a record — Records, the record card (proposed; nothing built)
+
+**Why.** Two ideas from the December 2026 research. A record learnt on a feature branch can be false on `main` (the branch was dropped or rewritten), and a record about a state ("the staging server is down", "the API key expires on the 15th") is true only for a while. Both would be new fields of a record; neither exists yet, so the design comes first and decides whether they are worth showing at all.
+
+**Where.** The record card's line of small facts (kind, date, project, session), and the record row in lists only if it stays readable.
+
+**What to draw.**
+- **Branch:** a mono chip with the branch name, shown only when it is not the repository's default branch: `fix/player-seek`. Hover: "Learnt on this branch" / "Выучено на этой ветке".
+- **Holds until:** "Holds until 15 Jan" / "Действует до 15 янв". After that date the record stays, dimmed, with "Ended 15 Jan" / "Истекло 15 янв", and is left out of what agents are given at session start.
+- Neither field is editable on the page in this step.
+
+**Design questions.** Do the chips fit the row in lists, or only the card? Is an ended record dimmed in lists or only marked?
+
+**States to draw.** Neither field · branch only · until in the future · until passed · both · narrow width.
+
+## 11. Move a record to another project — Records, the record card (proposed; the command exists)
+
+**Why.** A session started in one repository that worked in another used to file that work under the first. New records go to the right project since 2026-12-20, but the old ones stay where they are. `quipu move --project <key> #<id>` moves one; the page has no way to do it.
+
+**Where.** The record card's actions, beside Delete.
+
+**What to draw.**
+- A button **Move to project…** / **Перенести в проект…**.
+- It opens a picker of the projects this memory has (the list `GET /api/projects` already serves), with a search field, the current project marked and not selectable.
+- After choosing: the move happens at once (no confirm, it is reversible) and a toast says "Moved to tocapu" / "Перенесено в tocapu" with **Undo**, which moves it back the same way.
+- The other machines take the move at their next sync; the page does not need to say so.
+
+**States to draw.** Card with the button · picker open · picker searched · moving · moved (toast with Undo) · failed (the reason in the toast) · a forgotten record (no button).
+
+**Built so far:** the move itself (`heads::move_record`, `quipu move` with a record id). The page needs one request, `POST /api/records/<id>/move` with the project key, built when the design is chosen.
+
 ## What exists, for the person making the design
 
 The page is Rust compiled to WebAssembly (Leptos). Each block above is a component in `ui/src/screens/` (`model_keys.rs`, `model_ops.rs`, `models.rs`, `machines.rs`, `storage.rs`) built from the same card, button and field styles as the rest. Re-skinning a block means changing its inline styles; the requests behind it are listed in `UI.md` (C.8 and the rows for `/api/models/…`).
