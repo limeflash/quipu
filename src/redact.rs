@@ -210,6 +210,44 @@ fn ollama_key_len(b: &[u8]) -> Option<usize> {
     (tail >= 20).then_some(33 + tail)
 }
 
+/// `<8-10 digits>:<35 token bytes>`, the shape of a Telegram bot token.
+fn telegram_token_len(b: &[u8]) -> Option<usize> {
+    let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    if !(8..=10).contains(&digits) || b.get(digits) != Some(&b':') {
+        return None;
+    }
+    let tail = b[digits + 1..]
+        .iter()
+        .take_while(|&&c| is_token_byte(c))
+        .count();
+    (tail == 35).then_some(digits + 1 + tail)
+}
+
+/// A Discord bot token: `[MNO]` and 23-27 letters or digits, a dot, 6-7
+/// token bytes, a dot, 27-40 token bytes.
+fn discord_token_len(b: &[u8]) -> Option<usize> {
+    if !matches!(b.first(), Some(b'M' | b'N' | b'O')) {
+        return None;
+    }
+    let one = b.iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+    if !(24..=28).contains(&one) || b.get(one) != Some(&b'.') {
+        return None;
+    }
+    let two = b[one + 1..]
+        .iter()
+        .take_while(|&&c| is_token_byte(c))
+        .count();
+    let at = one + 1 + two;
+    if !(6..=7).contains(&two) || b.get(at) != Some(&b'.') {
+        return None;
+    }
+    let three = b[at + 1..]
+        .iter()
+        .take_while(|&&c| is_token_byte(c))
+        .count();
+    (27..=40).contains(&three).then_some(at + 1 + three)
+}
+
 fn is_token_byte(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
 }
@@ -471,6 +509,23 @@ impl Scan<'_> {
             ("glpat-", "gitlab-token", 20),
             ("hf_", "huggingface-token", 30),
             ("ya29.", "google-oauth-token", 30),
+            // Gaps named by Hindsight's public list (memory_defense.py).
+            ("pplx-", "perplexity-key", 40),
+            ("r8_", "replicate-token", 30),
+            ("dop_v1_", "digitalocean-token", 60),
+            ("doo_v1_", "digitalocean-token", 60),
+            ("dor_v1_", "digitalocean-token", 60),
+            ("dapi", "databricks-token", 32),
+            ("pypi-", "pypi-token", 50),
+            ("shpat_", "shopify-token", 32),
+            ("shpss_", "shopify-token", 32),
+            ("shpca_", "shopify-token", 32),
+            ("shppa_", "shopify-token", 32),
+            ("sq0atp-", "square-token", 22),
+            ("sq0csp-", "square-token", 40),
+            ("SG.", "sendgrid-key", 60),
+            ("key-", "mailgun-key", 32),
+            ("SK", "twilio-key", 32),
         ];
         let b = self.b;
         let mut i = 0;
@@ -481,10 +536,36 @@ impl Scan<'_> {
                 i += len;
                 continue;
             }
+            // A Telegram bot token, also inside `…/bot<token>/…`.
+            if (boundary || b[..i].ends_with(b"bot"))
+                && let Some(len) = telegram_token_len(&b[i..])
+            {
+                self.add(i, i + len, "telegram-token");
+                i += len;
+                continue;
+            }
+            if boundary && let Some(len) = discord_token_len(&b[i..]) {
+                self.add(i, i + len, "discord-token");
+                i += len;
+                continue;
+            }
             if !boundary
                 || !matches!(
                     b[i],
-                    b's' | b'g' | b'x' | b'A' | b'r' | b'n' | b'e' | b'q' | b'h' | b'y' | b'B'
+                    b's' | b'g'
+                        | b'x'
+                        | b'A'
+                        | b'r'
+                        | b'n'
+                        | b'e'
+                        | b'q'
+                        | b'h'
+                        | b'y'
+                        | b'B'
+                        | b'p'
+                        | b'd'
+                        | b'S'
+                        | b'k'
                 )
             {
                 i += 1;
@@ -524,9 +605,25 @@ impl Scan<'_> {
                     continue;
                 }
                 let body = &rest[prefix.len()..];
-                let run = body.iter().take_while(|&&c| is_token_byte(c)).count();
-                // A bare `sk-` is also a common word prefix: ask for a digit.
-                let plausible = prefix != "sk-" || body[..run].iter().any(u8::is_ascii_digit);
+                // A SendGrid key is two parts joined by a dot.
+                let run = body
+                    .iter()
+                    .take_while(|&&c| is_token_byte(c) || (prefix == "SG." && c == b'.'))
+                    .count();
+                let token = &body[..run];
+                let plausible = match prefix {
+                    // Also common word beginnings ("sk-learn", "key-value"):
+                    // ask for a digit.
+                    "sk-" | "key-" | "dapi" => token.iter().any(u8::is_ascii_digit),
+                    // A Twilio key is exactly 32 lower-case hex digits.
+                    "SK" => {
+                        run == 32
+                            && token
+                                .iter()
+                                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+                    }
+                    _ => true,
+                };
                 if run >= min && plausible {
                     end = Some((i + prefix.len() + run, rule));
                 }
@@ -1214,6 +1311,48 @@ mod tests {
         ] {
             let out = redact(&text);
             assert!(!out.contains(&secret), "{text:?} -> {out:?}");
+        }
+    }
+
+    #[test]
+    fn provider_tokens_from_the_public_list_are_caught() {
+        // Built here, not written out, so no scanner takes them for real keys.
+        let a = |n: usize| "aB3".repeat(n).chars().take(n).collect::<String>();
+        let hex = |n: usize| {
+            "0a1b2c3d4e5f6789"
+                .repeat(4)
+                .chars()
+                .take(n)
+                .collect::<String>()
+        };
+        for secret in [
+            format!("pplx-{}", a(48)),
+            format!("r8_{}", a(37)),
+            format!("dop_v1_{}", hex(64)),
+            format!("dapi{}", hex(32)),
+            format!("pypi-{}", a(60)),
+            format!("shpat_{}", hex(32)),
+            format!("sq0atp-{}", a(22)),
+            format!("SG.{}.{}", a(22), a(43)),
+            format!("key-{}", hex(32)),
+            format!("SK{}", hex(32)),
+            format!("{}:{}", "1234567890", a(35)),
+            format!("M{}.{}.{}", a(25), a(6), a(38)),
+        ] {
+            let text = format!("the key is {secret} ok");
+            let out = redact(&text);
+            assert!(!out.contains(&secret), "{text:?} -> {out:?}");
+        }
+        let bot = format!("{}:{}", "1234567890", a(35));
+        let out = redact(&format!("curl https://api.telegram.org/bot{bot}/getMe"));
+        assert!(!out.contains(&bot), "{out}");
+        // Ordinary words with the same beginnings stay.
+        for text in [
+            "a key-value store and SKIP_THIS_STEP",
+            "dapi is a word, sk-learn too",
+            "at 12345678:30 the build ran",
+        ] {
+            assert_eq!(redact(text), text);
         }
     }
 }
