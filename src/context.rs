@@ -333,30 +333,38 @@ pub fn run(args: &[String]) {
         crate::sync::start_detached(&dir, name);
     }
     if let Some(text) = block(args) {
-        // Mistral Vibe's session_start reads the same answer in snake case.
-        let answer = if args.get(2).map(String::as_str) == Some("vibe") {
-            Value::Obj(vec![(
-                "hook_specific_output".to_string(),
-                Value::Obj(vec![("additional_context".to_string(), Value::Str(text))]),
-            )])
-        } else {
-            Value::Obj(vec![(
-                "hookSpecificOutput".to_string(),
-                Value::Obj(vec![
-                    (
-                        "hookEventName".to_string(),
-                        Value::Str("SessionStart".to_string()),
-                    ),
-                    ("additionalContext".to_string(), Value::Str(text)),
-                ]),
-            )])
-        };
+        let answer = answer(text, args.get(2).map(String::as_str) == Some("vibe"));
         // A closed pipe is the agent having gone, not an error to report.
         {
             use std::io::Write;
-            let _ = writeln!(std::io::stdout(), "{}", json::to_string(&answer));
+            let _ = writeln!(std::io::stdout(), "{answer}");
         }
     }
+}
+
+/// The hook's answer for a block. Claude Code replaces a hook output of more
+/// than 10,000 characters with a short notice (seen in claude-mem's code), so
+/// the answer, escapes and all, must stay well below that.
+fn answer(text: String, vibe: bool) -> String {
+    // Mistral Vibe's session_start reads the same answer in snake case.
+    let answer = if vibe {
+        Value::Obj(vec![(
+            "hook_specific_output".to_string(),
+            Value::Obj(vec![("additional_context".to_string(), Value::Str(text))]),
+        )])
+    } else {
+        Value::Obj(vec![(
+            "hookSpecificOutput".to_string(),
+            Value::Obj(vec![
+                (
+                    "hookEventName".to_string(),
+                    Value::Str("SessionStart".to_string()),
+                ),
+                ("additionalContext".to_string(), Value::Str(text)),
+            ]),
+        )])
+    };
+    json::to_string(&answer)
 }
 
 #[cfg(test)]
@@ -364,6 +372,19 @@ mod tests {
     use super::*;
 
     const NOW: u64 = 1_795_427_887;
+
+    #[test]
+    fn the_answer_stays_well_below_the_hook_output_limit() {
+        // The worst a block can be: its whole budget in characters that JSON
+        // doubles. Control characters never get this far (`clean`).
+        for c in ['"', '\\', '\n', 'я'] {
+            let text: String = std::iter::repeat_n(c, BUDGET).collect();
+            for vibe in [false, true] {
+                let len = answer(text.clone(), vibe).chars().count();
+                assert!(len <= 7_000, "{c:?} {vibe}: {len}");
+            }
+        }
+    }
 
     fn record(id: u128, kind: &str, origin: &str, title: &str, age_secs: u64) -> Version {
         Version {
