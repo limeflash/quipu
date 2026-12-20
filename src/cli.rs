@@ -535,6 +535,12 @@ pub fn status(args: &[String]) -> i32 {
     if let Some(check) = &health.user_check {
         println!("records about you: also checked by {}", check.name);
     }
+    let (searches, followed) = crate::mcp::recall_since(&dir, now.saturating_sub(7 * 86_400));
+    if searches > 0 {
+        println!(
+            "recall, last 7 days: {searches} search(es) found something, {followed} were followed by opening a record they found"
+        );
+    }
     if chain.is_empty() {
         println!("models: none configured — capturing, not compressing");
     }
@@ -707,8 +713,9 @@ pub fn forget(args: &[String]) -> i32 {
     }
 }
 
-/// `quipu move --space <name> --project <key> <session>...`: puts the
-/// records those sessions wrote without a project into `key`.
+/// `quipu move --space <name> --project <key> <session|#record>...`: puts the
+/// records those sessions wrote without a project, and the records named by
+/// id wherever they are, into `key`.
 pub fn move_records(args: &[String]) -> i32 {
     let Some(args) = parse(args) else {
         return fail("a flag is missing its value");
@@ -729,12 +736,24 @@ pub fn move_records(args: &[String]) -> i32 {
         return fail("--project takes a repository address, as host/owner/repo");
     };
     if args.rest.is_empty() {
-        return fail("which sessions? give their ids");
+        return fail("which sessions or records? give their ids");
     }
     let mut total = 0;
-    for session in &args.rest {
-        match crate::heads::move_session(&dir, session, &project) {
-            Ok(moved) => total += moved.len(),
+    for id in &args.rest {
+        // A record's id is hex (`#3d60030e`); a session's has dashes or a
+        // prefix (`e0ec6491-dc07-…`, `ses_…`).
+        let bare = id.trim_start_matches('#');
+        let record = id.starts_with('#')
+            || (bare.len() >= crate::record::MIN_ID_PREFIX
+                && bare.len() <= 32
+                && bare.chars().all(|c| c.is_ascii_hexdigit()));
+        let moved = if record {
+            crate::heads::move_record(&dir, bare, &project).map(|_| 1)
+        } else {
+            crate::heads::move_session(&dir, id, &project).map(|m| m.len())
+        };
+        match moved {
+            Ok(n) => total += n,
             Err(why) => return fail(&why),
         }
     }

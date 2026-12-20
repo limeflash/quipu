@@ -79,6 +79,47 @@ fn fenced(text: &str) -> String {
     )
 }
 
+/// Where searches and opened records are noted, under the space.
+pub(crate) const RECALL_LOG: &str = "state/recall";
+
+/// Since `since` (Unix seconds): searches that found something, and how many
+/// of them were followed, in the same session, by opening a record they found.
+pub fn recall_since(space_dir: &Path, since: u64) -> (usize, usize) {
+    let text = std::fs::read_to_string(space_dir.join(RECALL_LOG)).unwrap_or_default();
+    // (process, ids of a search not yet followed by opening one of them)
+    let mut open: Vec<(String, Vec<String>)> = Vec::new();
+    let (mut searches, mut followed) = (0, 0);
+    for line in text.lines() {
+        let mut fields = line.split('\t');
+        let (Some(at), Some(pid), Some(what), Some(ids)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if at.parse::<u64>().is_ok_and(|at| at < since) {
+            continue;
+        }
+        let ids: Vec<String> = ids
+            .split(',')
+            .filter(|i| !i.is_empty())
+            .map(String::from)
+            .collect();
+        match what {
+            "search" if !ids.is_empty() => {
+                searches += 1;
+                open.push((pid.to_string(), ids));
+            }
+            "get" => {
+                let before = open.len();
+                open.retain(|(p, found)| !(p == pid && found.iter().any(|f| ids.contains(f))));
+                followed += before - open.len();
+            }
+            _ => {}
+        }
+    }
+    (searches, followed)
+}
+
 struct Server {
     space_dir: PathBuf,
     space: String,
@@ -153,7 +194,36 @@ impl Server {
                 replaced_by: h.superseded_by,
             })
             .collect();
+        self.note_recall(
+            "search",
+            &hits.iter().map(|h| h.record.id).collect::<Vec<_>>(),
+        );
         Ok(view::search_text(text, &scope, &views))
+    }
+
+    /// One line of `state/recall` per search and per opened record: time,
+    /// this server's process (one agent session), what, which records. Ids
+    /// and times only, never the query. `quipu status` counts how often a
+    /// search was followed by opening a record it found (DESIGN §12.1).
+    fn note_recall(&self, what: &str, ids: &[u128]) {
+        let path = self.space_dir.join(RECALL_LOG);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let ids: Vec<String> = ids.iter().map(|&id| short_id(id)).collect();
+            let _ = writeln!(
+                file,
+                "{}\t{}\t{what}\t{}",
+                time::now_secs(),
+                std::process::id(),
+                ids.join(",")
+            );
+        }
     }
 
     fn record(&self, index: &Index, args: &Value) -> Result<Version, String> {
@@ -172,6 +242,7 @@ impl Server {
     fn get(&self, args: &Value) -> Result<String, String> {
         let index = self.open()?;
         let r = self.record(&index, args)?;
+        self.note_recall("get", &[r.id]);
         let replaced_by = index
             .superseded()
             .map_err(|e| e.to_string())?
@@ -667,6 +738,24 @@ mod tests {
             call(&s, "mem_search", "{}").1,
             "a missing query is an error"
         );
+        std::fs::remove_dir_all(&s.space_dir).unwrap();
+    }
+
+    #[test]
+    fn a_search_followed_by_opening_what_it_found_is_counted() {
+        let s = server();
+        assert_eq!(recall_since(&s.space_dir, 0), (0, 0));
+        call(&s, "mem_search", r#"{"query":"hook"}"#);
+        call(&s, "mem_search", r#"{"query":"nothing-matches-this"}"#);
+        assert_eq!(recall_since(&s.space_dir, 0), (1, 0));
+        call(&s, "mem_get", r#"{"id":"cccc0000"}"#);
+        assert_eq!(recall_since(&s.space_dir, 0), (1, 0), "not one it found");
+        call(&s, "mem_get", r#"{"id":"aaaa0000"}"#);
+        call(&s, "mem_get", r#"{"id":"aaaa0000"}"#);
+        assert_eq!(recall_since(&s.space_dir, 0), (1, 1));
+        let log = std::fs::read_to_string(s.space_dir.join(RECALL_LOG)).unwrap();
+        assert!(!log.contains("hook"), "the query is never written");
+        assert_eq!(recall_since(&s.space_dir, u64::MAX), (0, 0));
         std::fs::remove_dir_all(&s.space_dir).unwrap();
     }
 
