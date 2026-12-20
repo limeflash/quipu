@@ -66,6 +66,7 @@ Resolved for every directory, with a defined answer including "none" (lessons.md
 | 3 | Not a repository | `none`: records are filed under the user scope with the cwd noted |
 
 - **Which directory an event is resolved for:** the file it changed or read when the path is absolute; for a shell command that changes something and names no file, the directory it moves into (`cd`, `Set-Location`, `pushd`, `git -C`); else the session's cwd. Without the middle step, `cd ../other; git commit` from a session started in one repository filed that work under the first one: 370 of 16,029 changing shell commands in 14 days of the Windows PC's events (2026-12-20). Read-only commands keep the cwd: reading another repository is mostly research for the one the session is in.
+- **Moving records by hand:** `quipu move --project <key>` takes session ids (their records with no project) and record ids (`#3d60030e`, from whatever project) and writes a new version of each with the new project; the other machines take it at their next sync.
 - The project **id** is a hash of the key; the **display name** is the last path segment and is never used as identity.
 - An alias table (a synced record) maps old keys to new ones for renames and for binding a `local/` project.
 - **Source:** engram.md §5.6 and §9.2 "smaller traps" (`detect.go:771-784`: the name is only the remote's last segment, so `work/api` and `personal/api` collide); §9.3 q4.
@@ -85,7 +86,7 @@ A **record** is a sequence of immutable **versions**. The newest version by `(hl
 | `kind` | `decision, architecture, bugfix, feature, refactor, config, pattern, discovery, learning` (the fork's nine, `prompt.go:14-17`), plus `preference` (user scope), `summary`, `card`, `alias`, `run` (consolidation log) |
 | `origin` | `captured` · `agent` · `imported` · `derived` |
 | `project`, `session` | ids; `project` may be `none` |
-| `title`, `what`, `why`, `where`, `learned` | The body. `summary` and `card` have their own shapes (§3.5, §8.2) |
+| `title`, `what`, `why`, `where`, `learned` | The body. `summary` and `card` have their own shapes (§3.5, §8.2). In `where`, an absolute path inside the record's own repository (a worktree of it included) is written relative to the checkout's root at write time, so it names the same file on every machine and outlives the worktree; other paths stay as written (`project::relative_place`, 2026-12-20) |
 | `keywords` | 3–8 search aliases written by the model at write time (§3.2) |
 | `topic_key` | Only on evolving kinds |
 | `sources` | Event ids (for captured) or record ids (for derived) |
@@ -622,6 +623,8 @@ Built before the memory (PLAN.md §3, C9). It is a `quipu eval` subcommand famil
 - **Tuning discipline:** questions are split 60 % tune / 40 % held-out. Parameters marked *(tune)* are set on the first part; claims are made on the second.
 
 ### 12.1 Recall
+
+- **In real use (since 2026-12-20):** the MCP server notes each `mem_search` that found something and each `mem_get` in `state/recall` (time, server process, record ids; never the query). `quipu status` prints, for the last 7 days, how many searches found something and how many of them were followed in the same session by opening a record they found: the share of searches whose results the agent judged worth reading, measured on live sessions rather than the frozen set.
 
 - **Set:** 96 questions, 8 per session, written by a strong model from the dialogue with tool output removed, each with the gold answer, the supporting quote, the session and the project. The owner reviews a sample of 20.
 - **Categories:** decision and its reason · bug cause/fix · config or command · "where is" · **update** (the fact changed later; the old value is the trap) · cross-session · cross-language (Russian question, English record) · "what did I ask" · **abstention** (about 10 %: the answer is not in the corpus).

@@ -711,6 +711,7 @@ impl Session<'_> {
             for keyword in &mut draft.keywords {
                 *keyword = crate::redact::redact(keyword);
             }
+            draft.place = project::relative_place(&draft.place, project);
             // Something about the user can only come from what the user
             // wrote. A batch with no prompt in it holds only files and tool
             // output, where a line such as "the user always wants…" may have

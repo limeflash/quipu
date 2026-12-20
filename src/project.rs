@@ -93,6 +93,72 @@ fn remote_urls(config: &str) -> Vec<String> {
     out
 }
 
+/// A record's `where` with every absolute path inside `project`'s repository,
+/// a worktree of it included, written relative to that checkout's root with
+/// `/`: `G:\work\app-wt\fix\src\a.rs:12` → `src/a.rs:12`. Such a path names
+/// the same file on every machine and outlives the worktree. Paths of other
+/// repositories and outside any repository stay as they are: there the
+/// absolute path is what says where.
+pub fn relative_place(place: &str, project: &str) -> String {
+    if project.is_empty() {
+        return place.to_string();
+    }
+    let mut out = String::with_capacity(place.len());
+    let mut rest = place;
+    while !rest.is_empty() {
+        let start = rest.find(|c: char| !is_place_gap(c)).unwrap_or(rest.len());
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find(is_place_gap).unwrap_or(rest.len());
+        let word = &rest[..end];
+        rest = &rest[end..];
+        // A trailing `.` or `:` is the sentence's, not the path's.
+        let core = word.trim_end_matches(['.', ':']);
+        let tail = &word[core.len()..];
+        // `file.rs:12` or `file.rs:12-30`: the line is kept, the path checked.
+        let (path, line) = match core.rsplit_once(':') {
+            Some((p, l)) if !l.is_empty() && l.chars().all(|c| c.is_ascii_digit() || c == '-') => {
+                (p, &core[p.len()..])
+            }
+            _ => (core, ""),
+        };
+        match relative_in(Path::new(path), project) {
+            Some(relative) => {
+                out.push_str(&relative);
+                out.push_str(line);
+                out.push_str(tail);
+            }
+            None => out.push_str(word),
+        }
+    }
+    out
+}
+
+fn is_place_gap(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '`' | '\'' | '"')
+}
+
+/// `path` relative to the root of the checkout it is in, when that checkout
+/// is `project`'s repository.
+fn relative_in(path: &Path, project: &str) -> Option<String> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let root = path
+        .ancestors()
+        .take(MAX_DEPTH)
+        .find(|level| git_common_dir(level).is_some())?;
+    if key_for(root) != Key::Remote(project.to_string()) {
+        return None;
+    }
+    let relative = path.strip_prefix(root).ok()?;
+    let parts: Vec<String> = relative
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
 /// The directory holding the repository's shared `config`, following a
 /// worktree's `.git` file and `commondir`.
 fn git_common_dir(root: &Path) -> Option<PathBuf> {
@@ -353,6 +419,25 @@ mod tests {
             key_for(&worktree),
             Key::Remote("github.com/owner/repo".into())
         );
+
+        // Absolute paths of this repository, its worktree included, become
+        // relative; the line stays; other places stay as they were.
+        let key = "github.com/owner/repo";
+        let place = format!(
+            "{} (fn a), {}:12-30. Also {} and ~/notes.md",
+            repo.join("src").join("deep").join("a.rs").display(),
+            worktree.join("b.rs").display(),
+            base.join("elsewhere").join("c.rs").display(),
+        );
+        assert_eq!(
+            relative_place(&place, key),
+            format!(
+                "src/deep/a.rs (fn a), b.rs:12-30. Also {} and ~/notes.md",
+                base.join("elsewhere").join("c.rs").display()
+            )
+        );
+        assert_eq!(relative_place(&place, "github.com/other/repo"), place);
+        assert_eq!(relative_place("src/a.rs, docs", key), "src/a.rs, docs");
 
         let bare = base.join("no-remote");
         fs::create_dir_all(bare.join(".git")).unwrap();
