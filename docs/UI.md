@@ -279,7 +279,7 @@ All but the last are `GET`, on `127.0.0.1` only, and answer JSON in UTF-8. The s
 
 | Request | Answers | For |
 |---|---|---|
-| `/api/status` | C.5; added: `"machine"`, this machine's id, so a page can say "this machine"; and `"sync"`: `null` for a space that stays on this machine, else `{"store": "folder", "paired": bool, "other_machines": [id], "last_cycle_at": time or null}` | Overview |
+| `/api/status` | C.5; added: `"machine"`, this machine's id, so a page can say "this machine"; and `"sync"`: `null` for a space that stays on this machine, else `{"store": "folder", "paired": bool, "other_machines": [id], "last_cycle_at": time or null}`; and `"recall"`: `{"days": [[found, opened]] (7, oldest first), "reminders": n}`, searches that found something and how many were followed by opening a record they found | Overview |
 | `/api/projects` | `{"projects": [{"key": "github.com/example/shop-api", "records": 41, "sessions": 7, "last_written_at": "2026-11-24T09:12:40Z"}]}`, newest first | project filter, sidebar |
 | `/api/search?q=…&project=…&kind=…&limit=…&include_replaced=true` | `{"query", "project", "count", "results": [record]}` — C.4. `project` absent = every project. `limit` 1–50, default 10 | Records |
 | `/api/records/<id>` | one record (C.3); `<id>` is the full id or at least its first 6 characters | record detail |
