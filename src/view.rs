@@ -88,6 +88,18 @@ impl View<'_> {
             None if r.weak => out.push_str(" status=\"current\" value=\"doubted\""),
             None => out.push_str(" status=\"current\""),
         }
+        if !r.branch.is_empty() {
+            out.push_str(&format!(" branch=\"{}\"", attribute(&r.branch)));
+        }
+        if !r.until.is_empty() {
+            let today = time::iso_utc(time::now_secs());
+            let word = if r.ended(&today[..10]) {
+                "ended"
+            } else {
+                "until"
+            };
+            out.push_str(&format!(" {word}=\"{}\"", attribute(&r.until)));
+        }
         if r.trust == crate::trust::EXTERNAL {
             out.push_str(" trust=\"external\"");
         }
@@ -170,6 +182,8 @@ impl View<'_> {
             ("learned", s(&r.learned)),
             ("keywords", list(&r.keywords)),
             ("topic_key", s(&r.topic_key)),
+            ("branch", s(&r.branch)),
+            ("until", s(&r.until)),
             ("sources", list(&r.sources)),
             ("recorded_again", Value::Num(f64::from(r.seen))),
             (

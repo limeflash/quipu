@@ -127,13 +127,16 @@ pub fn render(
     // A record holding instruction-like text is never read into a session
     // on its own: this block is the channel a planted order would need.
     let held = |r: &Version| crate::trust::held(r).is_some();
+    // A record whose `until` day has passed stays for history, not here.
+    let today = crate::time::iso_utc(now);
+    let ended = |r: &Version| r.ended(&today[..10]);
     let summaries: Vec<&Version> = records
         .iter()
         .filter(|r| r.kind == SUMMARY && !held(r))
         .collect();
     let mut listed: Vec<&Version> = records
         .iter()
-        .filter(|r| r.kind != SUMMARY && !r.weak && !held(r) && !superseded(r.id))
+        .filter(|r| r.kind != SUMMARY && !r.weak && !held(r) && !ended(r) && !superseded(r.id))
         .collect();
     // Stable, so each group stays newest first.
     listed.sort_by_key(|r| rank(r));
@@ -151,7 +154,7 @@ pub fn render(
     // miss. Then lasting facts.
     let mut about: Vec<&Version> = about_user
         .iter()
-        .filter(|r| !r.deleted && !held(r) && !superseded(r.id))
+        .filter(|r| !r.deleted && !held(r) && !ended(r) && !superseded(r.id))
         .collect();
     about.sort_by_key(|r| u8::from(r.kind != "preference"));
     about.truncate(MAX_ABOUT_USER);
@@ -480,6 +483,23 @@ mod tests {
         ];
         let block = render("p", "s", "startup", &records, &[], &|_| false, None, NOW).unwrap();
         assert!(block.contains("DNS upstreams") && !block.contains("CPU at 17%"));
+    }
+
+    #[test]
+    fn a_record_past_its_until_day_is_left_out_of_the_block() {
+        let today = &crate::time::iso_utc(NOW)[..10];
+        let records = vec![
+            Version {
+                until: today.into(),
+                ..record(1, "config", "captured", "Sandbox key holds", 60)
+            },
+            Version {
+                until: "2000-01-01".into(),
+                ..record(2, "discovery", "captured", "Staging is down", 30)
+            },
+        ];
+        let block = render("p", "s", "startup", &records, &[], &|_| false, None, NOW).unwrap();
+        assert!(block.contains("Sandbox key holds") && !block.contains("Staging is down"));
     }
 
     #[test]

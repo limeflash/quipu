@@ -24,27 +24,74 @@ pub enum Key {
 const MAX_DEPTH: usize = 40;
 
 pub fn key_for(dir: &Path) -> Key {
+    let Some((root, _, common)) = repository(dir) else {
+        return Key::None;
+    };
+    let url = fs::read_to_string(common.join("config"))
+        .ok()
+        .and_then(|c| origin_url(&c));
+    match url.as_deref().and_then(normalize_remote) {
+        Some(key) => Key::Remote(key),
+        None => Key::Local(root),
+    }
+}
+
+/// The repository `dir` is in: its root, its git directory (a worktree's
+/// own) and the common one.
+fn repository(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
     for level in dir.ancestors().take(MAX_DEPTH) {
         // A folder that only holds its namesake repository, as
         // `foundry/foundry` with notes and plans beside it, is that
         // repository's: a session opened one level up still works on it.
         let namesake = level.file_name().map(|name| level.join(name));
-        let (root, common) = match git_common_dir(level) {
-            Some(common) => (level.to_path_buf(), common),
-            None => match namesake.and_then(|n| Some((git_common_dir(&n)?, n))) {
-                Some((common, n)) => (n, common),
+        let root = if git_dir(level).is_some() {
+            level.to_path_buf()
+        } else {
+            match namesake.filter(|n| git_dir(n).is_some()) {
+                Some(n) => n,
                 None => continue,
-            },
+            }
         };
-        let url = fs::read_to_string(common.join("config"))
-            .ok()
-            .and_then(|c| origin_url(&c));
-        return match url.as_deref().and_then(normalize_remote) {
-            Some(key) => Key::Remote(key),
-            None => Key::Local(root),
+        let git = git_dir(&root)?;
+        let common = match fs::read_to_string(git.join("commondir")) {
+            Ok(common) => git.join(common.trim()),
+            Err(_) => git.clone(),
         };
+        return Some((root, git, common));
     }
-    Key::None
+    None
+}
+
+/// The branch checked out where `dir` is, when it is not the repository's
+/// default branch (`origin/HEAD`, else `main` or `master`). Empty on the
+/// default branch, on a detached head and outside a repository: a record
+/// learnt there holds for the project as a whole.
+pub fn branch_for(dir: &Path) -> String {
+    let Some((_, git, common)) = repository(dir) else {
+        return String::new();
+    };
+    let head = |path: PathBuf, prefix: &str| -> Option<String> {
+        let text = fs::read_to_string(path).ok()?;
+        Some(
+            text.trim()
+                .strip_prefix("ref:")?
+                .trim()
+                .strip_prefix(prefix)?
+                .to_string(),
+        )
+    };
+    let Some(branch) = head(git.join("HEAD"), "refs/heads/") else {
+        return String::new();
+    };
+    let default = head(
+        common.join("refs/remotes/origin/HEAD"),
+        "refs/remotes/origin/",
+    );
+    let is_default = match default {
+        Some(name) => name == branch,
+        None => branch == "main" || branch == "master",
+    };
+    if is_default { String::new() } else { branch }
 }
 
 /// Whether `dir` is in a repository that `deny` refuses. Symlinks are
@@ -161,15 +208,19 @@ fn relative_in(path: &Path, project: &str) -> Option<String> {
 
 /// The directory holding the repository's shared `config`, following a
 /// worktree's `.git` file and `commondir`.
-fn git_common_dir(root: &Path) -> Option<PathBuf> {
+/// The git directory of the repository rooted at `root`: `.git`, or where a
+/// worktree's `.git` file points.
+fn git_dir(root: &Path) -> Option<PathBuf> {
     let dot_git = root.join(".git");
-    let meta = fs::metadata(&dot_git).ok()?;
-    let git_dir = if meta.is_dir() {
-        dot_git
-    } else {
-        let text = fs::read_to_string(&dot_git).ok()?;
-        root.join(text.lines().next()?.strip_prefix("gitdir:")?.trim())
-    };
+    if fs::metadata(&dot_git).ok()?.is_dir() {
+        return Some(dot_git);
+    }
+    let text = fs::read_to_string(&dot_git).ok()?;
+    Some(root.join(text.lines().next()?.strip_prefix("gitdir:")?.trim()))
+}
+
+fn git_common_dir(root: &Path) -> Option<PathBuf> {
+    let git_dir = git_dir(root)?;
     match fs::read_to_string(git_dir.join("commondir")) {
         Ok(common) => Some(git_dir.join(common.trim())),
         Err(_) => Some(git_dir),
@@ -419,6 +470,25 @@ mod tests {
             key_for(&worktree),
             Key::Remote("github.com/owner/repo".into())
         );
+
+        // The branch: none on the default one, the worktree's own otherwise.
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            repo.join(".git/worktrees/wt/HEAD"),
+            "ref: refs/heads/fix/seek\n",
+        )
+        .unwrap();
+        assert_eq!(branch_for(&repo.join("src")), "");
+        assert_eq!(branch_for(&worktree), "fix/seek");
+        fs::create_dir_all(repo.join(".git/refs/remotes/origin")).unwrap();
+        fs::write(
+            repo.join(".git/refs/remotes/origin/HEAD"),
+            "ref: refs/remotes/origin/trunk\n",
+        )
+        .unwrap();
+        assert_eq!(branch_for(&repo), "main", "trunk is the default here");
+        fs::write(repo.join(".git/HEAD"), "0123abcd\n").unwrap();
+        assert_eq!(branch_for(&repo), "", "a detached head");
 
         // Absolute paths of this repository, its worktree included, become
         // relative; the line stays; other places stay as they were.

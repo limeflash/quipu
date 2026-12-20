@@ -298,4 +298,16 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Moved to {project}", "Перенесено в {project}"),
     ("Moved back to {project}", "Возвращено в {project}"),
     ("Not moved. {why}", "Не перенесено. {why}"),
+    // A record: branch and holds-until
+    ("Learnt on this branch. It may not hold on the default branch", "Выучено на этой ветке. На основной ветке может быть неверно"),
+    ("True for a while. After this date it is kept but no longer given to agents", "Верно на время. После этой даты хранится, но агентам больше не выдаётся"),
+    ("Kept for history. Agents are no longer given it at session start", "Хранится для истории. В начале сессии агентам больше не выдаётся"),
+    ("Holds until {day}", "Действует до {day}"),
+    ("Ended {day}", "Истекло {day}"),
+    (" · holds until {day}", " · действует до {day}"),
+    (" · ended {day}", " · истекло {day}"),
+    (
+        "Left out of the session-start block because it ended on {day}. It stays here for history",
+        "Не попадает в блок начала сессии: истекло {day}. Остаётся здесь для истории",
+    ),
 ];

@@ -86,6 +86,10 @@ pub struct Record {
     /// `host/owner/repo`; empty for no project; `@user` for a user record.
     pub project: String,
     pub session: String,
+    /// The branch it was learnt on, when not the default one; else empty.
+    pub branch: String,
+    /// The last day it holds, `YYYY-MM-DD`; empty for most records.
+    pub until: String,
     pub written_at: String,
     pub machine: String,
     pub title: String,

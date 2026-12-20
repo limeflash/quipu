@@ -91,9 +91,22 @@ pub struct Version {
     /// versions written before this was recorded. It is what tells a
     /// correction from two edits made without knowing of each other.
     pub based_on: Option<(u64, u64)>,
+    /// The branch the work was on, when it was not the repository's default
+    /// branch: a record learnt there may not hold on the default one.
+    pub branch: String,
+    /// The last day the record holds, `YYYY-MM-DD`, for a fact about a state
+    /// that ends ("the key expires on the 15th"). Empty for most records.
+    /// After it the record is kept for history but left out of the
+    /// session-start block.
+    pub until: String,
 }
 
 impl Version {
+    /// Whether the record's `until` day is before `today` (`YYYY-MM-DD`).
+    pub fn ended(&self, today: &str) -> bool {
+        !self.until.is_empty() && self.until.as_str() < today
+    }
+
     /// What names one version among all versions of all records' ids.
     pub fn identity(&self) -> (u64, u64) {
         (self.hlc, self.machine)
@@ -137,6 +150,8 @@ impl Version {
             ("where", &self.place),
             ("learned", &self.learned),
             ("topic_key", &self.topic_key),
+            ("branch", &self.branch),
+            ("until", &self.until),
         ] {
             if !value.is_empty() {
                 m.push((key.to_string(), s(value)));
@@ -222,6 +237,8 @@ impl Version {
             deleted: v.get("deleted") == Some(&Value::Bool(true)),
             weak: v.get("weak") == Some(&Value::Bool(true)),
             trust: text("trust"),
+            branch: text("branch"),
+            until: text("until"),
             based_on: v.str_at("base").and_then(|base| {
                 let (hlc, machine) = base.split_once('-')?;
                 Some((hlc.parse().ok()?, u64::from_str_radix(machine, 16).ok()?))

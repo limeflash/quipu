@@ -86,6 +86,13 @@ pub fn date(iso: &str) -> String {
     )
 }
 
+/// Whether a record's last day (`YYYY-MM-DD`) is before the viewer's today.
+pub fn ended(until: &str) -> bool {
+    let d = js_sys::Date::new_0();
+    let today = format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date());
+    !until.is_empty() && until < today.as_str()
+}
+
 /// `09:40`, in the viewer's zone.
 pub fn clock(iso: &str) -> String {
     let Some(ms) = millis(iso) else {

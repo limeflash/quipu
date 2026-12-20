@@ -223,23 +223,32 @@ fn set_attempts(space_dir: &Path, session: &str, count: u32) {
 /// changes, measured 2026-12-20). Read-only commands keep the session's
 /// directory: reading another repository is mostly research for this one.
 fn project_of(event: &Event) -> String {
+    match project::key_for(&repo_dir(event)) {
+        Key::Remote(key) => key,
+        _ => String::new(),
+    }
+}
+
+/// The directory whose repository [`project_of`] chose for the event.
+// ponytail: the branch is read when the batch is drained, not captured; a
+// checkout in the minutes between the two files the record under the new one.
+fn repo_dir(event: &Event) -> PathBuf {
     let target = Path::new(&event.target);
     let moved = (event.kind == Kind::Change
         && event.target.is_empty()
         && matches!(event.tool.as_str(), "Bash" | "PowerShell" | "shell"))
     .then(|| command_dir(&event.input, Path::new(&event.cwd)))
     .flatten();
-    let dirs = [
+    [
         target.is_absolute().then(|| target.parent()).flatten(),
         moved.as_deref(),
         Some(Path::new(&event.cwd)),
-    ];
-    for dir in dirs.into_iter().flatten() {
-        if let Key::Remote(key) = project::key_for(dir) {
-            return key;
-        }
-    }
-    String::new()
+    ]
+    .into_iter()
+    .flatten()
+    .find(|dir| matches!(project::key_for(dir), Key::Remote(_)))
+    .unwrap_or(Path::new(&event.cwd))
+    .to_path_buf()
 }
 
 /// The first directory a shell command moves into: `cd <dir>`, `cd /d <dir>`,
@@ -411,6 +420,8 @@ struct Session<'a> {
     /// machine (see `trust::from_outside`). The model sees the whole batch,
     /// so every record made from it carries that.
     outside: bool,
+    /// The branch each project of the batch was on, when not its default.
+    branches: HashMap<String, String>,
 }
 
 impl Session<'_> {
@@ -490,6 +501,8 @@ impl Session<'_> {
                 .filter_map(|n| sources.get(n - 1).cloned())
                 .collect(),
             trust: trust.to_string(),
+            branch: self.branches.get(project).cloned().unwrap_or_default(),
+            until: draft.until.clone(),
             ..Version::default()
         };
 
@@ -968,6 +981,10 @@ impl Session<'_> {
                 .entry((event.cwd.clone(), event.target.clone()))
                 .or_insert_with(|| project_of(event))
                 .clone();
+            if !self.branches.contains_key(&key) {
+                let branch = project::branch_for(&repo_dir(event));
+                self.branches.insert(key.clone(), branch);
+            }
             match by_project.iter_mut().find(|(p, _)| *p == key) {
                 Some((_, list)) => list.push(event),
                 None => by_project.push((key, vec![event])),
@@ -1155,6 +1172,7 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
             hlc: 0,
             worked_at: 0,
             outside: false,
+            branches: HashMap::new(),
         }
         .run(claimed);
         match result {
