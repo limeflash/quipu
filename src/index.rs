@@ -307,6 +307,25 @@ impl Index {
             .collect()
     }
 
+    /// A project's current records of one kind, newest first. The kind is
+    /// read from the index's own entries, so only the records kept are read.
+    pub fn by_project_kind(
+        &self,
+        project: &str,
+        kind: &str,
+        limit: usize,
+    ) -> io::Result<Vec<Version>> {
+        let hash = search::kind_hash(kind);
+        let mut found = self.current_with(&search::project_term(project))?;
+        found.retain(|(m, ..)| !m.deleted && m.kind == hash);
+        found.sort_by_key(|(m, ..)| (std::cmp::Reverse(m.hlc), m.id));
+        found.truncate(limit);
+        found
+            .into_iter()
+            .map(|(_, part, doc)| self.version(part, doc))
+            .collect()
+    }
+
     /// Every project key that has records, with how many index entries name
     /// it (an upper bound on its records).
     pub fn projects(&self) -> io::Result<Vec<(String, usize)>> {

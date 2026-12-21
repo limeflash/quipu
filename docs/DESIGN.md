@@ -182,7 +182,7 @@ A ladder, cheapest first; every step is local and needs no model call:
 
 | Step | Rule | Source |
 |---|---|---|
-| 1. Continuation | `updates: #id` rewrites that record (new version) — only for records the capture path wrote **in this session** | engram.md §9.1.5, `drain.go:385-399`; fixed the audit's duplicates |
+| 1. Continuation | `updates: #id` rewrites that record (new version) — only for records the capture path wrote **in this session**, except a `learning` record met again (§3.9) | engram.md §9.1.5, `drain.go:385-399`; fixed the audit's duplicates |
 | 2. Topic key | Same `(project, topic_key)` → new version of the same record. It never changes `kind` and never overwrites `origin=agent` | fixes the trap in engram.md §9.2.3 (`store.go:4661-4719`) |
 | 3. Exact | Same normalized text, project and kind, at any age → `seen += 1`, sources merged, nothing inserted | honcho.md §2.4 reinforcement (`document.py:897-916`). **Rejected:** engram's 15-min window (`store.go:4722-4756`) |
 | 4. Near | Top-5 full-text candidates in the project; token-set overlap ≥ 0.8 *(tune)* → keep the richer text (length + 10 × tokens the other lacks), reinforce | honcho.md §10.1.2, replacing cosine ≤ 0.05 (`document.py:371-385, 1792-1812`) |
@@ -222,6 +222,12 @@ One keyed record per (session, project): `goal, discoveries[], accomplished[], n
 ### 3.8 Turn exchange (2026-12-20)
 
 One record per turn that ends with a final message of 80 characters or more: kind `exchange`, the user's requests of the turn and the agent's final message as they were (both redacted at capture and again here), title from the first request. No model call. It is searchable like any record, never in the session-start block, never in the record-quality audit. Reason: the eval's misses with the answer not in the store were read one by one, and 36 of 36 had the answer in the kept part of a final message (31) or a request (5); the writer model saw it and did not record it, and which facts it drops changes from run to run. Asking for them in the prompt did not move recall (§12.14); keeping the text did.
+
+### 3.9 Traps that recur (2026-12-21)
+
+A `learning` record is a trap the agent itself fell into while working: a command, tool or environment that behaved unexpectedly, a wrong assumption, a test its own change broke. It is written as the lesson, what goes wrong and what to do instead. When a `learning` record from an earlier session (shown to the writer with the related records) tells of the same trap, the writer puts its id in `updates`: the record gets a new version with the merged lesson and `seen + 1`. The writer often does not see the earlier lesson (the related records are found by the subject of the work, not by the trap), so a lesson is also taken for one met again without the model: a `learning`, `bugfix` or `discovery` record without a topic key, of another session in the same project, whose title has a token-set likeness of 0.35 or more to the lesson's (among the top five search hits for the lesson's title); it becomes the lesson, with `seen + 1` (in a replay of seven real stretches the same trap in other words scored 0.38–0.65 and the closest different lesson 0.22). Naming it in `updates` is the one case where `updates` may name a record of another session (step 1 of §3.4), and only from a `learning` draft to a `learning`, `bugfix` or `discovery` record of the same project without a topic key, never one written by hand. Before this kind was used for lessons, a trap was kept as a bugfix or a discovery (the earlier halves of the repeats in §12.15 are such records), so one met again becomes the lesson.
+
+The session-start block shows up to five `learning` records of the project met again at least once (`seen ≥ 1`; a new record has `seen = 0`), most often met first, in a section of their own, whatever their age: a trap met in two sessions is likely to be met in a third. Reason (§12.15): in 300 real bugfix records, one agent mistake in seven repeated one whose cause was already in memory, most of them traps of the environment (a shell writing a BOM, a build cache without access, a test that only fails on Windows), weeks apart; search with the mistake's own words found the earlier record at rank 2–4, but the agent had not searched before acting. Only those met again, because a first lesson is often specific to one task and the section must stay short; a first lesson is still found by search.
 
 ---
 
@@ -879,6 +885,24 @@ Frozen corpus and 276 questions, `opencode deepseek-v4.1-flash none` writing, So
 - **Turn bundling, tried and dropped.** A record and the exchange of its turn come back together in 126 of 276 searches (152 of 1,365 slots). Showing them as one slot with the turn's words under the record, the freed slot going to the next hit (MemCompile, arXiv 2610.23313, §3.3): recall 252 against 254 on the same store, inside the judge's noise; answer visible in the search output 108 against 101, but for 17 % more characters (4.2 thousand) and 8 ms against 5; with the turn's words cut to 300 characters, 102 visible for 10 % more. The gain came from the extra text, not from the freed slots, so it is not kept.
 - **`where` is filled.** The writer fills `where` in 93 % of discovery records and in every bugfix, config, feature and decision record of this run; the low share in an older store is the imported records, which name the path in their text. The anchor the task studies ask for is already there.
 - A bias to keep in mind: the questions were written from the same requests and final messages that an exchange keeps, so this set favours keeping them verbatim. The gain on a question about events alone (what a command printed, what a file holds) is not measured here.
+
+### 12.15 Mistakes made again (2026-12-21)
+
+**Task-level, memory on and off.** Past changes of three of the owner's Rust repositories became tasks: the parent tree as a one-commit repository, the commit message as the spec (plus the declarations of new items the hidden tests call), the commit's new tests hidden as the verifier. OpenCode with `deepseek-v4.1-flash`, no web, no global instructions; the memory arm gets the session-start block and the MCP server on the store as it stood before the parent commit, without the sessions still running after it. 43 tasks, 5 runs per arm: resolved 111 of 215 without memory and 108 with it (−1.4 points, 95 % bootstrap interval over tasks −6.5 to +3.3), steps, time and tokens equal. A judge searching each task's frozen store found no task whose memory held knowledge the commit message lacked and the solution needed (six with a hint, the arms equal there too): these commit messages state the cause and the pitfalls, so a task they specify cannot show a memory effect.
+
+**Mistakes in real sessions.** 300 random captured bugfix records since 2026-12-05; for each, Quipu's own search with its title, keeping the first five records of other, earlier sessions; three judges (Sonnet 5.5) decided whose mistake it was and whether an earlier record held the same cause.
+
+| The record tells of | n | Same cause recorded earlier | Close |
+|---|---|---|---|
+| The agent's own mistake | 66 | 9 (14 %) | 3 |
+| A bug in the product | 197 | 24 | 8 |
+| Other | 37 | 0 | 2 |
+
+- Seven of the nine repeats are traps of the environment or the test harness: a shell's `Set-Content -Encoding utf8` writing a BOM (twice, weeks after the first), a build cache denying access, a test with a hard-coded tool count, a test that fails only on Windows. Search with the mistake's own title finds the earlier record at rank 2–4 in six of nine: the knowledge was there and was not in front of the agent when it acted. This is what §3.9 answers.
+- The product repeats are mostly one bug recorded twice in one piece of work (a review finding, then its fix in another session): duplicates, not a recall failure.
+- A lower bound: half of the sample had no earlier candidate in the top 40, and the judges read cut text.
+
+**The lesson record, replayed.** Seven stretches of real sessions in which the agent repeated a known mistake (up to 120 events each, the archive's own events) went through the new writer prompt, with memory frozen before each stretch. The writer filed the trap as a `learning` record in five of seven (the BOM twice, a viewport flag of a headless browser, check scripts that pin source text, a shell loop over a string); about 15 lessons in all. It never named the earlier record in `updates`: the earlier one was not among the related records it was shown. The title rule of §3.9 linked two of the seven to the right earlier record (the BOM, then "met 3 times"; the viewport flag) and made no wrong link. The block costs 5–10 ms more to build on the full personal store (130 against 124 ms).
 
 ### 12.8 What "ready to replace quipu-archive" means
 

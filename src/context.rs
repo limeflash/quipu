@@ -14,7 +14,7 @@ use std::path::Path;
 use crate::index::Index;
 use crate::json::{self, Value};
 use crate::project::{self, Key};
-use crate::record::{BY_HAND, EXCHANGE, SUMMARY, Version, short_id};
+use crate::record::{BY_HAND, EXCHANGE, LEARNING, SUMMARY, Version, short_id};
 use crate::{drain, space};
 
 /// Characters of the whole block; about 800 tokens.
@@ -24,6 +24,10 @@ const OTHER_SUMMARY_LIMIT: usize = 400;
 const MAX_OTHER_SESSIONS: usize = 2;
 const MAX_RECORDS: usize = 12;
 const MAX_ABOUT_USER: usize = 10;
+/// Traps met in more than one session (DESIGN.md §3.9).
+const MAX_LESSONS: usize = 5;
+/// How many of a project's `learning` records are read to find them.
+const LESSON_CANDIDATES: usize = 200;
 /// How many of a project's newest records are looked at.
 pub const CANDIDATES: usize = 120;
 /// A session updated this recently may still be running elsewhere.
@@ -134,10 +138,26 @@ pub fn render(
         .iter()
         .filter(|r| r.kind == SUMMARY && !held(r))
         .collect();
+    // Traps met again, whatever their age: most often met first.
+    let mut lessons: Vec<&Version> = records
+        .iter()
+        .filter(|r| {
+            r.kind == LEARNING
+                && r.seen >= 1
+                && !r.weak
+                && !held(r)
+                && !ended(r)
+                && !superseded(r.id)
+        })
+        .collect();
+    lessons.sort_by_key(|r| (std::cmp::Reverse(r.seen), std::cmp::Reverse(r.hlc)));
+    lessons.dedup_by_key(|r| r.id);
+    lessons.truncate(MAX_LESSONS);
     let mut listed: Vec<&Version> = records
         .iter()
         .filter(|r| {
-            r.kind != SUMMARY
+            !lessons.iter().any(|l| l.id == r.id)
+                && r.kind != SUMMARY
                 && r.kind != EXCHANGE
                 && !r.weak
                 && !held(r)
@@ -166,6 +186,7 @@ pub fn render(
     about.sort_by_key(|r| u8::from(r.kind != "preference"));
     about.truncate(MAX_ABOUT_USER);
     if listed.is_empty()
+        && lessons.is_empty()
         && own.is_none()
         && others.is_empty()
         && health.is_none()
@@ -201,6 +222,22 @@ Details: mem_get(id), mem_search(query). Other projects are left out on purpose:
                 short_id(record.id),
                 record.kind,
                 inert_cut(&crate::clean::one_line(&record.title), TITLE_LIMIT)
+            );
+            if !fits(&out, &line) {
+                break;
+            }
+            out.push_str(&line);
+        }
+    }
+    if !lessons.is_empty() {
+        out.push_str("\n## Traps met here more than once (check before you act)\n");
+        for record in lessons {
+            let line = format!(
+                "- #{} {} (met {} times, last {})\n",
+                short_id(record.id),
+                inert_cut(&crate::clean::one_line(&record.title), TITLE_LIMIT),
+                record.seen + 1,
+                crate::time::local_day(record.hlc / 1000)
             );
             if !fits(&out, &line) {
                 break;
@@ -307,11 +344,22 @@ fn block(args: &[String]) -> Option<String> {
     };
 
     let index = Index::open(&space_dir).ok()?;
-    let records = if project.is_empty() {
+    let mut records = if project.is_empty() {
         Vec::new()
     } else {
         index.by_project(&project, CANDIDATES).ok()?
     };
+    // Lessons are shown whatever their age, so they are read apart.
+    if !project.is_empty() {
+        for lesson in index
+            .by_project_kind(&project, LEARNING, LESSON_CANDIDATES)
+            .ok()?
+        {
+            if lesson.seen >= 1 && !records.iter().any(|r| r.id == lesson.id) {
+                records.push(lesson);
+            }
+        }
+    }
     let about_user = index
         .by_project(crate::record::USER_SCOPE, CANDIDATES)
         .ok()?;
@@ -599,6 +647,57 @@ mod tests {
         // Outside any repository the user section is the whole block.
         let block = render("", "s", "startup", &[], &[rule], &never, None, NOW).unwrap();
         assert!(block.contains("Answers in Russian") && !block.contains("## Recent records"));
+    }
+
+    #[test]
+    fn a_trap_met_in_two_sessions_is_shown_whatever_its_age_and_a_first_one_is_not() {
+        let month = 30 * 86_400;
+        let records = vec![
+            record(
+                1,
+                "decision",
+                "captured",
+                "Spool is renamed, not flushed",
+                60,
+            ),
+            Version {
+                seen: 0,
+                ..record(2, "learning", "captured", "First trap, met once", 120)
+            },
+            Version {
+                seen: 1,
+                ..record(3, "learning", "captured", "Set-Content writes a BOM", month)
+            },
+            Version {
+                seen: 3,
+                ..record(
+                    4,
+                    "learning",
+                    "captured",
+                    "Build cache needs GOCACHE inside the worktree",
+                    2 * month,
+                )
+            },
+        ];
+        let block = render("p", "s", "startup", &records, &[], &never, None, NOW).unwrap();
+        let traps = block
+            .split("## Traps met here more than once (check before you act)\n")
+            .nth(1)
+            .expect("a section of its own")
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(traps.starts_with(&format!(
+            "- #{} Build cache needs GOCACHE inside the worktree (met 4 times,",
+            short_id(4)
+        )));
+        assert!(traps.contains("Set-Content writes a BOM (met 2 times,"));
+        assert_eq!(block.matches("Set-Content writes a BOM").count(), 1);
+        assert!(
+            block.contains("First trap, met once"),
+            "a first lesson stays among the recent records"
+        );
+        assert!(!traps.contains("First trap"));
     }
 
     #[test]

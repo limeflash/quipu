@@ -21,6 +21,8 @@ pub const KINDS: [&str; 11] = [
     "preference",
     "user_fact",
 ];
+/// A trap the agent itself fell into, written as the lesson (DESIGN.md §3.9).
+pub const LEARNING: &str = "learning";
 /// Kinds that are about the person, not about a project. They live in the
 /// user scope and are visible from every project of the space.
 pub const USER_KINDS: [&str; 2] = ["preference", "user_fact"];

@@ -148,6 +148,10 @@ write dates as absolute dates taken from the event times or from \"Time\", never
 - until: only for a fact that stops being true on a date the log gives (a key that expires, a planned outage, a freeze until a release): that date as YYYY-MM-DD. Otherwise null.\n\
 - topic_key: only for decision, architecture, config and pattern records that will be revised later, as family/short-name in lowercase. \
 A reused key REPLACES the earlier record, so write the full current state.\n\
+- learning: a trap the agent itself fell into in this log (a command, tool or environment that behaved unexpectedly, a wrong assumption, a test its own change broke) \
+that a later session could fall into again, even when the attempt was then abandoned. Write it as the lesson: what goes wrong, why, and what to do instead. \
+A bug in the product is a bugfix, not a learning. If a learning record under \"Records from earlier sessions\" tells of the same trap, it was met again: \
+put its id in updates and write the merged lesson.\n\
 - updates: if this record continues one from \"Already recorded\" (the same bug, decision, measurement or component, now with a cause, a fix or a correction), \
 put that record's id here and write the complete merged record. Otherwise null.\n\
 - When the state of something CHANGED (a setting, a version, a choice that was reversed, a fix that replaced a workaround), never leave the old state standing beside the new one. \

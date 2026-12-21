@@ -28,8 +28,8 @@ use crate::json::{self, Value};
 use crate::project::{self, Key};
 use crate::prompt::{self, Batch, Draft, Parsed};
 use crate::record::{
-    self, BY_HAND, CAPTURED, EVOLVING, EXCHANGE, SUMMARY, USER_KINDS, USER_SCOPE, Version, id_hex,
-    short_id,
+    self, BY_HAND, CAPTURED, EVOLVING, EXCHANGE, LEARNING, SUMMARY, USER_KINDS, USER_SCOPE,
+    Version, id_hex, short_id,
 };
 use crate::search::{Query, tokenize};
 use crate::trust;
@@ -63,6 +63,10 @@ const MAX_ATTEMPTS: u32 = 3;
 pub const EVENT_RETENTION_DAYS: u64 = 14;
 /// Two records this alike are the same record.
 const NEAR_DUPLICATE: f32 = 0.8;
+/// Title likeness at which a lesson is taken for one of another session
+/// met again. Set on the lessons a replay of real sessions wrote: the same
+/// trap in other words scored 0.38 to 0.65, the closest different one 0.22.
+const MET_AGAIN: f32 = 0.35;
 
 const CLAIM_PREFIX: &str = ".claimed-";
 const BAD_DIR: &str = ".bad";
@@ -463,7 +467,24 @@ impl Session<'_> {
         } else {
             project
         };
-        let mut version = self.place(draft, trust, project, sources, index, mine)?;
+        // A trap met again (DESIGN.md §3.9): the one case where `updates`
+        // may name a record of an earlier session. Before lessons had a kind
+        // of their own a trap was kept as a bugfix or a discovery: met again,
+        // it becomes the lesson.
+        let again = (draft.kind == LEARNING && draft.updates.len() >= record::MIN_ID_PREFIX)
+            .then(|| {
+                related.iter().find(|r| {
+                    [LEARNING, "bugfix", "discovery"].contains(&r.kind.as_str())
+                        && r.topic_key.is_empty()
+                        && r.project == project
+                        && r.origin != BY_HAND
+                        && !r.deleted
+                        && r.session != self.id
+                        && id_hex(r.id).starts_with(&draft.updates)
+                })
+            })
+            .flatten();
+        let mut version = self.place(draft, trust, project, sources, index, mine, again)?;
         if let Some(old) = outdated
             && old != version.id
             && !version.supersedes.contains(&old)
@@ -475,6 +496,7 @@ impl Session<'_> {
 
     /// Applies the merge ladder of DESIGN.md §3.4 to one draft and returns
     /// the version to write.
+    #[allow(clippy::too_many_arguments)]
     fn place(
         &mut self,
         draft: Draft,
@@ -483,6 +505,7 @@ impl Session<'_> {
         sources: &[String],
         index: &Index,
         mine: &[Version],
+        again: Option<&Version>,
     ) -> io::Result<Version> {
         let mut version = Version {
             id: record::random_id(),
@@ -527,6 +550,14 @@ impl Session<'_> {
             return Ok(version);
         }
 
+        if let Some(old) = again {
+            version.id = old.id;
+            version.based_on = Some(old.identity());
+            version.trust = trust::lower(&old.trust, trust).to_string();
+            version.seen = old.seen.saturating_add(1);
+            return Ok(version);
+        }
+
         // 2. Topic key: one record per key. It never changes its kind and
         //    never overwrites what a person or an agent wrote by hand.
         if !draft.topic_key.is_empty() && EVOLVING.contains(&version.kind.as_str()) {
@@ -547,6 +578,36 @@ impl Session<'_> {
                     version.topic_key = draft.topic_key;
                     return Ok(version);
                 }
+            }
+        }
+
+        // A lesson whose title is close to a trap another session recorded
+        // is that trap met again (DESIGN.md §3.9); one kept as a bugfix or a
+        // discovery before lessons had a kind of their own becomes the lesson.
+        if version.kind == LEARNING {
+            let query = Query {
+                text: &version.title,
+                project: Some(project),
+                limit: 5,
+                ..Query::default()
+            };
+            if let Some(old) = index
+                .search(&query)?
+                .into_iter()
+                .map(|h| h.record)
+                .find(|old| {
+                    [LEARNING, "bugfix", "discovery"].contains(&old.kind.as_str())
+                        && old.topic_key.is_empty()
+                        && old.origin != BY_HAND
+                        && old.session != self.id
+                        && likeness(&old.title, &version.title) >= MET_AGAIN
+                })
+            {
+                version.id = old.id;
+                version.based_on = Some(old.identity());
+                version.trust = trust::lower(&old.trust, trust).to_string();
+                version.seen = old.seen.saturating_add(1);
+                return Ok(version);
             }
         }
 
@@ -2389,6 +2450,103 @@ mod tests {
             .find(|h| h.record.id == old.id)
             .expect("the old record is kept");
         assert_eq!(stale.superseded_by, Some(hits[0].record.id));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_trap_met_again_in_a_later_session_counts_on_the_first_record() {
+        let space = temp_space();
+        turn(&space, "s1", 1);
+        let first = r#"{"records":[{"kind":"learning","title":"Hook test: rename of an open file fails on Windows","what":"Close the spool file before the rename."},
+            {"kind":"config","title":"Hook spool lives in the space","what":"The hook writes to spool/ of the space."}],"summary":{"goal":"Make the hook fast"}}"#;
+        drain(&opts(&space, false), &chain(&space, vec![Ok(first)])).unwrap();
+        let find = |text: &str, kind: &str| {
+            Index::open(&space)
+                .unwrap()
+                .search(&Query {
+                    text,
+                    kind: Some(kind),
+                    ..Query::default()
+                })
+                .unwrap()
+                .remove(0)
+                .record
+        };
+        let trap = find("rename open file", "learning");
+        let config = find("spool", "config");
+        assert_eq!(trap.seen, 0);
+
+        // Met again: the later lesson names the first one and rewrites it.
+        // `updates` naming another session's record of another kind is not
+        // a continuation: a new record is written.
+        turn(&space, "s2", 10);
+        let second = format!(
+            r#"{{"records":[{{"kind":"learning","title":"Hook test: an open file cannot be renamed on Windows","what":"Close the spool file before the rename; met again in a second test.","updates":"{}"}},
+                {{"kind":"learning","title":"Hook spool path is not the repository","what":"x","updates":"{}"}}],"summary":{{"goal":"Make the hook fast"}}}}"#,
+            short_id(trap.id),
+            short_id(config.id)
+        );
+        drain(&opts(&space, false), &chain(&space, vec![Ok(&second)])).unwrap();
+
+        let again = find("open file renamed", "learning");
+        assert_eq!(
+            (again.id, again.seen, again.session.as_str()),
+            (trap.id, 1, "s2")
+        );
+        assert!(again.what.contains("met again"));
+        assert_eq!(find("spool", "config").id, config.id, "left as it was");
+        assert_ne!(find("spool path repository", "learning").id, config.id);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_lesson_close_to_one_of_another_session_is_that_trap_met_again() {
+        let space = temp_space();
+        turn(&space, "s1", 1);
+        let first = r#"{"records":[{"kind":"learning","title":"PowerShell Set-Content -Encoding utf8 adds a BOM to Go files","what":"Write files with .NET WriteAllText and UTF8Encoding(false)."},
+            {"kind":"bugfix","title":"go test fails with Access is denied in the G: build cache","what":"Set GOCACHE inside the worktree."}],"summary":{"goal":"Make the hook fast"}}"#;
+        drain(&opts(&space, false), &chain(&space, vec![Ok(first)])).unwrap();
+        // Words of the same trap, written in another session; the model did
+        // not name the first record. A different trap stays apart.
+        turn(&space, "s2", 10);
+        let second = r#"{"records":[{"kind":"learning","title":"Set-Content -Encoding utf8 in PowerShell 5 adds a BOM to Go files","what":"The BOM broke the build tag; met again."},
+            {"kind":"learning","title":"PowerShell foreach over a string literal iterates characters","what":"Use an array."},
+            {"kind":"learning","title":"go tool fails with Access is denied in the G: build cache","what":"Redirect GOCACHE and GOTMPDIR into the worktree."}],"summary":{"goal":"Make the hook fast"}}"#;
+        drain(&opts(&space, false), &chain(&space, vec![Ok(second)])).unwrap();
+
+        let hits = Index::open(&space)
+            .unwrap()
+            .search(&Query {
+                text: "PowerShell",
+                kind: Some("learning"),
+                limit: 10,
+                ..Query::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 2, "the BOM trap once, the foreach trap once");
+        let bom = hits
+            .iter()
+            .find(|h| h.record.title.contains("BOM"))
+            .unwrap();
+        assert_eq!(bom.record.seen, 1);
+        // A trap kept as a bugfix before lessons had a kind becomes the lesson.
+        let cache = Index::open(&space)
+            .unwrap()
+            .search(&Query {
+                text: "GOCACHE build cache",
+                limit: 10,
+                ..Query::default()
+            })
+            .unwrap();
+        let cache: Vec<_> = cache
+            .iter()
+            .filter(|h| h.record.title.contains("Access is denied"))
+            .collect();
+        assert_eq!(cache.len(), 1, "one record, not two");
+        assert_eq!(
+            (cache[0].record.kind.as_str(), cache[0].record.seen),
+            ("learning", 1)
+        );
         fs::remove_dir_all(&space).unwrap();
     }
 
