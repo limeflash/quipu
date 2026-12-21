@@ -40,6 +40,7 @@ mod space;
 mod spool;
 mod stats;
 mod store;
+mod stress;
 mod sync;
 mod time;
 mod trust;
@@ -112,6 +113,8 @@ usage: quipu <command>
                                    the same, answered by a model: tokens against correct answers
   eval search-latency [--records N] [--per-segment N]
                                    build, open and search a synthetic store
+  eval store-stress [--writers N] [--rounds N]
+                                   writers killed at random; nothing acknowledged may be lost
   eval said <cases.jsonl> --backend <backend> [--keys <space>]
                                    the check on records about the user against labelled cases
   eval compare <receipts-A> <receipts-B>

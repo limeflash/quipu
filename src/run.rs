@@ -295,7 +295,11 @@ fn read_at(file: &File, at: u64, len: usize) -> io::Result<Vec<u8>> {
 /// True for a whole run written under another format: after an update it
 /// is never opened again and only takes room, so it is removed with the
 /// redundant ones. A damaged file is not this, and is left alone.
-pub fn other_format(path: &Path) -> bool {
+/// Whether `path` is a whole run written by an older version of Quipu:
+/// one this version may remove. A run of a newer format is left alone, so
+/// that an old process still running beside a new one does not delete the
+/// new one's index, and the other way round.
+pub fn older_format(path: &Path) -> bool {
     let Ok(file) = File::open(path) else {
         return false;
     };
@@ -310,7 +314,7 @@ pub fn other_format(path: &Path) -> bool {
         read_at(&file, len - FOOTER_LEN as u64, FOOTER_LEN),
     ) {
         (Ok(head), Ok(foot)) => {
-            &head[..8] == MAGIC && &foot[FOOTER_LEN - 8..] == MAGIC && u32_at(&head, 8) != FORMAT
+            &head[..8] == MAGIC && &foot[FOOTER_LEN - 8..] == MAGIC && u32_at(&head, 8) < FORMAT
         }
         _ => false,
     }

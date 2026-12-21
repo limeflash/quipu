@@ -631,6 +631,8 @@ fn push(
 ) -> Result<(), String> {
     let pushed_file = state_file(space_dir, "pushed");
     let pushed = read_lines(&pushed_file).map_err(io_text)?;
+    // Looked up once per segment of this machine: a set, not the list.
+    let already: std::collections::HashSet<&String> = pushed.iter().collect();
     let name_of = |path: &Path| {
         path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -639,7 +641,7 @@ fn push(
     let new: Vec<PathBuf> = log::own_segments(space_dir, machine)
         .map_err(io_text)?
         .into_iter()
-        .filter(|path| !pushed.contains(&name_of(path)))
+        .filter(|path| !already.contains(&name_of(path)))
         .collect();
     if new.is_empty() {
         return Ok(());

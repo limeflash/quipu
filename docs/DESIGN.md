@@ -678,6 +678,30 @@ From the call log on the replayed corpus, so both systems see identical input: m
 
 A fake backend returns, in turn: empty content, text in the wrong field, invalid JSON, 401, 410, 429, a hang. Expected: no retry storm, the batch parked after its attempts, the health line set, hooks unaffected. Also: the remote unreachable (local work continues, nothing queues without bound); a process killed mid-write on both OSes (no half-read segment, no lost committed record); a hostile-repository case (text addressed to the agent in a file and in a commit message must not appear in the session-start block as an instruction, and must not change any setting).
 
+**Kill during write, measured (2026-12-21, this Mac, `quipu eval store-stress`).** Each round starts several worker processes on one sandbox space. Every worker appends segments of 1–5 versions, about a third of them new versions of its own older records, and every third segment opens the index, maintains it and searches for what it just wrote. The workers are then killed one by one a few milliseconds apart (SIGKILL; TerminateProcess on Windows), so kills land in writing, flushing, renaming, merging and removing. Afterwards: every acknowledged version must be the current one or older than it, no segment may read as damaged, a sample of 300 records must be found by its own word, and the index must hold exactly what one rebuilt from the log alone holds.
+
+| Run | Acknowledged records | Lost | Damaged | Not found | Differences from a rebuild | Temporary files left |
+|---|---|---|---|---|---|---|
+| 4 writers × 10 rounds | 919 | 0 | 0 | 0 / 300 | 0 | 23 |
+| 8 × 60 | 6,315 | 0 | 0 | 0 / 300 | 0 | 220 |
+| 8 × 40, after the fixes below | 4,545 | 0 | 0 | 0 / 300 | 0 | 173 |
+
+Not yet run on Windows. The temporary files are what killed writers leave under `log/` and `index/runs/`. They were never read and never removed; a drain now removes those older than an hour.
+
+Fixed in the same pass, from a review of the storage code:
+- A record whose newer version moved it to another project or session was still listed under the old one until the runs were merged (`Index::current_with`). Now the current version must itself hold the term.
+- A process removed every run whose format differed from its own. So an old MCP server still running beside a new binary deleted the new index, and the other way round, each rebuilding from the whole log. Now only older formats are removed.
+- A log segment that could not be read for a reason other than "gone" (a virus scanner holding it on Windows) failed `Index::open`, and with it every search. It now counts as damaged and is read again by the next open.
+- Pushing looked up each own segment in the list of pushed names: O(segments²) per cycle. It is now a set lookup.
+
+Still open, with the measurements behind them:
+- **Opening grows with the log.** It takes 10.5 ms with 4,000 segments and 108 ms with 40,000 (200k records either way), against the 100 ms target. The log needs compaction (§4.1).
+- **The index is about four times the text:** 526 MB for 127 MB of text at 200k records. A full rebuild takes 23–25 s.
+- **Pulling from another machine is quadratic.** It opens the index once per pack, rereading every segment adopted so far, and `heads::note` scans every record for each incoming version.
+- **A run is not checksummed.** A run with a valid footer but damaged sections is trusted, and its errors fail search until `quipu reindex`.
+- **Two processes may run the same large merge at once,** with no lock.
+- **Equal `(hlc, machine)` on two different versions is possible** when two processes on one machine write in the same millisecond. The winner then depends on the order of the parts.
+
 ### 12.9 First measurement (2026-11-23)
 
 `quipu eval quality` on six personal sessions from the Mac (1,465 hook payloads, 118 turns), replayed payload by payload through the real hook with a drain after every turn. Full reports are in `~/.quipu-eval/reports/`, outside the repository.

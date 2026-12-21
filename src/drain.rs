@@ -1233,6 +1233,15 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
         for dir in ["state/scratch", "state/codex-work", "state/claude-work"] {
             crate::newfile::sweep(&opts.space_dir.join(dir), LEFTOVER_SECS, |_| false);
         }
+        // Half-written log segments and runs of killed writers: never read
+        // (only finished names are), but they would pile up for ever.
+        let mut dirs = vec![opts.space_dir.join("index/runs")];
+        if let Ok(machines) = fs::read_dir(opts.space_dir.join("log")) {
+            dirs.extend(machines.filter_map(Result::ok).map(|e| e.path()));
+        }
+        for dir in dirs {
+            crate::newfile::sweep(&dir, LEFTOVER_SECS, not_temporary);
+        }
     }
 
     let mut sessions: Vec<(String, Vec<Event>)> = Vec::new();

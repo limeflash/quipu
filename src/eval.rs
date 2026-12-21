@@ -105,6 +105,20 @@ pub fn run(args: &[String]) -> i32 {
             }
             None => usage(),
         },
+        Some("store-stress") => {
+            let number = |flag: &str, default: usize| match args.iter().position(|a| a == flag) {
+                Some(at) => args.get(at + 1).and_then(|n| n.parse().ok()).unwrap_or(0),
+                None => default,
+            };
+            match (number("--writers", 4), number("--rounds", 20)) {
+                (0, _) | (_, 0) => usage(),
+                (writers, rounds) => report(crate::stress::run(writers, rounds)),
+            }
+        }
+        Some("store-stress-worker") => match (args.get(1), args.get(2).and_then(|n| n.parse().ok()), args.get(3).and_then(|n| n.parse().ok())) {
+            (Some(dir), Some(worker), Some(seed)) => crate::stress::worker(Path::new(dir), worker, seed),
+            _ => usage(),
+        },
         Some("search-latency") => {
             let number = |flag: &str, default: usize| match args.iter().position(|a| a == flag) {
                 Some(at) => args.get(at + 1).and_then(|n| n.parse().ok()).unwrap_or(0),
@@ -496,6 +510,8 @@ const USAGE: &str = "usage: quipu eval <command>
                                           archived events do not contain, read only
   search-latency [--records N] [--per-segment N]
                                           build, open and search a synthetic store (§4.2)
+  store-stress [--writers N] [--rounds N] writers and indexers killed at random; nothing
+                                          acknowledged may be lost (§4.1, §12.7)
   freeze <transcript> [--out DIR]         a transcript into hook payloads
   replay <frozen.jsonl>                   frozen payloads through the real hook
   questions --judge <backend> [--corpus DIR] [--windows N]

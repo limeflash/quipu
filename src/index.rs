@@ -108,7 +108,7 @@ impl Index {
             // its segments are then read from the log.
             match Run::open(&path) {
                 Ok(run) => found.push(run),
-                Err(_) if crate::run::other_format(&path) => stale.push(path),
+                Err(_) if crate::run::older_format(&path) => stale.push(path),
                 Err(_) => {}
             }
         }
@@ -154,7 +154,10 @@ impl Index {
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+                // Held open by another program for a moment (a virus
+                // scanner on Windows): reported like damage, and read again
+                // by the next open, rather than failing every search.
+                Err(_) => damaged += 1,
             }
         }
         Ok(Index {
@@ -381,16 +384,26 @@ impl Index {
         Ok(out)
     }
 
-    /// The current version of every record that has `term` in some part:
-    /// where it is, and what is known about it. A record may have a newer
-    /// version in another part, written by anyone.
+    /// The current version of every record whose current version has
+    /// `term`: where it is, and what is known about it. A record may have a
+    /// newer version in another part, written by anyone; when that version
+    /// no longer has the term (the record moved to another project or
+    /// session), the record is left out, whether or not the parts have been
+    /// merged yet.
     fn current_with(&self, term: &str) -> io::Result<Vec<(Meta, usize, u32)>> {
         let parts = self.parts();
+        let having: Vec<HashSet<u32>> = parts
+            .iter()
+            .map(|p| Ok(p.postings(term)?.into_iter().map(|(doc, _)| doc).collect()))
+            .collect::<io::Result<_>>()?;
         let mut newest: HashMap<u128, (Meta, usize, u32)> = HashMap::new();
         for (part, p) in parts.iter().enumerate() {
             let metas = p.metas()?;
-            for (doc, _) in p.postings(term)? {
+            for &doc in &having[part] {
                 let m = metas[doc as usize];
+                if newest.contains_key(&m.id) {
+                    continue;
+                }
                 let mut current = (m, part, doc);
                 for (other, q) in parts.iter().enumerate() {
                     if let Some(d) = q.find(m.id)? {
@@ -403,7 +416,10 @@ impl Index {
                 newest.insert(m.id, current);
             }
         }
-        Ok(newest.into_values().collect())
+        Ok(newest
+            .into_values()
+            .filter(|(_, part, doc)| having[*part].contains(doc))
+            .collect())
     }
 
     /// The highest clock value in the space; a writer continues after it.
@@ -582,6 +598,50 @@ mod tests {
                 .title,
             "beta renamed"
         );
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_record_moved_to_another_project_leaves_the_old_one_before_any_merge() {
+        let space = temp_space();
+        // The first version is indexed in a run, the move stays in the tail.
+        append(&space, 1, TAIL_SEGMENTS as u128);
+        Index::open(&space).unwrap().maintain().unwrap();
+        let moved = Version {
+            project: "q".into(),
+            ..record(1, 5000, "alpha item1")
+        };
+        log::append(&space, 1, &[moved]).unwrap();
+        let index = Index::open(&space).unwrap();
+        assert_eq!(index.shape(), (1, 1));
+        let in_p: Vec<u128> = index.by_project("p", 50).unwrap().iter().map(|v| v.id).collect();
+        let in_q: Vec<u128> = index.by_project("q", 50).unwrap().iter().map(|v| v.id).collect();
+        assert!(!in_p.contains(&1), "{in_p:?}");
+        assert_eq!(in_q, vec![1]);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_run_of_a_newer_format_is_left_alone() {
+        let space = temp_space();
+        append(&space, 1, TAIL_SEGMENTS as u128);
+        Index::open(&space).unwrap().maintain().unwrap();
+        let runs_dir = space.join(RUNS_DIR);
+        let path = list_runs(&runs_dir).unwrap().remove(0);
+        // The format number sits right after the magic: make it newer, then older.
+        let mut bytes = fs::read(&path).unwrap();
+        let newer = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) + 1;
+        bytes[8..12].copy_from_slice(&newer.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let mut index = Index::open(&space).unwrap();
+        assert_eq!(titles(&index, "alpha").len(), TAIL_SEGMENTS);
+        index.maintain().unwrap();
+        assert!(path.exists(), "a newer process's run was removed");
+
+        bytes[8..12].copy_from_slice(&(newer - 2).to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        Index::open(&space).unwrap().maintain().unwrap();
+        assert!(!path.exists(), "an older run was kept");
         fs::remove_dir_all(&space).unwrap();
     }
 
