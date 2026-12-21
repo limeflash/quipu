@@ -119,7 +119,11 @@ pub fn run(args: &[String]) -> i32 {
                 )),
             }
         }
-        Some("store-stress-worker") => match (args.get(1), args.get(2).and_then(|n| n.parse().ok()), args.get(3).and_then(|n| n.parse().ok())) {
+        Some("store-stress-worker") => match (
+            args.get(1),
+            args.get(2).and_then(|n| n.parse().ok()),
+            args.get(3).and_then(|n| n.parse().ok()),
+        ) {
             (Some(dir), Some(worker), Some(seed)) => crate::stress::worker(
                 Path::new(dir),
                 worker,

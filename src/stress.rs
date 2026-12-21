@@ -68,7 +68,10 @@ pub fn worker(space_dir: &Path, worker: u64, seed: u64, compact: bool) -> i32 {
             .collect();
         // Two versions of one record in one segment are not allowed.
         let mut batch_ids = std::collections::HashSet::new();
-        let batch: Vec<Version> = batch.into_iter().filter(|v| batch_ids.insert(v.id)).collect();
+        let batch: Vec<Version> = batch
+            .into_iter()
+            .filter(|v| batch_ids.insert(v.id))
+            .collect();
         match crate::log::append(space_dir, 1, &batch) {
             Ok(_) => {
                 let mut line = String::new();
@@ -225,7 +228,10 @@ pub fn run(workers: usize, rounds: usize, compact: bool) -> io::Result<bool> {
             .iter()
             .filter(|(id, hlc)| current.get(id).is_none_or(|have| have < hlc))
             .count();
-        let unacked = current.keys().filter(|id| !seen.acked.contains_key(id)).count();
+        let unacked = current
+            .keys()
+            .filter(|id| !seen.acked.contains_key(id))
+            .count();
         Ok((lost, unacked, current))
     };
     let (lost, unacked, current) = check(&index)?;
@@ -285,7 +291,11 @@ pub fn run(workers: usize, rounds: usize, compact: bool) -> io::Result<bool> {
         "store stress: {} {}, {workers} writer(s) × {rounds} round(s) killed at random{}, {load_s:.1} s",
         std::env::consts::OS,
         std::env::consts::ARCH,
-        if compact { ", compacting the log as they go" } else { "" }
+        if compact {
+            ", compacting the log as they go"
+        } else {
+            ""
+        }
     );
     println!(
         "  log: {log_files} segment file(s) holding {originals} original(s); {files_after} after one more compaction"
@@ -297,12 +307,21 @@ pub fn run(workers: usize, rounds: usize, compact: bool) -> io::Result<bool> {
     );
     println!("  lost acknowledged versions: {lost}");
     println!("  damaged log segments: {damaged}; temporary files left by kills: {tmp}");
-    println!("  workers that missed their own record: {}; failed steps: {}", seen.misses, seen.errors.len());
+    println!(
+        "  workers that missed their own record: {}; failed steps: {}",
+        seen.misses,
+        seen.errors.len()
+    );
     for e in seen.errors.iter().take(5) {
         println!("    {e}");
     }
-    println!("  search found {}/{sample} sampled records by their word", sample - not_found);
-    println!("  runs on disk: {runs_before} after the kills ({tail_before} segment(s) unindexed), {runs_after} after one more pass");
+    println!(
+        "  search found {}/{sample} sampled records by their word",
+        sample - not_found
+    );
+    println!(
+        "  runs on disk: {runs_before} after the kills ({tail_before} segment(s) unindexed), {runs_after} after one more pass"
+    );
     println!("  differences from an index rebuilt from the log: {differ}");
     Ok(lost == 0 && damaged == 0 && seen.misses == 0 && not_found == 0 && differ == 0)
 }

@@ -9,9 +9,9 @@
 //! A frame that does not check out ends the reading of that segment and is
 //! reported, never guessed at.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::json;
@@ -67,10 +67,18 @@ fn list_dir(dir: &Path) -> io::Result<Vec<Segment>> {
     let mut out = Vec::with_capacity(segs.len());
     for path in segs {
         // Most folders have no compacted segment: no lookup, no allocation.
-        let list = if covers.is_empty() { None } else { Some(path.with_extension(COVERS)) };
+        let list = if covers.is_empty() {
+            None
+        } else {
+            Some(path.with_extension(COVERS))
+        };
         let originals = if let Some(list) = list.filter(|l| covers.contains(l)) {
             match fs::read_to_string(&list) {
-                Ok(text) => text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect(),
+                Ok(text) => text
+                    .lines()
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect(),
                 // Removed by a compactor that merged this segment again:
                 // the segment itself is gone too, or soon will be.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => vec![file_name(&path)],
@@ -275,7 +283,12 @@ fn compact_dir(dir: &Path, policy: &Policy, done: &mut Compacted) -> io::Result<
     // happens only when there is something to remove.
     let mut kept: Vec<&Segment> = Vec::new();
     let mut by_size: Vec<&Segment> = listed.iter().collect();
-    by_size.sort_by(|a, b| b.originals.len().cmp(&a.originals.len()).then(a.path.cmp(&b.path)));
+    by_size.sort_by(|a, b| {
+        b.originals
+            .len()
+            .cmp(&a.originals.len())
+            .then(a.path.cmp(&b.path))
+    });
     let mut holder: HashMap<&str, usize> = HashMap::new();
     let mut whole: HashMap<usize, bool> = HashMap::new();
     for segment in by_size {
@@ -303,7 +316,9 @@ fn compact_dir(dir: &Path, policy: &Policy, done: &mut Compacted) -> io::Result<
     }
     // A holder found damaged above, whose every original another whole
     // segment also holds, is itself the copy to remove.
-    let damaged: Vec<usize> = (0..kept.len()).filter(|k| whole.get(k) == Some(&false)).collect();
+    let damaged: Vec<usize> = (0..kept.len())
+        .filter(|k| whole.get(k) == Some(&false))
+        .collect();
     let mut gone: Vec<usize> = Vec::new();
     for k in damaged {
         let elsewhere = kept[k].originals.iter().all(|o| {
@@ -336,7 +351,9 @@ fn compact_dir(dir: &Path, policy: &Policy, done: &mut Compacted) -> io::Result<
             let path = entry.path();
             if path.extension().is_some_and(|e| e == COVERS)
                 && !path.with_extension(EXT).exists()
-                && entry.metadata().is_ok_and(|m| age_secs(&m) >= policy.min_age_secs)
+                && entry
+                    .metadata()
+                    .is_ok_and(|m| age_secs(&m) >= policy.min_age_secs)
             {
                 let _ = fs::remove_file(path);
             }
@@ -692,8 +709,19 @@ mod tests {
             append(&space, 1, &[version(id, 100 + n, "t")]).unwrap();
         }
         let before = everything(&space);
-        let names: Vec<String> = segments(&space).unwrap().iter().map(|p| file_name(p)).collect();
-        assert_eq!(compact(&space, &now()).unwrap(), Compacted { outputs: 1, inputs: 10, redundant: 0 });
+        let names: Vec<String> = segments(&space)
+            .unwrap()
+            .iter()
+            .map(|p| file_name(p))
+            .collect();
+        assert_eq!(
+            compact(&space, &now()).unwrap(),
+            Compacted {
+                outputs: 1,
+                inputs: 10,
+                redundant: 0
+            }
+        );
         assert_eq!(everything(&space), before);
         let listed = listing(&space).unwrap();
         assert_eq!(listed.len(), 1);
@@ -706,7 +734,9 @@ mod tests {
         assert_eq!(compact(&space, &now()).unwrap().outputs, 1);
         assert_eq!(listing(&space).unwrap()[0].originals.len(), 13);
         // Nothing is left but the output and its covers file.
-        let files = fs::read_dir(space.join(LOG_DIR).join(format!("{:016x}", 1))).unwrap().count();
+        let files = fs::read_dir(space.join(LOG_DIR).join(format!("{:016x}", 1)))
+            .unwrap()
+            .count();
         assert_eq!(files, 2);
         fs::remove_dir_all(&space).unwrap();
     }
@@ -717,7 +747,10 @@ mod tests {
         for n in 0..4u64 {
             append(&space, 1, &[version(u128::from(n) + 1, 100 + n, "t")]).unwrap();
         }
-        let young = Policy { min_age_secs: 3600, ..now() };
+        let young = Policy {
+            min_age_secs: 3600,
+            ..now()
+        };
         assert_eq!(compact(&space, &young).unwrap().outputs, 0);
         let small = Policy { small: 10, ..now() };
         assert_eq!(compact(&space, &small).unwrap().outputs, 0);
@@ -728,8 +761,15 @@ mod tests {
         fs::write(&damaged, &bytes[..bytes.len() - 5]).unwrap();
         assert_eq!(compact(&space, &now()).unwrap().inputs, 3);
         assert!(damaged.exists());
-        let held: Vec<String> = listing(&space).unwrap().into_iter().flat_map(|s| s.originals).collect();
-        assert_eq!(held.iter().filter(|o| **o == file_name(&damaged)).count(), 1);
+        let held: Vec<String> = listing(&space)
+            .unwrap()
+            .into_iter()
+            .flat_map(|s| s.originals)
+            .collect();
+        assert_eq!(
+            held.iter().filter(|o| **o == file_name(&damaged)).count(),
+            1
+        );
         fs::remove_dir_all(&space).unwrap();
     }
 
@@ -816,7 +856,11 @@ mod tests {
         let space = temp_space();
         append(&space, 1, &[version(1, 100, "t")]).unwrap();
         let dir = space.join(LOG_DIR).join(format!("{:016x}", 1));
-        fs::write(dir.join("00000000000000000001-1-0000.covers"), "ghost.seg\n").unwrap();
+        fs::write(
+            dir.join("00000000000000000001-1-0000.covers"),
+            "ghost.seg\n",
+        )
+        .unwrap();
         assert_eq!(listing(&space).unwrap().len(), 1);
         compact(&space, &now()).unwrap();
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);

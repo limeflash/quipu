@@ -161,7 +161,8 @@ impl Index {
                     if whole {
                         // Only what no kept run covers is claimed, so the
                         // run written from this tail never half-overlaps one.
-                        tail_segments.extend(hashes(segment).into_iter().filter(|h| !covered.contains(h)));
+                        tail_segments
+                            .extend(hashes(segment).into_iter().filter(|h| !covered.contains(h)));
                     } else {
                         // Never marked as indexed: it is read again, and
                         // reported again, until someone repairs it.
@@ -631,8 +632,18 @@ mod tests {
         log::append(&space, 1, &[moved]).unwrap();
         let index = Index::open(&space).unwrap();
         assert_eq!(index.shape(), (1, 1));
-        let in_p: Vec<u128> = index.by_project("p", 50).unwrap().iter().map(|v| v.id).collect();
-        let in_q: Vec<u128> = index.by_project("q", 50).unwrap().iter().map(|v| v.id).collect();
+        let in_p: Vec<u128> = index
+            .by_project("p", 50)
+            .unwrap()
+            .iter()
+            .map(|v| v.id)
+            .collect();
+        let in_q: Vec<u128> = index
+            .by_project("q", 50)
+            .unwrap()
+            .iter()
+            .map(|v| v.id)
+            .collect();
         assert!(!in_p.contains(&1), "{in_p:?}");
         assert_eq!(in_q, vec![1]);
         fs::remove_dir_all(&space).unwrap();

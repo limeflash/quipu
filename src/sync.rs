@@ -1576,10 +1576,16 @@ mod tests {
         cycle(&b).unwrap().unwrap();
         fs::remove_dir_all(b.join(STATE_DIR)).unwrap();
         let again = cycle(&b).unwrap().unwrap();
-        assert_eq!(again.versions_received, 0, "a pack held by a compacted segment was taken again");
+        assert_eq!(
+            again.versions_received, 0,
+            "a pack held by a compacted segment was taken again"
+        );
         let mut found = titles(&b, "port note");
         found.sort();
-        assert_eq!(found, ["first port note", "second port note", "third port note"]);
+        assert_eq!(
+            found,
+            ["first port note", "second port note", "third port note"]
+        );
     }
 
     #[test]
