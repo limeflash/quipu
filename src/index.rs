@@ -25,7 +25,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::log;
-use crate::record::{Version, fnv64};
+use crate::record::Version;
+#[cfg(test)]
+use crate::record::fnv64;
 use crate::run::{self, Run};
 use crate::search::{self, Found, Meta, Part, Query, Stage, id_range};
 use crate::store::Store;
@@ -67,18 +69,17 @@ pub struct Index {
     pub damaged: usize,
 }
 
-/// The name a run uses for a log segment: a hash of `<machine>/<file>`.
-fn segment_hash(path: &Path) -> u64 {
-    let file = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let machine = path
-        .parent()
-        .and_then(Path::file_name)
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    fnv64(3, format!("{machine}/{file}").as_bytes())
+/// The name a run uses for an original log segment: a hash of
+/// `<machine>/<file>`.
+fn original_hash(machine: &str, file: &str) -> u64 {
+    // `fnv64(3, "<machine>/<file>")`, the name runs on disk already use,
+    // without building the string.
+    [machine.as_bytes(), b"/", file.as_bytes()]
+        .iter()
+        .flat_map(|part| part.iter())
+        .fold(0xcbf2_9ce4_8422_2325 ^ 3, |hash, &b| {
+            (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
 }
 
 fn list_runs(dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -137,29 +138,45 @@ impl Index {
         let mut versions = Vec::new();
         let mut tail_segments = Vec::new();
         let mut damaged = 0;
-        for path in log::segments(space_dir)? {
-            let hash = segment_hash(&path);
-            if covered.contains(&hash) {
-                continue;
-            }
-            match log::read_segment(&path) {
-                Ok((mut part, whole)) => {
+        let hashes = |segment: &log::Segment| -> Vec<u64> {
+            segment
+                .originals
+                .iter()
+                .map(|name| original_hash(&segment.machine, name))
+                .collect()
+        };
+        // A segment is covered when every original it holds is: compacting
+        // the log never makes anything be indexed again.
+        let skip = |segment: &log::Segment| {
+            segment
+                .originals
+                .iter()
+                .all(|name| covered.contains(&original_hash(&segment.machine, name)))
+        };
+        log::visit(space_dir, &skip, &mut |segment, read| {
+            match read {
+                Ok(bytes) => {
+                    let (mut part, whole) = log::decode(&bytes);
                     versions.append(&mut part);
                     if whole {
-                        tail_segments.push(hash);
+                        // Only what no kept run covers is claimed, so the
+                        // run written from this tail never half-overlaps one.
+                        tail_segments.extend(hashes(segment).into_iter().filter(|h| !covered.contains(h)));
                     } else {
                         // Never marked as indexed: it is read again, and
                         // reported again, until someone repairs it.
                         damaged += 1;
                     }
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 // Held open by another program for a moment (a virus
                 // scanner on Windows): reported like damage, and read again
                 // by the next open, rather than failing every search.
                 Err(_) => damaged += 1,
             }
-        }
+            Ok(())
+        })?;
+        tail_segments.sort_unstable();
+        tail_segments.dedup();
         Ok(Index {
             space_dir: space_dir.to_path_buf(),
             runs,
@@ -618,6 +635,47 @@ mod tests {
         let in_q: Vec<u128> = index.by_project("q", 50).unwrap().iter().map(|v| v.id).collect();
         assert!(!in_p.contains(&1), "{in_p:?}");
         assert_eq!(in_q, vec![1]);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn the_name_of_an_original_is_the_one_runs_on_disk_use() {
+        assert_eq!(
+            original_hash("0000000000000001", "a.seg"),
+            fnv64(3, b"0000000000000001/a.seg")
+        );
+    }
+
+    #[test]
+    fn compacting_the_log_indexes_nothing_again() {
+        let space = temp_space();
+        append(&space, 1, 8);
+        Index::open(&space).unwrap().maintain().unwrap();
+        let runs = list_runs(&space.join(RUNS_DIR)).unwrap();
+        let before = titles(&Index::open(&space).unwrap(), "alpha");
+        let policy = log::Policy {
+            min_inputs: 2,
+            min_age_secs: 0,
+            ..log::Policy::default()
+        };
+        assert_eq!(log::compact(&space, &policy).unwrap().outputs, 1);
+        let mut index = Index::open(&space).unwrap();
+        // The output's originals are all covered: no tail, same runs.
+        assert_eq!(index.shape(), (1, 0));
+        assert_eq!(titles(&index, "alpha"), before);
+        index.maintain().unwrap();
+        assert_eq!(list_runs(&space.join(RUNS_DIR)).unwrap(), runs);
+
+        // Half covered: only what no run covers is claimed by the next run.
+        append(&space, 100, TAIL_SEGMENTS as u128);
+        assert_eq!(log::compact(&space, &policy).unwrap().outputs, 1);
+        let mut index = Index::open(&space).unwrap();
+        assert_eq!(index.shape(), (1, TAIL_SEGMENTS));
+        assert_eq!(titles(&index, "alpha").len(), 12);
+        index.maintain().unwrap();
+        let index = Index::open(&space).unwrap();
+        assert_eq!(index.shape(), (2, 0));
+        assert_eq!(titles(&index, "alpha").len(), 12);
         fs::remove_dir_all(&space).unwrap();
     }
 

@@ -11,6 +11,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::json;
@@ -20,6 +21,402 @@ use crate::record::{Version, fnv64};
 const LOG_DIR: &str = "log";
 const MAGIC: &str = "quipu-log 1\n";
 const EXT: &str = "seg";
+/// Beside a compacted segment: the names of the original segments it
+/// holds, one per line (docs/DESIGN.md §4.1, "Compaction").
+const COVERS: &str = "covers";
+
+/// A segment as a folder listing finds it.
+#[derive(Debug, Clone)]
+pub struct Segment {
+    pub path: PathBuf,
+    /// The machine folder's name.
+    pub machine: String,
+    /// The original segments it holds: its own name, or for a compacted
+    /// segment the names its covers file lists.
+    pub originals: Vec<String>,
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The segments of one machine folder, oldest name first, with what each
+/// holds. A covers file whose segment is missing is ignored.
+fn list_dir(dir: &Path) -> io::Result<Vec<Segment>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let machine = file_name(dir);
+    let mut segs = Vec::new();
+    let mut covers = std::collections::HashSet::new();
+    for entry in entries {
+        let path = entry?.path();
+        match path.extension().and_then(|e| e.to_str()) {
+            Some(EXT) => segs.push(path),
+            Some(COVERS) => {
+                covers.insert(path);
+            }
+            _ => {}
+        }
+    }
+    segs.sort();
+    let mut out = Vec::with_capacity(segs.len());
+    for path in segs {
+        // Most folders have no compacted segment: no lookup, no allocation.
+        let list = if covers.is_empty() { None } else { Some(path.with_extension(COVERS)) };
+        let originals = if let Some(list) = list.filter(|l| covers.contains(l)) {
+            match fs::read_to_string(&list) {
+                Ok(text) => text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect(),
+                // Removed by a compactor that merged this segment again:
+                // the segment itself is gone too, or soon will be.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => vec![file_name(&path)],
+                Err(e) => return Err(e),
+            }
+        } else {
+            vec![file_name(&path)]
+        };
+        out.push(Segment {
+            path,
+            machine: machine.clone(),
+            originals,
+        });
+    }
+    Ok(out)
+}
+
+/// Every segment of every machine, with what each holds.
+pub fn listing(space_dir: &Path) -> io::Result<Vec<Segment>> {
+    let root = space_dir.join(LOG_DIR);
+    let machines = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for machine in machines {
+        let path = machine?.path();
+        if path.is_dir() {
+            dirs.push(path);
+        }
+    }
+    dirs.sort();
+    let mut out = Vec::new();
+    for dir in dirs {
+        out.extend(list_dir(&dir)?);
+    }
+    Ok(out)
+}
+
+/// The segments this machine wrote itself, with what each holds.
+pub fn own_listing(space_dir: &Path, machine: u64) -> io::Result<Vec<Segment>> {
+    list_dir(&space_dir.join(LOG_DIR).join(format!("{machine:016x}")))
+}
+
+/// What [`visit`] hands each segment it reads to: the segment and its
+/// bytes, or why they could not be read.
+pub type Visitor<'a> = dyn FnMut(&Segment, io::Result<Vec<u8>>) -> io::Result<()> + 'a;
+
+/// Reads every segment that `skip` does not pass over and hands its bytes
+/// to `visit` ([`decode`] makes versions of them). A segment that vanished
+/// between the listing and the read was compacted into one the listing did
+/// not see, so the folder is listed again and what is new is read too.
+pub fn visit(
+    space_dir: &Path,
+    skip: &dyn Fn(&Segment) -> bool,
+    visit: &mut Visitor<'_>,
+) -> io::Result<()> {
+    // Paths already handled, built only in the rare case of a second pass.
+    let mut done: Option<std::collections::HashSet<PathBuf>> = None;
+    for _ in 0..8 {
+        // A folder listing is not a snapshot: a compactor that adds its
+        // output and removes its inputs while the listing runs can hide
+        // both. It moves the generation in between, so a reader that sees
+        // the generation move lists again.
+        let before = generation(space_dir);
+        let mut gone = false;
+        let listed = listing(space_dir)?;
+        for segment in &listed {
+            if done.as_ref().is_some_and(|d| d.contains(&segment.path)) || skip(segment) {
+                continue;
+            }
+            match fs::read(&segment.path) {
+                Err(e) if vanished(&e) => gone = true,
+                read => visit(segment, read)?,
+            }
+        }
+        if !gone && generation(space_dir) == before {
+            return Ok(());
+        }
+        // Segments that vanished are not in `done`, and are not listed
+        // again either; what replaced them is new and is read next pass.
+        done.get_or_insert_with(Default::default)
+            .extend(listed.into_iter().map(|s| s.path));
+    }
+    Err(io::Error::other("the log kept changing while it was read"))
+}
+
+/// A segment that is gone, or on its way: on Windows a file another
+/// process has removed but someone still holds open refuses to open.
+fn vanished(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound
+        || (cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied)
+}
+
+/// Changes each time a compactor is about to remove segments.
+const GENERATION: &str = "generation";
+
+fn generation(space_dir: &Path) -> String {
+    fs::read_to_string(space_dir.join(LOG_DIR).join(GENERATION)).unwrap_or_default()
+}
+
+fn next_generation(root: &Path) -> io::Result<()> {
+    let stem = newfile::stem(crate::time::now_nanos());
+    let made = newfile::create(root, &stem, "gen", |tmp| {
+        fs::write(tmp, format!("{:016x}\n", crate::time::random_u64()))
+    })?;
+    fs::rename(made, root.join(GENERATION))
+}
+
+/// Whether a segment of this name is in the folder, as itself or inside a
+/// compacted one.
+fn holds(dir: &Path, name: &str) -> io::Result<bool> {
+    let file = format!("{name}.{EXT}");
+    if dir.join(&file).exists() {
+        return Ok(true);
+    }
+    Ok(list_dir(dir)?.iter().any(|s| s.originals.contains(&file)))
+}
+
+/// How compaction chooses (docs/DESIGN.md §4.1).
+#[derive(Debug, Clone, Copy)]
+pub struct Policy {
+    /// Segments smaller than this are inputs.
+    pub small: u64,
+    /// An output holds at most about this much.
+    pub target: u64,
+    /// A group is written only with at least this many inputs.
+    pub min_inputs: usize,
+    /// Segments younger than this are left alone.
+    pub min_age_secs: u64,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Policy {
+            small: 1 << 20,
+            target: 4 << 20,
+            min_inputs: 32,
+            min_age_secs: 3600,
+        }
+    }
+}
+
+/// What one compaction pass did.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Compacted {
+    pub outputs: usize,
+    pub inputs: usize,
+    /// Segments removed because a compacted one already holds them all.
+    pub redundant: usize,
+}
+
+/// Merges small old segments of every machine folder into larger ones.
+/// Safe beside readers, writers and other compactors at any moment; a
+/// failure leaves the log correct and is tried again next time.
+pub fn compact(space_dir: &Path, policy: &Policy) -> io::Result<Compacted> {
+    let mut done = Compacted::default();
+    let root = space_dir.join(LOG_DIR);
+    let Ok(machines) = fs::read_dir(&root) else {
+        return Ok(done);
+    };
+    let mut dirs: Vec<PathBuf> = machines.filter_map(Result::ok).map(|e| e.path()).collect();
+    dirs.retain(|d| d.is_dir());
+    dirs.sort();
+    for dir in dirs {
+        compact_dir(&dir, policy, &mut done)?;
+    }
+    Ok(done)
+}
+
+fn age_secs(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+fn remove_segment(path: &Path) {
+    // The segment goes first: a covers file left without it is ignored.
+    let _ = fs::remove_file(path);
+    let _ = fs::remove_file(path.with_extension(COVERS));
+}
+
+fn compact_dir(dir: &Path, policy: &Policy, done: &mut Compacted) -> io::Result<()> {
+    let Some(root) = dir.parent() else {
+        return Ok(());
+    };
+    let read_generation = || fs::read_to_string(root.join(GENERATION)).unwrap_or_default();
+    let before = read_generation();
+    let listed = list_dir(dir)?;
+    if read_generation() != before {
+        // Another compactor is at work here: its listing would not be ours.
+        return Ok(());
+    }
+
+    // What a finished output holds needs no other copy: inputs left by a
+    // compactor that was killed, or an output that another one, working
+    // at the same time, made a subset of. A copy is removed only after
+    // every segment holding its originals has been read back whole, so a
+    // damaged output never costs the inputs it was made from. That read
+    // happens only when there is something to remove.
+    let mut kept: Vec<&Segment> = Vec::new();
+    let mut by_size: Vec<&Segment> = listed.iter().collect();
+    by_size.sort_by(|a, b| b.originals.len().cmp(&a.originals.len()).then(a.path.cmp(&b.path)));
+    let mut holder: HashMap<&str, usize> = HashMap::new();
+    let mut whole: HashMap<usize, bool> = HashMap::new();
+    for segment in by_size {
+        let holders: Option<Vec<usize>> = segment
+            .originals
+            .iter()
+            .map(|o| holder.get(o.as_str()).copied())
+            .collect();
+        let sound = holders.is_some_and(|holders| {
+            holders.iter().all(|&k| {
+                *whole
+                    .entry(k)
+                    .or_insert_with(|| read_segment(&kept[k].path).is_ok_and(|(_, w)| w))
+            })
+        });
+        if sound {
+            remove_segment(&segment.path);
+            done.redundant += 1;
+        } else {
+            for o in &segment.originals {
+                holder.entry(o.as_str()).or_insert(kept.len());
+            }
+            kept.push(segment);
+        }
+    }
+    // A holder found damaged above, whose every original another whole
+    // segment also holds, is itself the copy to remove.
+    let damaged: Vec<usize> = (0..kept.len()).filter(|k| whole.get(k) == Some(&false)).collect();
+    let mut gone: Vec<usize> = Vec::new();
+    for k in damaged {
+        let elsewhere = kept[k].originals.iter().all(|o| {
+            (0..kept.len()).any(|j| {
+                j != k
+                    && !gone.contains(&j)
+                    && kept[j].originals.contains(o)
+                    && *whole
+                        .entry(j)
+                        .or_insert_with(|| read_segment(&kept[j].path).is_ok_and(|(_, w)| w))
+            })
+        });
+        if elsewhere {
+            remove_segment(&kept[k].path);
+            done.redundant += 1;
+            gone.push(k);
+        }
+    }
+    let mut kept: Vec<&Segment> = kept
+        .into_iter()
+        .enumerate()
+        .filter(|(k, _)| !gone.contains(k))
+        .map(|(_, s)| s)
+        .collect();
+    kept.sort_by(|a, b| a.path.cmp(&b.path));
+
+    // A covers file whose segment never arrived: its writer was killed.
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == COVERS)
+                && !path.with_extension(EXT).exists()
+                && entry.metadata().is_ok_and(|m| age_secs(&m) >= policy.min_age_secs)
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    // Groups of consecutive small, old segments.
+    let mut groups: Vec<Vec<&Segment>> = Vec::new();
+    let mut group: Vec<&Segment> = Vec::new();
+    let mut size = 0;
+    for segment in kept {
+        let Ok(meta) = fs::metadata(&segment.path) else {
+            continue;
+        };
+        if meta.len() >= policy.small || age_secs(&meta) < policy.min_age_secs {
+            continue;
+        }
+        if size + meta.len() > policy.target && !group.is_empty() {
+            groups.push(std::mem::take(&mut group));
+            size = 0;
+        }
+        size += meta.len();
+        group.push(segment);
+    }
+    groups.push(group);
+
+    for group in groups.into_iter().filter(|g| g.len() >= policy.min_inputs) {
+        let mut versions: Vec<Version> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut originals: Vec<String> = Vec::new();
+        let mut taken: Vec<&Segment> = Vec::new();
+        let mut named = std::collections::HashSet::new();
+        for segment in &group {
+            // Only a whole segment is taken. One taken by another compactor
+            // at the same moment is held by its output; a damaged one stays
+            // as it is, reported by every reader, and never declared covered.
+            if let Ok((part, true)) = read_segment(&segment.path) {
+                for v in part {
+                    if seen.insert((v.id, v.identity())) {
+                        versions.push(v);
+                    }
+                }
+                for o in &segment.originals {
+                    if named.insert(o.clone()) {
+                        originals.push(o.clone());
+                    }
+                }
+                taken.push(segment);
+            }
+        }
+        if taken.len() < policy.min_inputs.max(2) || versions.is_empty() {
+            continue;
+        }
+        let stem = newfile::stem(u128::from(versions[0].hlc));
+        let list = originals.join("\n") + "\n";
+        newfile::create(dir, &stem, COVERS, |tmp| {
+            let mut file = File::create_new(tmp)?;
+            file.write_all(list.as_bytes())?;
+            file.sync_all()
+        })?;
+        let body = encode(&versions);
+        let written = newfile::create(dir, &stem, EXT, |tmp| {
+            let mut file = File::create_new(tmp)?;
+            file.write_all(body.as_bytes())?;
+            file.sync_all()
+        });
+        if let Err(e) = written {
+            let _ = fs::remove_file(dir.join(format!("{stem}.{COVERS}")));
+            return Err(e);
+        }
+        sync_dir(dir)?;
+        next_generation(root)?;
+        for segment in &taken {
+            remove_segment(&segment.path);
+        }
+        done.outputs += 1;
+        done.inputs += taken.len();
+    }
+    Ok(())
+}
 
 pub fn append(space_dir: &Path, machine: u64, versions: &[Version]) -> io::Result<PathBuf> {
     append_with(space_dir, machine, versions, true)
@@ -75,29 +472,13 @@ pub fn decode(bytes: &[u8]) -> (Vec<Version>, bool) {
     parse_segment(bytes)
 }
 
-/// The segments this machine wrote itself, oldest name first.
-pub fn own_segments(space_dir: &Path, machine: u64) -> io::Result<Vec<PathBuf>> {
-    let dir = space_dir.join(LOG_DIR).join(format!("{machine:016x}"));
-    let mut out: Vec<PathBuf> = match fs::read_dir(&dir) {
-        Ok(entries) => entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == EXT))
-            .collect(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e),
-    };
-    out.sort();
-    Ok(out)
-}
-
 /// Puts versions that another machine wrote into the log under that
 /// machine and the given name. Writing the same name again changes
 /// nothing, so a pack received twice is one segment. Says whether the
 /// segment is new.
 pub fn adopt(space_dir: &Path, machine: u64, name: &str, versions: &[Version]) -> io::Result<bool> {
     let dir = space_dir.join(LOG_DIR).join(format!("{machine:016x}"));
-    if dir.join(format!("{name}.{EXT}")).exists() {
+    if holds(&dir, name)? {
         return Ok(false);
     }
     fs::create_dir_all(&dir)?;
@@ -116,22 +497,24 @@ pub fn adopt(space_dir: &Path, machine: u64, name: &str, versions: &[Version]) -
 pub fn history(space_dir: &Path, id: u128) -> io::Result<Vec<Version>> {
     let needle = crate::record::id_hex(id);
     let mut out: Vec<Version> = Vec::new();
-    for path in segments(space_dir)? {
-        let bytes = fs::read(&path)?;
+    visit(space_dir, &|_| false, &mut |_, read| {
+        let bytes = read?;
+        // Only segments that name the record are parsed.
         if !bytes
             .windows(needle.len())
             .any(|window| window == needle.as_bytes())
         {
-            continue;
+            return Ok(());
         }
         for version in parse_segment(&bytes).0 {
-            // A version sent again by a sync cycle that was cut short is
-            // in two segments and is one version.
+            // A version sent again by a sync cycle that was cut short, or
+            // held by a compacted segment beside its input, is one version.
             if version.id == id && !out.iter().any(|v| v.identity() == version.identity()) {
                 out.push(version);
             }
         }
-    }
+        Ok(())
+    })?;
     out.sort_by_key(|v| std::cmp::Reverse(v.identity()));
     Ok(out)
 }
@@ -149,6 +532,7 @@ fn sync_dir(_dir: &Path) -> io::Result<()> {
 }
 
 /// Every segment of every machine, oldest name first within a machine.
+#[cfg(test)]
 pub fn segments(space_dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let root = space_dir.join(LOG_DIR);
@@ -276,6 +660,166 @@ mod tests {
 
         assert_eq!(parse_segment(b"not a log"), (Vec::new(), false));
         assert_eq!(parse_segment(MAGIC.as_bytes()), (Vec::new(), true));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    fn now() -> Policy {
+        Policy {
+            min_inputs: 2,
+            min_age_secs: 0,
+            ..Policy::default()
+        }
+    }
+
+    fn everything(space: &Path) -> Vec<(u128, u64)> {
+        let mut out = Vec::new();
+        visit(space, &|_| false, &mut |_, read| {
+            out.extend(parse_segment(&read?).0.iter().map(|v| (v.id, v.hlc)));
+            Ok(())
+        })
+        .unwrap();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    #[test]
+    fn compaction_keeps_every_version_and_says_what_it_holds() {
+        let space = temp_space();
+        for n in 0..10u64 {
+            // Every third segment is a new version of record 1.
+            let id = if n % 3 == 0 { 1 } else { u128::from(n) + 10 };
+            append(&space, 1, &[version(id, 100 + n, "t")]).unwrap();
+        }
+        let before = everything(&space);
+        let names: Vec<String> = segments(&space).unwrap().iter().map(|p| file_name(p)).collect();
+        assert_eq!(compact(&space, &now()).unwrap(), Compacted { outputs: 1, inputs: 10, redundant: 0 });
+        assert_eq!(everything(&space), before);
+        let listed = listing(&space).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].originals, names);
+        assert_eq!(history(&space, 1).unwrap().len(), 4);
+        // Compacting the output with new segments lists the first originals.
+        for n in 0..3u64 {
+            append(&space, 1, &[version(u128::from(n) + 50, 200 + n, "t")]).unwrap();
+        }
+        assert_eq!(compact(&space, &now()).unwrap().outputs, 1);
+        assert_eq!(listing(&space).unwrap()[0].originals.len(), 13);
+        // Nothing is left but the output and its covers file.
+        let files = fs::read_dir(space.join(LOG_DIR).join(format!("{:016x}", 1))).unwrap().count();
+        assert_eq!(files, 2);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn young_large_and_damaged_segments_are_not_compacted() {
+        let space = temp_space();
+        for n in 0..4u64 {
+            append(&space, 1, &[version(u128::from(n) + 1, 100 + n, "t")]).unwrap();
+        }
+        let young = Policy { min_age_secs: 3600, ..now() };
+        assert_eq!(compact(&space, &young).unwrap().outputs, 0);
+        let small = Policy { small: 10, ..now() };
+        assert_eq!(compact(&space, &small).unwrap().outputs, 0);
+        // A damaged input stays as it is; the others are compacted, and the
+        // output does not claim the damaged one.
+        let damaged = segments(&space).unwrap().remove(1);
+        let bytes = fs::read(&damaged).unwrap();
+        fs::write(&damaged, &bytes[..bytes.len() - 5]).unwrap();
+        assert_eq!(compact(&space, &now()).unwrap().inputs, 3);
+        assert!(damaged.exists());
+        let held: Vec<String> = listing(&space).unwrap().into_iter().flat_map(|s| s.originals).collect();
+        assert_eq!(held.iter().filter(|o| **o == file_name(&damaged)).count(), 1);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_compactor_killed_before_removing_its_inputs_is_finished_by_the_next() {
+        let space = temp_space();
+        for n in 0..5u64 {
+            append(&space, 1, &[version(u128::from(n) + 1, 100 + n, "t")]).unwrap();
+        }
+        let inputs = segments(&space).unwrap();
+        let kept: Vec<Vec<u8>> = inputs.iter().map(|p| fs::read(p).unwrap()).collect();
+        compact(&space, &now()).unwrap();
+        // As if killed after the output: the inputs are still there.
+        for (path, bytes) in inputs.iter().zip(&kept) {
+            fs::write(path, bytes).unwrap();
+        }
+        let before = everything(&space);
+        assert_eq!(before.len(), 5);
+        let next = compact(&space, &now()).unwrap();
+        assert_eq!((next.redundant, next.outputs), (5, 0));
+        assert_eq!(everything(&space), before);
+        assert_eq!(segments(&space).unwrap().len(), 1);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn inputs_are_never_removed_for_a_damaged_output() {
+        let space = temp_space();
+        for n in 0..5u64 {
+            append(&space, 1, &[version(u128::from(n) + 1, 100 + n, "t")]).unwrap();
+        }
+        let inputs = segments(&space).unwrap();
+        let kept: Vec<Vec<u8>> = inputs.iter().map(|p| fs::read(p).unwrap()).collect();
+        compact(&space, &now()).unwrap();
+        let output = segments(&space).unwrap().remove(0);
+        let bytes = fs::read(&output).unwrap();
+        fs::write(&output, &bytes[..bytes.len() - 7]).unwrap();
+        // The inputs are still there, as if the compactor had been killed.
+        for (path, bytes) in inputs.iter().zip(&kept) {
+            fs::write(path, bytes).unwrap();
+        }
+        // Not removed as copies of the damaged output: the damaged output is
+        // the copy, and the inputs are compacted again into a whole one.
+        let next = compact(&space, &now()).unwrap();
+        assert_eq!((next.redundant, next.inputs, next.outputs), (1, 5, 1));
+        assert_eq!(everything(&space).len(), 5);
+        assert_eq!(segments(&space).unwrap().len(), 1);
+        assert_eq!(compact(&space, &now()).unwrap(), Compacted::default());
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_reader_finds_what_was_compacted_while_it_read() {
+        let space = temp_space();
+        for n in 0..8u64 {
+            append(&space, 1, &[version(u128::from(n) + 1, 100 + n, "t")]).unwrap();
+        }
+        let mut seen = Vec::new();
+        let compacted = std::cell::Cell::new(false);
+        // The first segment the reader reaches sets off a compaction, which
+        // removes every segment it listed but has not read yet.
+        visit(
+            &space,
+            &|_| {
+                if !compacted.replace(true) {
+                    compact(&space, &now()).unwrap();
+                }
+                false
+            },
+            &mut |_, read| {
+                seen.extend(parse_segment(&read?).0.iter().map(|v| v.id));
+                Ok(())
+            },
+        )
+        .unwrap();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen, (1..=8).collect::<Vec<u128>>());
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_covers_file_without_its_segment_is_ignored_and_swept() {
+        let space = temp_space();
+        append(&space, 1, &[version(1, 100, "t")]).unwrap();
+        let dir = space.join(LOG_DIR).join(format!("{:016x}", 1));
+        fs::write(dir.join("00000000000000000001-1-0000.covers"), "ghost.seg\n").unwrap();
+        assert_eq!(listing(&space).unwrap().len(), 1);
+        compact(&space, &now()).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&space).unwrap();
     }
 

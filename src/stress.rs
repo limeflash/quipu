@@ -33,7 +33,7 @@ fn id(worker: u64, n: u64) -> u128 {
 /// opens the index, maintains it and looks for what it just wrote. Prints
 /// `ok <id> <hlc>` once a segment is durable, `miss <id>` when its own
 /// acknowledged record was not found, `error <text>` on a failed step.
-pub fn worker(space_dir: &Path, worker: u64, seed: u64) -> i32 {
+pub fn worker(space_dir: &Path, worker: u64, seed: u64, compact: bool) -> i32 {
     let mut rng = Lcg(seed);
     let mut out = io::stdout();
     let mut written: Vec<u64> = Vec::new();
@@ -80,6 +80,19 @@ pub fn worker(space_dir: &Path, worker: u64, seed: u64) -> i32 {
             }
             Err(e) => {
                 let _ = writeln!(out, "error append {e}");
+            }
+        }
+        // Every fifth segment, a compaction too, by every worker at once:
+        // no lock, as when a drain and a test run overlap.
+        if compact && round.is_multiple_of(5) {
+            let policy = crate::log::Policy {
+                small: 1 << 20,
+                target: 64 << 10,
+                min_inputs: 4,
+                min_age_secs: 0,
+            };
+            if let Err(e) = crate::log::compact(space_dir, &policy) {
+                let _ = writeln!(out, "error compact {e}");
             }
         }
         if round.is_multiple_of(3) {
@@ -151,7 +164,7 @@ fn count_files(dir: &Path, wanted: &dyn Fn(&str) -> bool) -> usize {
     n
 }
 
-pub fn run(workers: usize, rounds: usize) -> io::Result<bool> {
+pub fn run(workers: usize, rounds: usize, compact: bool) -> io::Result<bool> {
     let exe = std::env::current_exe()?;
     let sandbox = Sandbox::new()?;
     let space_dir = sandbox.root.join(SPACE);
@@ -172,6 +185,7 @@ pub fn run(workers: usize, rounds: usize) -> io::Result<bool> {
                     .arg(&space_dir)
                     .arg(worker.to_string())
                     .arg(rng.next(1 << 30).to_string())
+                    .arg(if compact { "compact" } else { "plain" })
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
@@ -192,6 +206,9 @@ pub fn run(workers: usize, rounds: usize) -> io::Result<bool> {
     }
     let load_s = start.elapsed().as_secs_f64();
 
+    let listed = crate::log::listing(&space_dir)?;
+    let log_files = listed.len();
+    let originals: usize = listed.iter().map(|s| s.originals.len()).sum();
     // What the killed processes left behind, before anyone tidies up.
     let tmp = count_files(&space_dir, &|n: &str| n.ends_with(".tmp"));
     let index = Index::open(&space_dir)?;
@@ -238,6 +255,23 @@ pub fn run(workers: usize, rounds: usize) -> io::Result<bool> {
     let mut index = Index::open(&space_dir)?;
     index.maintain()?;
     let (runs_after, _) = Index::open(&space_dir)?.shape();
+    // And one compaction pass, as the next drain would make.
+    let mut files_after = log_files;
+    if compact {
+        crate::log::compact(
+            &space_dir,
+            &crate::log::Policy {
+                min_age_secs: 0,
+                ..crate::log::Policy::default()
+            },
+        )?;
+        files_after = crate::log::listing(&space_dir)?.len();
+        let (_, _, after) = check(&Index::open(&space_dir)?)?;
+        if after != current {
+            println!("  compaction changed what the index holds");
+            return Ok(false);
+        }
+    }
     crate::index::clear(&space_dir)?;
     let rebuilt = Index::open(&space_dir)?;
     let (_, _, fresh) = check(&rebuilt)?;
@@ -248,9 +282,13 @@ pub fn run(workers: usize, rounds: usize) -> io::Result<bool> {
         + current.keys().filter(|id| !fresh.contains_key(id)).count();
 
     println!(
-        "store stress: {} {}, {workers} writer(s) × {rounds} round(s) killed at random, {load_s:.1} s",
+        "store stress: {} {}, {workers} writer(s) × {rounds} round(s) killed at random{}, {load_s:.1} s",
         std::env::consts::OS,
-        std::env::consts::ARCH
+        std::env::consts::ARCH,
+        if compact { ", compacting the log as they go" } else { "" }
+    );
+    println!(
+        "  log: {log_files} segment file(s) holding {originals} original(s); {files_after} after one more compaction"
     );
     println!(
         "  acknowledged: {} record(s); {} more written but killed before the acknowledgement",

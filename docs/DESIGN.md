@@ -238,7 +238,29 @@ The session-start block shows up to five `learning` records of the project met a
 **Decision: our own files on `std::fs`** — an append-only log of record versions as the source of truth, and derived indexes beside it.
 
 - **Log.** `log/<machine_id>/<hlc>-<pid>.seg`. Each writer process writes a whole segment (one drain batch, one import chunk) to a temp file, fsyncs, renames. A segment is immutable once named. Records are length-prefixed and checksummed; a torn or corrupt segment is skipped and reported, never half-read. Other machines' segments arrive through sync into their own `log/<their id>/`.
-- **Compaction.** One process claims small segments by rename and rewrites them as one, dropping versions beyond the retention in §1.3. Retention and compaction exist from the first version (engram.md §9.2.2).
+- **Compaction** (`log::compact`, built 2026-12-21). Many small segments of one machine become one, so that the number of files stops growing with the number of drains.
+  - *What is merged.* Whole segments at least an hour old and under 1 MiB, oldest first. They go into outputs of up to 4 MiB. A group is written only when it has at least 32 inputs. A damaged segment is never an input: it stays where it is, reported by every reader, and is never declared covered. The rest of its group is compacted without it.
+  - *Nothing is claimed or moved.* Claiming by rename, as first planned, would hide the inputs from readers before their output exists. The steps are:
+    1. Write a *covers* file `<stem>.covers` with the names of the original segments it replaces (flattened, so compacting a compacted segment lists the first originals).
+    2. Write the output segment `<stem>.seg`, the usual way (temporary file, flush, rename, flush the folder).
+    3. Remove the inputs.
+
+    A reader therefore always sees each version in an input, in the output, or in both. Both is harmless: identical versions are one.
+  - *The index does not notice.* Runs already speak of segments by name. A compacted segment counts as covered when every original it lists is covered, and a run written from the tail records the originals, not the compacted name. So compaction never re-indexes anything.
+  - *A reader that finds a listed segment gone* (compacted away between its listing and its read) lists the folder again and reads what is new. Without this it would miss the output it did not list.
+    - A folder listing is not a snapshot. A compactor that adds its output and removes its inputs while a listing runs could hide both, with no error to notice. So a compactor changes the file `log/generation` after its output is durable and before it removes anything. A reader whose listing saw the generation change lists again. A compactor that sees it change during its own listing leaves that folder for next time.
+    - On Windows a file that another process has removed but someone still holds open refuses to open. That counts as gone.
+    - After eight passes that did not settle, the read fails rather than return a partial answer.
+  - *Killed in between.*
+    - A covers file without its segment is swept with the other leftovers.
+    - Inputs left beside a finished output are removed by the next compaction, because the output's covers list names them. This happens only after every segment holding their originals has been read back whole. A damaged output therefore never costs the inputs it was made from. The damaged output is the redundant copy once every original it lists is held by a segment that reads back whole, and the inputs are compacted again.
+    - Two compactors that took overlapping inputs leave two overlapping outputs. They are merged later like any small segments.
+  - *Sync.*
+    - A segment is pushed unless its own name and all its originals are in the pushed list. Pushing it records them all.
+    - A pack adopted under `sync-<seq>` is "already here" if its name exists or is listed in a covers file.
+    - Segments under an hour old are not touched, so a normal push happens before its inputs are merged.
+  - *Retention is still not built.* Compaction keeps every version, which is what `history` and sync read. Dropping versions beyond §1.3 is a later step.
+  - Who runs it: a drain, once per round, under the drain lock. That is the one process that runs often and long.
 - **Index** (`index/`, never synced, rebuildable with `quipu reindex`): an id map (latest version → segment, offset), immutable sorted full-text runs merged in the background (dictionary + postings; read with seek, since `std` has no mmap), and one small `head` file per project holding what the session-start block needs.
 - **Source:** DEPENDENCIES.md row 1 already says so; lessons.md "own the code"; the rename pattern is the one the fork measured in production.
 - **Rejected: the system SQLite through `extern`** (engram.md §9.3 q1).
@@ -694,8 +716,21 @@ Fixed in the same pass, from a review of the storage code:
 - A log segment that could not be read for a reason other than "gone" (a virus scanner holding it on Windows) failed `Index::open`, and with it every search. It now counts as damaged and is read again by the next open.
 - Pushing looked up each own segment in the list of pushed names: O(segments²) per cycle. It is now a set lookup.
 
+**Compaction, measured (2026-12-21, this Mac, `quipu eval search-latency --per-segment 5 [--compact]`, `quipu eval store-stress --compact`).** It was built the same day (§4.1).
+
+| Records | Log segments | Open, not compacted | Compaction, once | Files after | Open, compacted | Search p95 |
+|---|---|---|---|---|---|---|
+| 30k | 6,000 | 13.7 ms | 1.0 s | 7 | 1.2 ms | 2.2 ms |
+| 100k | 20,000 | 47.6 ms | 3.7 s | 22 | 3.1 ms | 3.2 ms |
+| 200k | 40,000 | 96–99 ms | 9.3 s | 44 | 6.2–6.5 ms | 4.7 ms |
+
+- A drain compacts only what built up since the last one, so the one-off times above are the cost of the first drain after an upgrade.
+- The listing code was also made cheaper. An uncompacted open of 40,000 segments takes 96–99 ms against 108–117 ms for v0.2.1 on the same synthetic store.
+- With writers that compact as they go and are killed at random, nothing acknowledged was lost: 0 of 2,945, 1,700 and 3,312 records in runs of 8 × 60, 16 × 30 and 4 × 100. There were 0 damaged segments and 0 differences from a rebuild, including after one more compaction pass.
+- A binary from before compaction, running beside a new one, stays correct but does extra work. It reads a compacted segment as new, indexes it again, and pushes it again. Identical versions are one, so nothing is duplicated in what anyone sees.
+- **Not yet measured:** Windows; pulling into a compacted log (`adopt` lists the folder once per pack, on top of the quadratic pull below).
+
 Still open, with the measurements behind them:
-- **Opening grows with the log.** It takes 10.5 ms with 4,000 segments and 108 ms with 40,000 (200k records either way), against the 100 ms target. The log needs compaction (§4.1).
 - **The index is about four times the text:** 526 MB for 127 MB of text at 200k records. A full rebuild takes 23–25 s.
 - **Pulling from another machine is quadratic.** It opens the index once per pack, rereading every segment adopted so far, and `heads::note` scans every record for each incoming version.
 - **A run is not checksummed.** A run with a valid footer but damaged sections is trusted, and its errors fail search until `quipu reindex`.

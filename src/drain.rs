@@ -1397,6 +1397,9 @@ pub fn run_locked(opts: &Options, chain: &Chain) -> io::Result<Option<Report>> {
         chain.check_idle(opts.now, &|reply| {
             crate::prompt::parse(reply, false, 0).map(|_| ())
         });
+        // Small old log segments become larger ones (docs/DESIGN.md §4.1).
+        // A failure leaves the log as it was; the next drain tries again.
+        let _ = crate::log::compact(opts.space_dir, &crate::log::Policy::default());
     }
     result.map(|()| Some(total))
 }

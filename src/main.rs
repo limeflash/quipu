@@ -113,7 +113,7 @@ usage: quipu <command>
                                    the same, answered by a model: tokens against correct answers
   eval search-latency [--records N] [--per-segment N]
                                    build, open and search a synthetic store
-  eval store-stress [--writers N] [--rounds N]
+  eval store-stress [--writers N] [--rounds N] [--compact]
                                    writers killed at random; nothing acknowledged may be lost
   eval said <cases.jsonl> --backend <backend> [--keys <space>]
                                    the check on records about the user against labelled cases

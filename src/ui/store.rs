@@ -195,8 +195,10 @@ impl Server {
         let standing = sync::standing(&self.dir);
         let store = standing.map_or(Value::Null, |standing| {
             let parsed = config.sync.parse::<StoreConfig>().ok();
-            let own = crate::log::own_segments(&self.dir, config.machine_id)
-                .map_or(0, |segments| segments.len());
+            // Counted as original segments, as the pushed list counts them,
+            // so compacting the log changes neither number.
+            let own = crate::log::own_listing(&self.dir, config.machine_id)
+                .map_or(0, |segments| segments.iter().map(|s| s.originals.len()).sum());
             let null = || Value::Null;
             let (kind, path, endpoint, name, region, prefix) = match &parsed {
                 Some(StoreConfig::Folder(path)) => (

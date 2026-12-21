@@ -633,15 +633,12 @@ fn push(
     let pushed = read_lines(&pushed_file).map_err(io_text)?;
     // Looked up once per segment of this machine: a set, not the list.
     let already: std::collections::HashSet<&String> = pushed.iter().collect();
-    let name_of = |path: &Path| {
-        path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    let new: Vec<PathBuf> = log::own_segments(space_dir, machine)
+    // A compacted segment is new when any original it holds is: pushed
+    // whole, its versions already sent change nothing over there.
+    let new: Vec<log::Segment> = log::own_listing(space_dir, machine)
         .map_err(io_text)?
         .into_iter()
-        .filter(|path| !already.contains(&name_of(path)))
+        .filter(|segment| segment.originals.iter().any(|o| !already.contains(o)))
         .collect();
     if new.is_empty() {
         return Ok(());
@@ -691,8 +688,14 @@ fn push(
         })
         .map_err(io_text)
     };
-    for path in new {
-        let (versions, _) = log::read_segment(&path).map_err(io_text)?;
+    for segment in new {
+        let versions = match log::read_segment(&segment.path) {
+            Ok((versions, _)) => versions,
+            // Compacted away since the listing: the next cycle sends the
+            // segment that holds it now.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io_text(e)),
+        };
         for version in versions {
             if version.project.starts_with(LOCAL_PROJECT) {
                 continue;
@@ -700,7 +703,7 @@ fn push(
             batch_bytes += version.what.len() + version.title.len() + 512;
             batch.push(version);
         }
-        batch_segments.push(name_of(&path));
+        batch_segments.extend(segment.originals);
         if batch_bytes >= PACK_BYTES {
             send(&mut batch, &mut batch_segments, report)?;
             batch_bytes = 0;
@@ -1118,8 +1121,14 @@ pub fn rotate(space_dir: &Path) -> Result<Rotation, String> {
     // Every version this machine holds, by the machine that wrote it.
     let mut by_author: std::collections::BTreeMap<u64, Vec<Version>> = Default::default();
     let mut seen = std::collections::HashSet::new();
-    for segment in log::segments(space_dir).map_err(io_text)? {
-        let (versions, _) = log::read_segment(&segment).map_err(io_text)?;
+    let mut all: Vec<Version> = Vec::new();
+    log::visit(space_dir, &|_| false, &mut |_, read| {
+        all.extend(log::decode(&read?).0);
+        Ok(())
+    })
+    .map_err(io_text)?;
+    {
+        let versions = all;
         for version in versions {
             if version.project.starts_with(LOCAL_PROJECT)
                 || !seen.insert((version.id, version.hlc, version.machine))
@@ -1538,6 +1547,39 @@ mod tests {
             "a pack taken twice is one segment"
         );
         assert_eq!(titles(&a, "staging port"), ["staging port is 6432"]);
+    }
+
+    #[test]
+    fn a_compacted_log_is_not_sent_or_taken_again() {
+        let (a, b, _store) = pair();
+        let now = crate::log::Policy {
+            min_inputs: 2,
+            min_age_secs: 0,
+            ..crate::log::Policy::default()
+        };
+        // Two packs from a, each adopted as a segment on b.
+        write(&a, 1, now_ms(), "github.com/x/y", "first port note");
+        cycle(&a).unwrap().unwrap();
+        cycle(&b).unwrap().unwrap();
+        write(&a, 2, now_ms() + 1, "github.com/x/y", "second port note");
+        cycle(&a).unwrap().unwrap();
+        cycle(&b).unwrap().unwrap();
+
+        // a's two pushed segments become one: nothing to send.
+        assert_eq!(crate::log::compact(&a, &now).unwrap().outputs, 1);
+        assert_eq!(cycle(&a).unwrap().unwrap().versions_sent, 0);
+        write(&a, 3, now_ms() + 2, "github.com/x/y", "third port note");
+        assert_eq!(cycle(&a).unwrap().unwrap().versions_sent, 1);
+
+        // b's two adopted packs become one; taking them again adds nothing.
+        assert_eq!(crate::log::compact(&b, &now).unwrap().outputs, 1);
+        cycle(&b).unwrap().unwrap();
+        fs::remove_dir_all(b.join(STATE_DIR)).unwrap();
+        let again = cycle(&b).unwrap().unwrap();
+        assert_eq!(again.versions_received, 0, "a pack held by a compacted segment was taken again");
+        let mut found = titles(&b, "port note");
+        found.sort();
+        assert_eq!(found, ["first port note", "second port note", "third port note"]);
     }
 
     #[test]

@@ -112,11 +112,20 @@ pub fn run(args: &[String]) -> i32 {
             };
             match (number("--writers", 4), number("--rounds", 20)) {
                 (0, _) | (_, 0) => usage(),
-                (writers, rounds) => report(crate::stress::run(writers, rounds)),
+                (writers, rounds) => report(crate::stress::run(
+                    writers,
+                    rounds,
+                    args.iter().any(|a| a == "--compact"),
+                )),
             }
         }
         Some("store-stress-worker") => match (args.get(1), args.get(2).and_then(|n| n.parse().ok()), args.get(3).and_then(|n| n.parse().ok())) {
-            (Some(dir), Some(worker), Some(seed)) => crate::stress::worker(Path::new(dir), worker, seed),
+            (Some(dir), Some(worker), Some(seed)) => crate::stress::worker(
+                Path::new(dir),
+                worker,
+                seed,
+                args.get(4).is_some_and(|a| a == "compact"),
+            ),
             _ => usage(),
         },
         Some("search-latency") => {
@@ -128,7 +137,11 @@ pub fn run(args: &[String]) -> i32 {
             if records == 0 || per_segment == 0 {
                 usage()
             } else {
-                report(search_latency(records, per_segment))
+                report(search_latency(
+                    records,
+                    per_segment,
+                    args.iter().any(|a| a == "--compact"),
+                ))
             }
         }
         Some("quality") => {
@@ -510,7 +523,8 @@ const USAGE: &str = "usage: quipu eval <command>
                                           archived events do not contain, read only
   search-latency [--records N] [--per-segment N]
                                           build, open and search a synthetic store (§4.2)
-  store-stress [--writers N] [--rounds N] writers and indexers killed at random; nothing
+  store-stress [--writers N] [--rounds N] [--compact]
+                                          writers and indexers killed at random; nothing
                                           acknowledged may be lost (§4.1, §12.7)
   freeze <transcript> [--out DIR]         a transcript into hook payloads
   replay <frozen.jsonl>                   frozen payloads through the real hook
@@ -832,7 +846,7 @@ fn replay(path: &Path) -> std::io::Result<bool> {
 /// Builds, opens and searches a synthetic store of `count` records written
 /// `per_segment` at a time, as a drain would write them (DESIGN.md §4.2
 /// targets: search under 50 ms p95 warm; opening must not load the index).
-fn search_latency(count: usize, per_segment: usize) -> std::io::Result<bool> {
+fn search_latency(count: usize, per_segment: usize, compact: bool) -> std::io::Result<bool> {
     use crate::index::Index;
     use crate::record::Version;
     use crate::search::{Query, Stage};
@@ -897,6 +911,23 @@ fn search_latency(count: usize, per_segment: usize) -> std::io::Result<bool> {
     let start = Instant::now();
     Index::open(&space_dir)?.maintain()?;
     let build_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+    // The log as a year of drains leaves it, compacted (docs/DESIGN.md §4.1).
+    let compacted = if compact {
+        let start = Instant::now();
+        let done = crate::log::compact(
+            &space_dir,
+            &crate::log::Policy {
+                min_age_secs: 0,
+                ..crate::log::Policy::default()
+            },
+        )?;
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        let files = crate::log::listing(&space_dir)?.len();
+        Some((done, ms, files))
+    } else {
+        None
+    };
 
     // A later process: a few new segments have arrived since.
     for n in 0..3 {
@@ -966,6 +997,12 @@ fn search_latency(count: usize, per_segment: usize) -> std::io::Result<bool> {
         "  build the index from nothing: {build_ms:.0} ms, {:.1} MB on disk",
         index_bytes as f64 / 1e6
     );
+    if let Some((done, ms, files)) = compacted {
+        println!(
+            "  compact the log: {ms:.0} ms; {} segments into {}, {files} segment file(s) left",
+            done.inputs, done.outputs
+        );
+    }
     println!(
         "  open (3 new segments since): {open_ms:.1} ms; {runs} run(s) on disk, {tail} segment(s) read from the log"
     );
