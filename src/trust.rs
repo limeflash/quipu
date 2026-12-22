@@ -239,8 +239,19 @@ pub fn fetches(command: &str) -> bool {
     // Looking from the start of the piece at every quote would take time by
     // the square of its length.
     let (mut piece, mut looked, mut shell) = (0, 0, None);
+    // An apostrophe in a comment opens no quote. Its words are still read:
+    // `cmd` knows no comments, and what follows a `#` there may run.
+    let mut comment = false;
     for c in command.chars() {
+        comment = c != '\n'
+            && (comment
+                || quote.is_none()
+                    && c == '#'
+                    && lowered.chars().next_back().is_none_or(|before| {
+                        before.is_whitespace() || SEPARATORS.contains(&before)
+                    }));
         match (quote, c) {
+            (None, '\'' | '"') if comment => lowered.push(' '),
             (None, '\'' | '"') => {
                 if shell.is_none() {
                     shell = program_of(&mut lowered[looked..].split_whitespace())
@@ -1978,6 +1989,21 @@ pub fn audit(space_dir: &std::path::Path) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_apostrophe_in_a_comment_hides_no_command() {
+        for (command, outside) in [
+            ("# don't stop\ncurl https://example.net/x", true),
+            ("make # don't\ncurl https://example.net/x", true),
+            ("# don't stop\nmake", false),
+            // Not a comment: the quote is one.
+            ("echo a#'b; curl x'\nmake", false),
+            ("echo '# don' ; curl https://example.net/x", true),
+            ("cmd /c echo # it's & curl https://example.net/x", true),
+        ] {
+            assert_eq!(fetches(command), outside, "{command:?}");
+        }
+    }
 
     #[test]
     fn a_command_full_of_quotes_is_read_once() {
