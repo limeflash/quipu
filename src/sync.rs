@@ -764,6 +764,18 @@ fn key_was_replaced(store: &dyn Remote, names: &[String], keys: &Keys) -> bool {
     })
 }
 
+const RANDOM_BITS: u32 = 20;
+
+/// A pack number after `last` that nobody else can come to: a count, and
+/// below it 20 random bits. A machine that took a pack knows it by its number
+/// only, and the plain next one could be given twice: a rotation writes packs
+/// under every machine's name, and the store may lose them before that
+/// machine has seen them.
+fn next_number(last: u64) -> u64 {
+    let random = time::random_u64() & ((1 << RANDOM_BITS) - 1);
+    ((last >> RANDOM_BITS) + 1) << RANDOM_BITS | random
+}
+
 /// Seals versions into packs of a bounded size and stores them under one
 /// machine's name, numbered after every pack that name has had.
 struct Packer<'a> {
@@ -800,7 +812,7 @@ impl Packer<'_> {
             return Ok(None);
         }
         loop {
-            self.last += 1;
+            self.last = next_number(self.last);
             // Kept before it is used: a store that loses its newest pack
             // must not see the number again, on another pack.
             if let Some(file) = &self.number_file {
@@ -1451,10 +1463,15 @@ pub fn rotate(space_dir: &Path) -> Result<Rotation, String> {
     Ok(rotation)
 }
 
-/// The number of the last pack taken from another machine.
+/// The number of the last pack taken from another machine, as a person counts
+/// them: without its random part.
 pub fn pulled(space_dir: &Path, machine: u64) -> Option<u64> {
     let file = state_file(space_dir, &format!("{PULLED_PREFIX}{machine:016x}"));
-    read_taken(&file).ok()?.last().copied()
+    let last = read_taken(&file).ok()?.last().copied()?;
+    Some(match last >> RANDOM_BITS {
+        0 => last,
+        count => count,
+    })
 }
 
 /// Forgets which packs could not be taken: under another key they may open.
@@ -2002,8 +2019,7 @@ mod tests {
         write(&a, 1, now_ms(), "github.com/x/y", "first");
         cycle(&a).unwrap().unwrap();
         let keys = Keys::load(&a).unwrap().unwrap();
-        let name = pack_name(&keys.space_id, machine(&a), 1);
-        let path = store.join(&name);
+        let path = packs(&store, &a).remove(0);
         let good = fs::read(&path).unwrap();
 
         let mut changed = good.clone();
@@ -2041,7 +2057,8 @@ mod tests {
             title: "not mine".into(),
             ..Version::default()
         };
-        fs::write(&path, pack(&keys, machine(&a), 1, &[version]).unwrap()).unwrap();
+        let seq = pack_seq(path.file_name().unwrap().to_str().unwrap()).unwrap();
+        fs::write(&path, pack(&keys, machine(&a), seq, &[version]).unwrap()).unwrap();
         let report = cycle(&b).unwrap().unwrap();
         assert!(report.refused[0].contains("written by another machine"));
 
@@ -2102,9 +2119,18 @@ mod tests {
     }
 
     /// The path of pack `seq` of `dir` in a folder store.
-    fn pack_path(store: &Path, dir: &Path, seq: u64) -> PathBuf {
+    /// The packs of `dir`'s machine in the store, in their order.
+    fn packs(store: &Path, dir: &Path) -> Vec<PathBuf> {
         let keys = Keys::load(dir).unwrap().unwrap();
-        store.join(pack_name(&keys.space_id, machine(dir), seq))
+        let own = store.join(format!("{}/{:016x}", hex(&keys.space_id), machine(dir)));
+        let mut found: Vec<PathBuf> = fs::read_dir(own)
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "pack"))
+            .collect();
+        found.sort();
+        found
     }
 
     fn sorted(dir: &Path, text: &str) -> Vec<String> {
@@ -2126,19 +2152,20 @@ mod tests {
             );
             cycle(&a).unwrap().unwrap();
         }
-        let whole = |seq| fs::read(pack_path(&store, &a, seq)).unwrap();
+        let paths = packs(&store, &a);
+        let whole = |n: usize| fs::read(&paths[n - 1]).unwrap();
         let (one, two, three, four) = (whole(1), whole(2), whole(3), whole(4));
         // The first is late, the second half written, the third forged to
         // name a newer key, the fourth far too large.
-        fs::remove_file(pack_path(&store, &a, 1)).unwrap();
-        fs::write(pack_path(&store, &a, 2), &two[..two.len() - 5]).unwrap();
+        fs::remove_file(&paths[0]).unwrap();
+        fs::write(&paths[1], &two[..two.len() - 5]).unwrap();
         let header = header_of(&three).unwrap();
         let forged = Header {
             epoch: 999,
             ..header
         };
-        fs::write(pack_path(&store, &a, 3), forged.line() + "nothing").unwrap();
-        fs::File::create(pack_path(&store, &a, 4))
+        fs::write(&paths[2], forged.line() + "nothing").unwrap();
+        fs::File::create(&paths[3])
             .unwrap()
             .set_len(MAX_OBJECT + 1)
             .unwrap();
@@ -2149,16 +2176,16 @@ mod tests {
         assert_eq!(sorted(&b, "note"), ["note 5"]);
 
         // The late one comes and is taken; the others are tried each time.
-        fs::write(pack_path(&store, &a, 1), one).unwrap();
+        fs::write(&paths[0], one).unwrap();
         let report = pull_at(&b, now + 60);
         assert_eq!((report.versions_received, report.refused.len()), (1, 3));
         // After the first hour, once an hour: not in between.
         assert_eq!(pull_at(&b, now + 4000).refused.len(), 3);
         assert_eq!(pull_at(&b, now + 4060).refused.len(), 0);
         // However long it took, what becomes whole is taken.
-        fs::write(pack_path(&store, &a, 2), two).unwrap();
-        fs::write(pack_path(&store, &a, 3), three).unwrap();
-        fs::write(pack_path(&store, &a, 4), four).unwrap();
+        fs::write(&paths[1], two).unwrap();
+        fs::write(&paths[2], three).unwrap();
+        fs::write(&paths[3], four).unwrap();
         let report = pull_at(&b, now + 90 * 24 * 3600);
         assert_eq!((report.versions_received, report.refused.len()), (3, 0));
         assert_eq!(
@@ -2169,30 +2196,38 @@ mod tests {
     }
 
     #[test]
-    fn a_number_used_again_after_the_store_lost_a_pack_is_read_again() {
+    fn a_pack_after_one_the_store_lost_is_never_taken_for_it() {
         let (a, b, store) = pair();
         write(&a, 1, now_ms(), "github.com/x/y", "note one");
         cycle(&a).unwrap();
         cycle(&b).unwrap();
         // The store goes back to before the pack; a's state is lost too, so
-        // nothing on a remembers the number.
-        fs::remove_file(pack_path(&store, &a, 1)).unwrap();
-        fs::remove_dir_all(a.join(STATE_DIR)).unwrap();
-        cycle(&b).unwrap();
-        write(&a, 2, now_ms() + 1, "github.com/x/y", "note two");
-        cycle(&a).unwrap();
-        assert!(pack_path(&store, &a, 1).exists(), "the number again");
-        assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 1);
-        assert_eq!(sorted(&b, "note"), ["note one", "note two"]);
-
-        // With its state, a does not use a number twice even when b had no
-        // chance to see the pack gone.
-        fs::remove_file(pack_path(&store, &a, 1)).unwrap();
-        write(&a, 3, now_ms() + 2, "github.com/x/y", "note three");
-        cycle(&a).unwrap();
-        assert!(!pack_path(&store, &a, 1).exists());
-        cycle(&b).unwrap();
+        // nothing on a remembers the number, and b does not see it gone.
+        for (n, title) in [(2, "note two"), (3, "note three")] {
+            fs::remove_file(packs(&store, &a).pop().unwrap()).unwrap();
+            fs::remove_dir_all(a.join(STATE_DIR)).unwrap();
+            write(&a, n, now_ms() + n as u64, "github.com/x/y", title);
+            cycle(&a).unwrap();
+            assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 1);
+        }
         assert_eq!(sorted(&b, "note"), ["note one", "note three", "note two"]);
+    }
+
+    #[test]
+    fn a_pack_a_rotation_wrote_for_a_machine_and_the_store_lost_hides_none_of_its_own() {
+        let (a, b, store) = pair();
+        write(&b, 1, now_ms(), "github.com/x/y", "note one");
+        cycle(&b).unwrap();
+        rotate(&a).unwrap();
+        // Under b's name, and b has not been in the store since.
+        for path in packs(&store, &b) {
+            fs::remove_file(path).unwrap();
+        }
+        write(&b, 2, now_ms() + 1, "github.com/x/y", "note two");
+        pair_join(&b, &mut pair_show(&a).unwrap().as_bytes()).unwrap();
+        cycle(&b).unwrap();
+        cycle(&a).unwrap();
+        assert_eq!(sorted(&a, "note"), ["note one", "note two"]);
     }
 
     #[test]
@@ -2207,7 +2242,7 @@ mod tests {
             "kept on this machine",
         );
         cycle(&a).unwrap();
-        fs::remove_file(pack_path(&store, &a, 1)).unwrap();
+        fs::remove_file(packs(&store, &a).remove(0)).unwrap();
         assert_eq!(cycle(&a).unwrap().unwrap().packs_sent, 0, "not at once");
         write_state(&state_file(&a, MISSING), "5\n").unwrap();
         let report = cycle(&a).unwrap().unwrap();
@@ -2232,8 +2267,6 @@ mod tests {
         write(&a, 1, now_ms(), "github.com/x/y", "note one");
         cycle(&a).unwrap();
         cycle(&b).unwrap();
-        // The new store numbers from one again: its first pack is another
-        // than the old store's first.
         write(&a, 2, now_ms() + 1, "github.com/x/y", "note two");
         let second = temp("store2");
         for dir in [&a, &b] {
@@ -2241,7 +2274,7 @@ mod tests {
             space::set_sync(dir, Some(&format!("folder {}", second.display()))).unwrap();
         }
         cycle(&a).unwrap();
-        assert!(pack_path(&second, &a, 1).exists());
+        assert_eq!(packs(&second, &a).len(), 1);
         let report = cycle(&b).unwrap().unwrap();
         assert_eq!((report.versions_received, report.two_heads), (1, 0));
         assert_eq!(sorted(&b, "note"), ["note one", "note two"]);
@@ -2264,7 +2297,8 @@ mod tests {
         let file = state_file(&b, &format!("{PULLED_PREFIX}{:016x}", machine(&a)));
         write_state(&file, "3\n").unwrap();
         assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 3);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "1-3\n");
+        let taken = read_taken(&file).unwrap();
+        assert_eq!(taken.len(), 3);
         assert_eq!(pulled(&b, machine(&a)), Some(3));
         assert_eq!(cycle(&b).unwrap().unwrap(), Report::default());
 
@@ -2297,12 +2331,21 @@ mod tests {
         write(&a, 6, now_ms() + 6, "github.com/x/y", "note 6");
         let report = cycle(&a).unwrap().unwrap();
         assert_eq!((report.packs_sent, report.versions_sent), (3, 6));
-        for seq in 1..=3 {
-            let size = fs::metadata(pack_path(&store, &a, seq)).unwrap().len();
+        let paths = packs(&store, &a);
+        assert_eq!(paths.len(), 3);
+        for path in &paths {
+            let size = fs::metadata(path).unwrap().len();
             assert!(size <= PACK_BYTES as u64 + 1024, "{size}");
         }
-        let packs: Vec<Vec<u64>> = read_pushed(&a).unwrap().into_values().collect();
-        assert!(packs.contains(&vec![1, 2, 3]) && packs.contains(&vec![3]));
+        let seqs: Vec<u64> = paths
+            .iter()
+            .map(|path| {
+                let stem = path.file_stem().unwrap().to_str().unwrap();
+                u64::from_str_radix(stem, 16).unwrap()
+            })
+            .collect();
+        let holds: Vec<Vec<u64>> = read_pushed(&a).unwrap().into_values().collect();
+        assert!(holds.contains(&seqs) && holds.contains(&seqs[2..].to_vec()));
         assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 6);
     }
 
@@ -2624,7 +2667,7 @@ mod tests {
             "note four",
         );
         cycle(&b).unwrap();
-        let broken = pack_path(&store, &b, 2);
+        let broken = packs(&store, &b).remove(1);
         let bytes = fs::read(&broken).unwrap();
         fs::write(&broken, &bytes[..bytes.len() - 5]).unwrap();
 
