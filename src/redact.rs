@@ -48,9 +48,11 @@ fn scan(text: &str) -> Vec<Hit> {
     scan.cli_passwords();
     scan.cli_secrets();
     scan.sshpass();
+    scan.sshpass_environment();
     scan.mysql_passwords();
     scan.curl_basic_auth();
     scan.cookies();
+    scan.powershell();
     scan.xml_secrets();
     scan.assigned_secrets();
     scan.password_prose();
@@ -220,6 +222,30 @@ const SECRET_FLAGS: &[&str] = &[
 const LINE_REACH: usize = 4096;
 /// How far a password is followed past a `;`, `,` or `)` inside it.
 const WORD_REACH: usize = 256;
+/// The longest `Cookie:` header read: more than a server takes.
+const COOKIE_REACH: usize = 32 * 1024;
+
+/// PowerShell parameters whose value is a secret. `true`: a token, told from
+/// a word about one by its length and a digit.
+const PS_PARAMETERS: &[(&str, bool)] = &[
+    ("-password", false),
+    ("-apikey", false),
+    ("-clientsecret", false),
+    ("-token", true),
+    ("-accesstoken", true),
+];
+
+/// The verbs of cmdlets that hand a secret on: `Read-Host` is not a password.
+const PS_VERBS: &[&str] = &[
+    "convertto-",
+    "convertfrom-",
+    "read-",
+    "get-",
+    "new-",
+    "unprotect-",
+    "invoke-",
+    "import-",
+];
 
 const BIP39_ENGLISH: &str = include_str!("data/bip39-english.txt");
 /// A wallet seed phrase has at least this many words.
@@ -341,6 +367,12 @@ fn skip_blanks(b: &[u8], mut at: usize) -> usize {
     at
 }
 
+/// Past the `\` of a quote written `\"`, as JSON inside a string writes it.
+fn past_escape(b: &[u8], at: usize) -> usize {
+    let escaped = b.get(at) == Some(&b'\\') && matches!(b.get(at + 1), Some(b'"' | b'\''));
+    at + usize::from(escaped)
+}
+
 /// A value starting at `at`: quoted (the quotes must match and close on the
 /// same line) or a bare run. Returns `(start, end, quoted)` of the inside.
 fn value_at(b: &[u8], at: usize) -> Option<(usize, usize, bool)> {
@@ -369,9 +401,19 @@ fn value_at(b: &[u8], at: usize) -> Option<(usize, usize, bool)> {
             slashes = if c == b'\\' { slashes + 1 } else { 0 };
             end += 1;
         }
-        // A Windows path can end in a backslash: the first quote, then.
-        return fallback.map(|end| (at + 1, end, true));
+        // A Windows path can end in a backslash: the first quote, then. A
+        // quote that is never closed (a line cut short) hides no value: what
+        // follows it is read as a bare one.
+        return match fallback {
+            Some(end) => Some((at + 1, end, true)),
+            None => bare_value(b, at + 1),
+        };
     }
+    bare_value(b, at)
+}
+
+/// The unquoted value at `at`: up to a blank or a mark that ends it.
+fn bare_value(b: &[u8], at: usize) -> Option<(usize, usize, bool)> {
     let mut end = at;
     while let Some(&c) = b.get(end) {
         if c.is_ascii_whitespace()
@@ -406,6 +448,10 @@ fn whole_word(b: &[u8], end: usize) -> usize {
                 break;
             }
         }
+        at += 1;
+    }
+    // The limit may have fallen inside a character.
+    while b.get(at).is_some_and(|c| c & 0xC0 == 0x80) {
         at += 1;
     }
     while at > end
@@ -497,6 +543,46 @@ fn is_placeholder_like(value: &str) -> bool {
         || NOT_SECRET.contains(&lower.trim_end_matches(['.', ',', '!', '?']))
 }
 
+/// `&name`, or the rest of `"KEY=" + value`: code, not the value of a key.
+fn is_reference(value: &str) -> bool {
+    value.trim_start().starts_with('+')
+        || value.strip_prefix('&').is_some_and(|rest| {
+            rest.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+        })
+}
+
+/// `name@host.tld`, all of it lower case past the `@`: an address, which the
+/// field of a user may well hold.
+fn is_email(value: &str) -> bool {
+    let Some((name, host)) = value.split_once('@') else {
+        return false;
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-');
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    !name.is_empty()
+        && name.chars().all(plain)
+        && host.split('.').all(label)
+        && host
+            .rsplit_once('.')
+            .is_some_and(|(_, top)| top.len() >= 2 && top.chars().all(|c| c.is_ascii_lowercase()))
+}
+
+/// The name of a PowerShell cmdlet, in any case.
+fn is_cmdlet(value: &str) -> bool {
+    PS_VERBS.iter().any(|verb| {
+        value
+            .get(..verb.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(verb))
+            && value.len() > verb.len()
+            && value[verb.len()..].chars().all(|c| c.is_ascii_alphabetic())
+    })
+}
+
 /// An unquoted value that is an expression or a type, not a literal.
 fn looks_like_code(value: &str) -> bool {
     value.contains(['(', '[', '<', '{'])
@@ -529,15 +615,55 @@ impl Scan<'_> {
     fn add(&mut self, start: usize, end: usize, rule: &'static str) -> bool {
         // A span off a character boundary would panic later: widen it.
         let start = self.text.floor_char_boundary(start.min(self.text.len()));
-        let end = self.text.ceil_char_boundary(end.min(self.text.len()));
-        if start >= end || self.hits.iter().any(|h| start < h.end && h.start < end) {
+        let mut end = self.text.ceil_char_boundary(end.min(self.text.len()));
+        // Running into what an earlier rule took: what is before it still
+        // goes, if it is long enough to have been a secret.
+        if let Some(next) = self
+            .hits
+            .iter()
+            .filter(|h| start < h.start && h.start < end)
+            .map(|h| h.start)
+            .min()
+        {
+            if next - start < 6 {
+                return false;
+            }
+            end = next;
+        }
+        if start >= end || self.taken(start, end) {
             return false;
         }
         self.hits.push(Hit { start, end, rule });
         true
     }
 
+    /// Where the value from `start` ends, given where its bare run does: with
+    /// the marks inside it if the whole word can be a secret, else before the
+    /// first of them, else nowhere. What follows a value may not be part of
+    /// it, and must not make it pass for a location or code.
+    fn secret_end(
+        &self,
+        start: usize,
+        run: usize,
+        quoted: bool,
+        secret: impl Fn(&str, usize) -> bool,
+    ) -> Option<usize> {
+        let whole = if quoted { run } else { whole_word(self.b, run) };
+        [whole, run]
+            .into_iter()
+            .find(|&end| secret(self.str(start, end), end))
+    }
+
+    fn taken(&self, start: usize, end: usize) -> bool {
+        self.hits.iter().any(|h| start < h.end && h.start < end)
+    }
+
     fn str(&self, start: usize, end: usize) -> &str {
+        // A rule that works byte by byte can stop inside a character: the
+        // whole character then, never nothing, which would pass for a
+        // placeholder and leave the secret where it is.
+        let start = self.text.floor_char_boundary(start.min(self.text.len()));
+        let end = self.text.ceil_char_boundary(end.min(self.text.len()));
         self.text.get(start..end).unwrap_or("")
     }
 
@@ -884,27 +1010,26 @@ impl Scan<'_> {
             if !matches!(b.get(from), Some(b' ' | b'\t')) {
                 continue;
             }
-            let at = skip_blanks(b, from);
-            if let Some((start, mut end, quoted)) = value_at(b, at) {
-                if !quoted {
-                    end = whole_word(b, end);
-                }
-                let value = self.str(start, end);
-                if end - start >= 6
-                    && (quoted || !value.starts_with('-'))
-                    && !is_placeholder_like(value)
-                {
-                    self.add(start, end, "cli-password");
-                }
+            let at = past_escape(b, skip_blanks(b, from));
+            if let Some((start, run, quoted)) = value_at(b, at)
+                && let Some(end) = self.secret_end(start, run, quoted, |value, _| {
+                    value.len() >= 6
+                        && (quoted || !value.starts_with('-'))
+                        && !is_placeholder_like(value)
+                })
+            {
+                self.add(start, end, "cli-password");
             }
         }
         let mut from = 0;
         while let Some(p) = find(b, b" -p", from) {
             from = p + 3;
-            if !matches!(b.get(from), Some(b'"' | b'\'')) {
+            let at = past_escape(b, from);
+            if !matches!(b.get(at), Some(b'"' | b'\'')) {
                 continue;
             }
-            if let Some((start, end, _)) = value_at(b, from)
+            // Only what is closed: `'… -p'` ends a quoted line of its own.
+            if let Some((start, end, true)) = value_at(b, at)
                 && end - start >= 6
                 && !is_placeholder_like(self.str(start, end))
             {
@@ -924,20 +1049,17 @@ impl Scan<'_> {
                 if !matches!(b.get(from), Some(b' ' | b'\t')) {
                     continue;
                 }
-                let at = skip_blanks(b, from);
-                let Some((start, mut end, quoted)) = value_at(b, at) else {
+                let at = past_escape(b, skip_blanks(b, from));
+                let Some((start, run, quoted)) = value_at(b, at) else {
                     continue;
                 };
-                if !quoted {
-                    end = whole_word(b, end);
-                }
-                let value = self.str(start, end);
-                if value.len() >= 8
-                    && value.bytes().any(|c| c.is_ascii_digit())
-                    && !is_placeholder_like(value)
-                    && !is_location(value)
-                    && (quoted || !(value.starts_with('-') || looks_like_code(value)))
-                {
+                if let Some(end) = self.secret_end(start, run, quoted, |value, _| {
+                    value.len() >= 8
+                        && value.bytes().any(|c| c.is_ascii_digit())
+                        && !is_placeholder_like(value)
+                        && !is_location(value)
+                        && (quoted || !(value.starts_with('-') || looks_like_code(value)))
+                }) {
                     self.add(start, end, "cli-secret");
                 }
             }
@@ -970,20 +1092,19 @@ impl Scan<'_> {
                         } else {
                             next + 2
                         };
-                        if let Some((start, mut end, quoted)) = value_at(b, value_from) {
-                            if !quoted {
-                                end = whole_word(b, end);
-                            }
-                            let value = self.str(start, end);
-                            // In prose, "sshpass -p flag" names the flag.
-                            let prose = !quoted
-                                && is_plain_word(value)
-                                && !["ssh", "scp", "sftp", "rsync"]
-                                    .iter()
-                                    .any(|c| starts_ci(b, skip_blanks(b, end), c.as_bytes()));
-                            if value.len() >= 4 && is_literal(value) && !prose {
-                                self.add(start, end, "cli-password");
-                            }
+                        let value_from = past_escape(b, value_from);
+                        if let Some((start, run, quoted)) = value_at(b, value_from)
+                            && let Some(end) = self.secret_end(start, run, quoted, |value, end| {
+                                // In prose, "sshpass -p flag" names the flag.
+                                let prose = !quoted
+                                    && is_plain_word(value)
+                                    && !["ssh", "scp", "sftp", "rsync"]
+                                        .iter()
+                                        .any(|c| starts_ci(b, skip_blanks(b, end), c.as_bytes()));
+                                value.len() >= 4 && is_literal(value) && !prose
+                            })
+                        {
+                            self.add(start, end, "cli-password");
                         }
                         break;
                     }
@@ -1003,13 +1124,47 @@ impl Scan<'_> {
         }
     }
 
+    /// `SSHPASS=value`, which `sshpass -e` reads: the name ends in no word
+    /// that means a secret by itself.
+    fn sshpass_environment(&mut self) {
+        let b = self.b;
+        let mut from = 0;
+        while let Some(p) = find(b, b"SSHPASS", from) {
+            from = p + 7;
+            let mut at = past_escape(b, from);
+            at += usize::from(matches!(b.get(at), Some(b'"' | b'\'')));
+            at = skip_blanks(b, at);
+            let assigned = match b.get(at) {
+                Some(b'=') => true,
+                Some(b':') => false,
+                _ => continue,
+            };
+            if b.get(at + 1) == Some(&b'=') {
+                continue;
+            }
+            let at = past_escape(b, skip_blanks(b, at + 1));
+            let Some((start, run, quoted)) = value_at(b, at) else {
+                continue;
+            };
+            // `SSHPASS: command` in a log is no assignment.
+            if let Some(end) = self.secret_end(start, run, quoted, |value, _| {
+                value.len() >= 4
+                    && is_literal(value)
+                    && (assigned || quoted || !is_plain_word(value))
+            }) {
+                self.add(start, end, "cli-password");
+            }
+        }
+    }
+
     /// `mysql -pvalue` (and `mariadb`, `mysqldump`, …): the password is glued
     /// to the flag; `-p` alone asks for it.
     fn mysql_passwords(&mut self) {
         let b = self.b;
         for name in [&b"mysql"[..], b"mariadb"] {
             let mut from = 0;
-            while let Some(p) = find(b, name, from) {
+            // In any case: Windows finds `MYSQL.EXE` as well.
+            while let Some(p) = find_ci(b, name, from) {
                 from = p + name.len();
                 if p > 0 && is_token_byte(b[p - 1]) {
                     continue;
@@ -1017,10 +1172,16 @@ impl Scan<'_> {
                 let mut at = from;
                 while b
                     .get(at)
-                    .is_some_and(|&c| c.is_ascii_lowercase() || matches!(c, b'-' | b'_'))
+                    .is_some_and(|&c| c.is_ascii_alphabetic() || matches!(c, b'-' | b'_'))
                     && at < from + 16
                 {
                     at += 1;
+                }
+                if starts_ci(b, at, b".exe") {
+                    at += 4;
+                    // `"C:\…\mysql.exe" -u…`
+                    at = past_escape(b, at);
+                    at += usize::from(matches!(b.get(at), Some(b'"' | b'\'')));
                 }
                 if !matches!(b.get(at), Some(b' ' | b'\t')) {
                     continue;
@@ -1028,7 +1189,8 @@ impl Scan<'_> {
                 // The words of this one command.
                 let limit = b.len().min(at + LINE_REACH);
                 let mut login = false;
-                let mut found = None;
+                // Each `-p`, though the program heeds the last one only.
+                let mut found = Vec::new();
                 while at < limit {
                     at = skip_blanks(b, at);
                     let Some(&first) = b.get(at) else { break };
@@ -1053,36 +1215,48 @@ impl Scan<'_> {
                         .iter()
                         .any(|f| word.starts_with(f));
                     if word.len() > 2 && word.starts_with(b"-p") {
-                        found = Some((at + 2, end));
+                        found.push((at + 2, end));
                     }
                     at = end.max(at + 1);
                 }
-                let Some((mut start, mut end)) = found else {
-                    continue;
-                };
-                if matches!(b.get(start), Some(b'"' | b'\'')) {
-                    let Some((s, e, _)) = value_at(b, start) else {
-                        continue;
-                    };
-                    (start, end) = (s, e);
-                } else {
-                    // Unquoted, it ends where the text around it starts.
-                    if let Some(quote) = b[start..end]
-                        .iter()
-                        .position(|c| matches!(c, b'"' | b'\'' | b'`'))
-                    {
-                        end = start + quote;
-                    }
-                    while end > start && matches!(b[end - 1], b';' | b')' | b'&' | b'|') {
-                        end -= 1;
-                    }
-                }
-                let value = self.str(start, end);
-                // `find -name mysql -print` is not a password.
-                if value.len() >= 4 && is_literal(value) && (login || !is_plain_word(value)) {
-                    self.add(start, end, "cli-password");
+                for (start, end) in found {
+                    self.glued_password(start, end, login);
                 }
             }
+        }
+    }
+
+    /// What is glued to `mysql`'s `-p`, up to `end`.
+    fn glued_password(&mut self, mut start: usize, mut end: usize, login: bool) {
+        let b = self.b;
+        let quote_at = past_escape(b, start);
+        if matches!(b.get(quote_at), Some(b'"' | b'\'')) {
+            let Some((s, e, _)) = value_at(b, quote_at) else {
+                return;
+            };
+            (start, end) = (s, e);
+        } else {
+            // Unquoted, it ends where the text around it starts.
+            if let Some(quote) = b[start..end]
+                .iter()
+                .position(|c| matches!(c, b'"' | b'\'' | b'`'))
+            {
+                end = start + quote;
+            }
+            while end > start && matches!(b[end - 1], b';' | b')' | b'&' | b'|') {
+                end -= 1;
+            }
+        }
+        let value = self.str(start, end);
+        // `docker run mysql -p3306:3306` maps a port.
+        let mapped = value.trim_end_matches("/tcp").trim_end_matches("/udp");
+        let port_map = mapped.contains(':')
+            && mapped
+                .bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b':' | b'.'));
+        // `find -name mysql -print` is not a password.
+        if value.len() >= 4 && is_literal(value) && !port_map && (login || !is_plain_word(value)) {
+            self.add(start, end, "cli-password");
         }
     }
 
@@ -1090,6 +1264,10 @@ impl Scan<'_> {
     fn cookies(&mut self) {
         let b = self.b;
         let mut from = 0;
+        // The next line end, found once for all the headers on a line.
+        let mut newline = 0;
+        // How far pairs have been read: what follows is not read again.
+        let mut done = 0;
         while let Some(p) = find_ci(b, b"cookie", from) {
             from = p + 6;
             let mut at = from;
@@ -1103,10 +1281,12 @@ impl Scan<'_> {
             at = skip_blanks(b, at + 1);
             let quote = b.get(at).copied().filter(|c| matches!(c, b'"' | b'\''));
             at += usize::from(quote.is_some());
-            let limit = b.len().min(at + LINE_REACH);
-            let line = b[at..limit]
-                .iter()
-                .position(|&c| c == b'\n' || Some(c) == quote)
+            if newline < at {
+                newline = find(b, b"\n", at).unwrap_or(b.len());
+            }
+            let limit = newline.min(at + COOKIE_REACH);
+            let line = quote
+                .and_then(|quote| b[at..limit].iter().position(|&c| c == quote))
                 .map_or(limit, |x| at + x);
             while at < line {
                 at = skip_blanks(b, at);
@@ -1127,8 +1307,10 @@ impl Scan<'_> {
                     let end = start
                         + b[start.min(pair_end)..pair_end]
                             .iter()
+                            // What a cookie's value may not hold (RFC 6265).
                             .take_while(|&&c| {
-                                !c.is_ascii_whitespace() && !matches!(c, b'"' | b'\'' | b'\\')
+                                !c.is_ascii_whitespace()
+                                    && !matches!(c, b'"' | b'\'' | b'\\' | b',' | b'`')
                             })
                             .count();
                     let value = self.str(start, end);
@@ -1139,6 +1321,86 @@ impl Scan<'_> {
                     }
                 }
                 at = pair_end + 1;
+                // A header named within a header: from its first `;` on, the
+                // pairs are those already read.
+                if at < done {
+                    break;
+                }
+            }
+            done = done.max(line);
+        }
+    }
+
+    /// PowerShell: what `ConvertTo-SecureString` is given, and the value of
+    /// `-Password`, `-ApiKey`, `-Token` and the like.
+    fn powershell(&mut self) {
+        const CMDLET: &[u8] = b"convertto-securestring";
+        let b = self.b;
+        let word = |at: usize| {
+            b[at..]
+                .iter()
+                .take(LINE_REACH)
+                .take_while(|&&c| !c.is_ascii_whitespace() && !matches!(c, b':' | b'"' | b'\''))
+                .count()
+        };
+        let mut from = 0;
+        while let Some(p) = find_ci(b, CMDLET, from) {
+            from = p + CMDLET.len();
+            let mut at = skip_blanks(b, from);
+            // Past its parameters, to the text it is given.
+            for _ in 0..8 {
+                if b.get(at) != Some(&b'-') {
+                    break;
+                }
+                let name = &b[at..at + word(at)];
+                // These take a value of their own.
+                let takes =
+                    name.eq_ignore_ascii_case(b"-key") || name.eq_ignore_ascii_case(b"-securekey");
+                at += name.len();
+                at += usize::from(b.get(at) == Some(&b':'));
+                at = skip_blanks(b, at);
+                if takes {
+                    at = skip_blanks(b, at + word(at));
+                }
+            }
+            let Some((start, end, quoted)) = value_at(b, past_escape(b, at)) else {
+                continue;
+            };
+            let value = self.str(start, end);
+            if value.len() >= 4 && is_literal(value) && (quoted || !is_plain_word(value)) {
+                self.add(start, end, "cli-password");
+            }
+        }
+        for &(parameter, token) in PS_PARAMETERS {
+            let mut from = 0;
+            while let Some(p) = find_ci(b, parameter.as_bytes(), from) {
+                from = p + parameter.len();
+                // A parameter is a word of its own: not `--token`, `x-token`.
+                let apart = p == 0 || matches!(b[p - 1], b' ' | b'\t' | b'\n');
+                if !apart || !matches!(b.get(from), Some(b' ' | b'\t' | b':')) {
+                    continue;
+                }
+                let mut at = from + usize::from(b.get(from) == Some(&b':'));
+                at = past_escape(b, skip_blanks(b, at));
+                let Some((start, run, quoted)) = value_at(b, at) else {
+                    continue;
+                };
+                if let Some(end) = self.secret_end(start, run, quoted, |value, _| {
+                    let long = if token {
+                        value.len() >= 8 && value.bytes().any(|c| c.is_ascii_digit())
+                    } else {
+                        value.len() >= if quoted { 4 } else { 6 }
+                    };
+                    long && is_literal(value)
+                        && !is_placeholder_like(value)
+                        && !is_location(value)
+                        && (quoted
+                            || !(value.starts_with('-')
+                                || is_plain_word(value)
+                                || looks_like_code(value)))
+                }) {
+                    self.add(start, end, "cli-secret");
+                }
             }
         }
     }
@@ -1209,7 +1471,7 @@ impl Scan<'_> {
                     let Some(p) = find(line, flag, curl) else {
                         continue;
                     };
-                    let at = skip_blanks(line, p + flag.len());
+                    let at = past_escape(line, skip_blanks(line, p + flag.len()));
                     let Some((start, end, _)) = value_at(line, at) else {
                         continue;
                     };
@@ -1358,28 +1620,66 @@ impl Scan<'_> {
         {
             (at, below) = (next, true);
         }
-        let Some((start, mut end, quoted)) = value_at(b, at) else {
+        let Some((start, run, quoted)) = value_at(b, at) else {
             return;
         };
-        if !quoted {
-            end = whole_word(b, end);
-        }
-        let value = self.str(start, end);
-        if end - start < 8 || is_placeholder_like(value) || is_location(value) {
-            return;
-        }
-        if quoted {
-            // Three or more words in quotes is a sentence.
-            if value.split_whitespace().count() >= 3 {
-                return;
+        let secret = |value: &str, _| {
+            if value.len() < 8 || is_placeholder_like(value) || is_location(value) {
+                return false;
             }
-        } else if is_plain_word(value) || looks_like_code(value) {
-            return;
+            if quoted {
+                // Three or more words in quotes is a sentence.
+                if value.split_whitespace().count() >= 3 {
+                    return false;
+                }
+            } else if is_plain_word(value) || looks_like_code(value) || is_cmdlet(value) {
+                return false;
+            }
+            if (weak || (below && !quoted)) && !looks_secret(value) {
+                return false;
+            }
+            // A bare `pass:` is a key only where a key stands, and `PASS:` is
+            // a line of a test log.
+            !(weak
+                && (is_reference(value)
+                    || is_email(value)
+                    || (sep == b':' && !quoted && self.is_mark(key_start))))
+        };
+        if let Some(end) = self.secret_end(start, run, quoted, secret) {
+            self.add(start, end, "assigned-secret");
         }
-        if (weak || (below && !quoted)) && !looks_secret(value) {
-            return;
+    }
+
+    /// Whether a bare `pass` or `pwd` at `at`, before a `:`, is a word of a
+    /// line rather than a key: the `PASS` of a test log, `second pass:`.
+    fn is_mark(&self, at: usize) -> bool {
+        let b = self.b;
+        let key: &[u8] = &b[at..(at + 5).min(b.len())];
+        let bare = WEAK_KEY_WORDS.iter().any(|w| {
+            key.get(..w.len())
+                .is_some_and(|k| k.eq_ignore_ascii_case(w.as_bytes()))
+                && !key.get(w.len()).is_some_and(|&c| is_key_byte(c))
+        });
+        if !bare {
+            return false;
         }
-        self.add(start, end, "assigned-secret");
+        if b[at..].starts_with(b"PASS") {
+            return true;
+        }
+        let mut before = at;
+        while before > 0 && matches!(b[before - 1], b' ' | b'\t') {
+            before -= 1;
+        }
+        match before.checked_sub(1).map(|i| b[i]) {
+            None => false,
+            // The mark of a list item.
+            Some(b'-') => !b[..before - 1]
+                .iter()
+                .rev()
+                .take_while(|&&c| c != b'\n')
+                .all(|&c| matches!(c, b' ' | b'\t')),
+            Some(c) => !matches!(c, b'\n' | b'{' | b',' | b'(' | b'"' | b'\'' | b'\\'),
+        }
     }
 
     /// Where the value of a key that ends its line starts: the next line, if
@@ -1500,22 +1800,25 @@ impl Scan<'_> {
                 distant = true;
             }
         }
-        let Some((start, mut end, quoted)) = value_at(b, at) else {
+        let Some((start, short, quoted)) = value_at(b, at) else {
             return;
         };
-        if !quoted {
-            end = whole_word(b, end);
-            while end > start && matches!(b[end - 1], b'.' | b',' | b'!' | b'?' | b':') {
+        let trimmed = |mut end: usize| {
+            while !quoted && end > start && matches!(b[end - 1], b'.' | b',' | b'!' | b'?' | b':') {
                 end -= 1;
             }
-        }
-        let value = self.str(start, end);
-        if value.chars().count() < 6
-            || is_placeholder_like(value)
-            || (!quoted && looks_like_code(value))
-        {
+            end
+        };
+        let secret = |_: &str, end: usize| {
+            let value = self.str(start, trimmed(end));
+            value.chars().count() >= 6
+                && !is_placeholder_like(value)
+                && (quoted || !(looks_like_code(value) || is_cmdlet(value)))
+        };
+        let Some(end) = self.secret_end(start, short, quoted, secret).map(trimmed) else {
             return;
-        }
+        };
+        let value = self.str(start, end);
         if distant && !looks_generated(value) {
             return;
         }
@@ -1913,6 +2216,71 @@ mod tests {
         }
     }
 
+    /// Lines that name their secret, at a random place among text of every
+    /// width. Deterministic: a failure is the same on every run.
+    #[test]
+    fn a_planted_secret_never_survives() {
+        const SECRET: &str = "Tr0ub4dor3xQ7z";
+        const LEADS: &[&str] = &[
+            "export DB_PASSWORD=",
+            "api_key: ",
+            "--password ",
+            "--token \\\"",
+            "--password \"",
+            "sshpass -p ",
+            "SSHPASS=",
+            "mysql -uroot -p",
+            "MYSQL.EXE -u root -p",
+            "curl -u bob:",
+            "Cookie: a=1; sid=",
+            "-ApiKey ",
+            "ConvertTo-SecureString -String '",
+            "https://bob:",
+            "the password is ",
+        ];
+        const PIECES: &[&str] = &[
+            "a", "Z", "7", " ", "\n", "\t", ",", ";", ")", "(", ".", ":", "=", "-", "中", "é",
+            "😀", "\u{a0}", "\u{3000}", "\"", "'", "\\", "`", "#", "cookie", "pass", "mysql", "-p",
+            "://", "token", "password", "{", "}", "<", ">", "|", "&", "@", "$",
+        ];
+        let mut gen_ = Gen(0x2545_f491_4f6c_dd1d);
+        let mut text_of = |most: usize| {
+            let count = gen_.below(most);
+            (0..count)
+                .map(|_| PIECES[gen_.below(PIECES.len())])
+                .collect::<String>()
+        };
+        for round in 0..40_000 {
+            let lead = LEADS[round % LEADS.len()];
+            let before = text_of(30);
+            // Straight after the secret: more of the word it would be part
+            // of, or a mark that ends it and then anything.
+            let glued: String = [",a", ";a", "),a", ",", " ", "\n", "@h "][round / 7 % 7].into();
+            let filler = "中".repeat(if round % 5 == 0 { 60 + round % 80 } else { 0 });
+            let glued = match lead {
+                "https://bob:" => "@host.example/".to_string(),
+                _ => glued,
+            };
+            // A quote that is opened is closed, as a shell would need.
+            let close = match lead.chars().next_back() {
+                Some('"') if lead.ends_with("\\\"") => "\\\"",
+                Some('"') => "\"",
+                Some('\'') => "'",
+                _ => "",
+            };
+            let text = format!(
+                "{before}\n{lead}{SECRET}{close}{glued}{filler}{}",
+                text_of(30)
+            );
+            let out = redact(&text);
+            assert!(!out.contains(SECRET), "{round} {text:?} -> {out:?}");
+            for limit in [40, 400] {
+                let out = crate::clean::clean(&text, limit);
+                assert!(!out.contains(SECRET), "{round} {limit} {text:?} -> {out:?}");
+            }
+        }
+    }
+
     #[test]
     fn odd_spaces_never_move_the_span_off_the_password() {
         let value = "Qw%ERT*abCd7XyZz&LMN";
@@ -2123,6 +2491,147 @@ mod tests {
             "at 12345678:30 the build ran",
         ] {
             assert_eq!(redact(text), text);
+        }
+    }
+
+    #[test]
+    fn what_follows_a_value_does_not_save_it() {
+        for text in [
+            "[![cov](https://cov.example/badge.svg?token=Hq71xPz0LL)](https://cov.example/x)",
+            "set token=Hq71xPz0LL),see://there",
+            "the password is Hq71xPz0LL),then(call)",
+        ] {
+            let out = redact(text);
+            assert!(!out.contains("Hq71"), "{text} -> {out}");
+        }
+        for text in [
+            "f.pass = &emptyPass",
+            r#"env = append(env, "PWD="+cmd.Dir, "GOROOT="+root)"#,
+        ] {
+            assert_eq!(redact(text), text, "false positive");
+        }
+    }
+
+    #[test]
+    fn a_wide_character_where_the_reach_ends_does_not_leave_the_secret() {
+        let secret = "Tr0ub4dor3xQ";
+        for before in [
+            "export DB_PASSWORD=",
+            "--password ",
+            "--token ",
+            "sshpass -p ",
+            "the password is ",
+        ] {
+            // Every place the limit can fall within a character.
+            for pad in ["", "b", "bb"] {
+                let text = format!("{before}{secret},a{pad}{}", "中".repeat(200));
+                let out = redact(&text);
+                assert!(!out.contains(secret), "{before:?} {pad:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_in_escaped_quotes_after_a_flag_is_removed() {
+        for (text, secret) in [
+            (r#"mysql -uroot -p\"Hq71xPz0LLmm\" db"#, "Hq71xPz0LLmm"),
+            (
+                r#"deploy --token \"q8Zt3LmN0pXv7RsK\" now"#,
+                "q8Zt3LmN0pXv7RsK",
+            ),
+            (r#"sshpass -p \"Hq71xPz0LLmm\" ssh a@b"#, "Hq71xPz0LLmm"),
+            (r#"sshpass -p\"Hq71xPz0LLmm\" ssh a@b"#, "Hq71xPz0LLmm"),
+            (
+                r#"mysqldump --password \"Hq71xPz0LLmm\" db"#,
+                "Hq71xPz0LLmm",
+            ),
+            (r#"sevenzip x -p\"Hq71xPz0LLmm\" a.7z"#, "Hq71xPz0LLmm"),
+            (r#"curl -u \"bob:Hq71xPz0LLmm\" x"#, "Hq71xPz0LLmm"),
+        ] {
+            let out = redact(text);
+            assert!(!out.contains(secret), "{text} -> {out}");
+        }
+    }
+
+    #[test]
+    fn test_logs_prose_and_port_maps_stay() {
+        for text in [
+            "--- PASS: TestBase64Decode (0.00s)",
+            "    --- PASS: TestParse/utf8_input (0.00s)",
+            "PASS: test-sha256",
+            "XPASS: test-sha512",
+            "second pass: O2-regalloc",
+            "first pass: x86_64-lowering",
+            "userPass: user@example.com",
+            "docker run --rm mysql -p3306:3306",
+            "docker run -d mysql -p127.0.0.1:3306:3306/tcp",
+            "$password = Read-Host -AsSecureString",
+            "parse('1 b -w 7 -p'.split()), namespace=C)",
+            "Get-Help about -Password parameters",
+            "cargo test -- --exact -Token type_of_token",
+        ] {
+            assert_eq!(redact(text), text, "false positive");
+        }
+    }
+
+    #[test]
+    fn a_pass_key_of_a_file_or_an_object_is_still_removed() {
+        for text in [
+            "pass: Hq71-xPz0",
+            "  - pass: Hq71-xPz0",
+            "{ user: 'bob', pass: Hq71-xPz0 }",
+            "\"pass\": \"Hq71-xPz0\"",
+            "the config has db_pass: Hq71-xPz0",
+            "smtpPass: Hq71-xPz0",
+            "PASS=Hq71-xPz0",
+            "userPass: Hq71x@Pz0.Ab1",
+        ] {
+            let out = redact(text);
+            assert!(!out.contains("Hq71"), "{text} -> {out}");
+        }
+    }
+
+    #[test]
+    fn sshpass_environment_windows_mysql_and_long_cookies_are_removed() {
+        for text in [
+            "SSHPASS=Hq71xPz sshpass -e ssh a@b".to_string(),
+            "export SSHPASS='Hq71xPz'".to_string(),
+            "$env:SSHPASS = \"Hq71xPz\"".to_string(),
+            "mysql.exe -uroot -pHq71xPz db".to_string(),
+            r#""C:\mysql\bin\mysql.exe" -uroot -pHq71xPz db"#.to_string(),
+            "MYSQL -uroot -pHq71xPz db".to_string(),
+            "MySqlDump.EXE -u root -pHq71xPz db".to_string(),
+            format!("Cookie: {}sessionid=Hq71xPz", "a=1; ".repeat(1200))
+                .replace("Hq71xPz", "Hq71xPz0LL"),
+        ] {
+            let out = redact(&text);
+            assert!(!out.contains("Hq71xPz"), "{text:.60} -> {out:.200}");
+        }
+    }
+
+    #[test]
+    fn powershell_secrets_are_removed() {
+        for text in [
+            "ConvertTo-SecureString -String 'Hq71xPz' -AsPlainText -Force",
+            "ConvertTo-SecureString \"Hq71xPz\" -AsPlainText -Force",
+            "$password = ConvertTo-SecureString \"Hq71xPz\" -AsPlainText -Force",
+            "$pw = convertto-securestring -AsPlainText -Force -String Hq71xPz",
+            "$s = ConvertTo-SecureString -Force -AsPlainText 'Hq71xPz'",
+            "Publish-Module -ApiKey Hq71xPz0LLmm -Path .",
+            "Connect-Thing -Token \"Hq71xPz0LLmm\"",
+            "New-Login -Name bob -Password Hq71xPz",
+            "New-Login -Password:'Hq71 xPz' -Name bob",
+            "Set-Thing -ClientSecret Hq71xPz0LLmm -AccessToken Hq71xPz0LLmm",
+        ] {
+            let out = redact(text);
+            assert!(!out.contains("Hq71"), "{text} -> {out}");
+        }
+        for text in [
+            "ConvertTo-SecureString $plain -AsPlainText -Force",
+            "$password = ConvertTo-SecureString \"Hq71xPz\" -AsPlainText",
+        ] {
+            let out = redact(text);
+            assert!(out.contains("ConvertTo-SecureString"), "{text} -> {out}");
         }
     }
 }
