@@ -195,7 +195,10 @@ impl Index {
         let dir = self.space_dir.join(RUNS_DIR);
         if self.tail_segments.len() >= TAIL_SEGMENTS {
             let path = run::write(&dir, self.tail.records().to_vec(), &self.tail_segments)?;
-            self.runs.push(Run::open(&path)?);
+            let Some(run) = self.just_written(&path)? else {
+                return Ok(());
+            };
+            self.runs.push(run);
             self.tail = Store::default();
             self.tail_segments.clear();
         }
@@ -214,7 +217,9 @@ impl Index {
                 }
             }
             let path = run::write(&dir, newest.into_values().collect(), &covered)?;
-            let merged = Run::open(&path)?;
+            let Some(merged) = self.just_written(&path)? else {
+                return Ok(());
+            };
             for &i in group.iter().rev() {
                 self.redundant.push(self.runs.remove(i).path);
             }
@@ -224,6 +229,20 @@ impl Index {
             let _ = fs::remove_file(path);
         }
         Ok(())
+    }
+
+    /// Opens a run this process has just written. Another process may have
+    /// merged it into a larger one and removed it already: then the index is
+    /// opened again, with that one, and there is nothing left to do here.
+    fn just_written(&mut self, path: &Path) -> io::Result<Option<Run>> {
+        match Run::open(path) {
+            Ok(run) => Ok(Some(run)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                *self = Index::open(&self.space_dir)?;
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Positions (ascending) of `TIER` runs of similar size, if there are any.
@@ -581,6 +600,21 @@ mod tests {
         assert_eq!(newest, ["alpha item9", "alpha item8", "alpha item7"]);
         assert_eq!(reopened.projects().unwrap(), vec![("p".to_string(), 9)]);
         assert!(reopened.by_project("other", 3).unwrap().is_empty());
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_run_merged_away_before_its_writer_opened_it_is_no_error() {
+        let space = temp_space();
+        append(&space, 1, 9);
+        let mut index = Index::open(&space).unwrap();
+        // Another process indexes and merges meanwhile; its run is the one
+        // there is, and the path this process wrote is gone.
+        Index::open(&space).unwrap().maintain().unwrap();
+        let gone = space.join(RUNS_DIR).join("gone.run");
+        assert!(index.just_written(&gone).unwrap().is_none());
+        assert_eq!(index.shape(), (1, 0));
+        assert_eq!(titles(&index, "alpha").len(), 9);
         fs::remove_dir_all(&space).unwrap();
     }
 
