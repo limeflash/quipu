@@ -1503,8 +1503,7 @@ pub fn run_locked(opts: &Options, chain: &Chain) -> io::Result<Option<Report>> {
 /// is no dead lock to recognise and nothing depends on a clock or on a
 /// process id. Drains and sync cycles each have one per space.
 pub struct Lock {
-    // Held for its lock, which closing it gives back.
-    _file: fs::File,
+    file: fs::File,
 }
 
 impl Lock {
@@ -1527,7 +1526,16 @@ impl Lock {
         // in the file: with it there, going back to one leaves no lock stuck.
         let _ = file.set_len(0);
         let _ = writeln!(file, "{}", std::process::id());
-        Ok(Some(Lock { _file: file }))
+        Ok(Some(Lock { file }))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Said, not left to the closing: a child process started at this
+        // moment by another thread holds a copy of the file until it runs
+        // its own program, and with it the lock.
+        let _ = self.file.unlock();
     }
 }
 
