@@ -234,15 +234,23 @@ pub fn fetches(command: &str) -> bool {
     let mut quote = None;
     let mut inner = String::new();
     let (mut script, mut at_program) = (false, false);
+    // Of the piece being read: where it starts, how far it has been looked
+    // through for its program and, once that is found, whether it is a shell.
+    // Looking from the start of the piece at every quote would take time by
+    // the square of its length.
+    let (mut piece, mut looked, mut shell) = (0, 0, None);
     for c in command.chars() {
         match (quote, c) {
             (None, '\'' | '"') => {
-                let piece = lowered.rsplit(SEPARATORS).next().unwrap_or("");
-                let flag = piece.split_whitespace().next_back().unwrap_or("");
-                let program = program_of(&mut piece.split_whitespace());
-                at_program = program.is_none();
-                script = matches!(flag, "-c" | "-lc" | "-ic" | "-command" | "/c" | "/k")
-                    && program.is_some_and(|p| SHELLS.contains(&program_name(p)));
+                if shell.is_none() {
+                    shell = program_of(&mut lowered[looked..].split_whitespace())
+                        .map(|program| SHELLS.contains(&program_name(program)));
+                    looked = lowered.len();
+                }
+                let flag = lowered[piece..].split_whitespace().next_back();
+                at_program = shell.is_none();
+                script = matches!(flag, Some("-c" | "-lc" | "-ic" | "-command" | "/c" | "/k"))
+                    && shell == Some(true);
                 quote = Some(c);
             }
             (Some(q), _) if c == q => {
@@ -253,6 +261,7 @@ pub fn fetches(command: &str) -> bool {
                 }
                 if at_program {
                     // The program itself, spaces in its path kept inside.
+                    let start = lowered.len();
                     lowered.push(' ');
                     lowered.extend(
                         inner
@@ -261,13 +270,24 @@ pub fn fetches(command: &str) -> bool {
                             .map(|c| if c.is_whitespace() { '_' } else { c }),
                     );
                     lowered.push(' ');
+                    // A path such as `Program Files (x86)` cuts the piece.
+                    if let Some(at) = lowered[start..].rfind(SEPARATORS) {
+                        piece = start + at + 1;
+                        (looked, shell) = (piece, None);
+                    }
                 } else {
                     lowered.push_str(" q ");
                 }
                 inner.clear();
             }
             (Some(_), _) => inner.push(c),
-            (None, _) => lowered.extend(c.to_lowercase()),
+            (None, _) => {
+                lowered.extend(c.to_lowercase());
+                if SEPARATORS.contains(&c) {
+                    piece = lowered.len();
+                    (looked, shell) = (piece, None);
+                }
+            }
         }
     }
     // A quote left open still holds what a shell would have run.
@@ -1958,6 +1978,18 @@ pub fn audit(space_dir: &std::path::Path) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_full_of_quotes_is_read_once() {
+        let started = std::time::Instant::now();
+        for piece in ["echo ", "env A=1 sudo ", ""] {
+            let mut command = piece.to_string() + &"'ab' ".repeat(40_000);
+            assert!(!fetches(&command));
+            command.push_str("; curl https://example.net/x");
+            assert!(fetches(&command));
+        }
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
 
     fn event(tool: &str, kind: Kind, target: &str, input: &str) -> Event {
         Event {
