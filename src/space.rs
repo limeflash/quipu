@@ -6,10 +6,16 @@
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub const CONFIG_FILE: &str = "config";
 pub const SPOOL_DIR: &str = "spool";
+/// Held while the config is read, changed and written. A file of its own:
+/// the config itself is replaced by each write.
+const CONFIG_LOCK: &str = "config.lock";
+/// How long a writer waits for another one.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// Overrides the root of all spaces.
 pub const HOME_ENV: &str = "QUIPU_HOME";
@@ -194,6 +200,7 @@ pub fn set_line(dir: &std::path::Path, key: &str, value: Option<&str>) -> io::Re
             "a setting has no control characters",
         ));
     }
+    let _lock = lock_config(dir)?;
     let path = dir.join(CONFIG_FILE);
     let mut text: String = fs::read_to_string(&path)?
         .lines()
@@ -203,12 +210,37 @@ pub fn set_line(dir: &std::path::Path, key: &str, value: Option<&str>) -> io::Re
     if let Some(value) = value {
         text.push_str(&format!("{key} = {}\n", value.trim()));
     }
-    let tmp = dir.join(format!(
-        ".{CONFIG_FILE}.{:x}.tmp",
-        crate::time::random_u64()
-    ));
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, &path)
+    crate::newfile::replace_private(&path, &text)
+}
+
+/// One change of a space's config at a time, between processes as well as
+/// threads. The system releases the lock of a process that ended, however it
+/// ended; one that holds it and does not finish is an error, not a hang.
+fn lock_config(dir: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(dir.join(CONFIG_LOCK))?;
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another program is changing this space's settings",
+                ));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
 }
 
 /// Sets or removes the `sync` line.
@@ -226,6 +258,7 @@ pub fn set_backends(dir: &std::path::Path, lines: &[String]) -> io::Result<()> {
             "a model line has no control characters",
         ));
     }
+    let _lock = lock_config(dir)?;
     let path = dir.join(CONFIG_FILE);
     let old = fs::read_to_string(&path)?;
     let mut text = String::new();
@@ -252,12 +285,7 @@ pub fn set_backends(dir: &std::path::Path, lines: &[String]) -> io::Result<()> {
     if !put {
         write_all(&mut text);
     }
-    let tmp = dir.join(format!(
-        ".{CONFIG_FILE}.{:x}.tmp",
-        crate::time::random_u64()
-    ));
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, &path)
+    crate::newfile::replace_private(&path, &text)
 }
 
 /// Creates the space if it does not exist. Idempotent.
@@ -281,15 +309,14 @@ pub fn init_in(root: &std::path::Path, name: &str) -> io::Result<PathBuf> {
     restrict(root)?;
     restrict(&dir)?;
     let config = dir.join(CONFIG_FILE);
+    // Two first runs at once must agree on one machine id.
+    let _lock = lock_config(&dir)?;
     if !config.exists() {
         let body = format!(
             "version = 1\nmachine_id = {:016x}\n",
             crate::time::random_u64()
         );
-        let tmp = dir.join(".config.tmp");
-        fs::write(&tmp, body)?;
-        restrict(&tmp)?;
-        fs::rename(&tmp, &config)?;
+        crate::newfile::replace_private(&config, &body)?;
     }
     Ok(dir)
 }
@@ -310,7 +337,7 @@ fn restrict(_path: &std::path::Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_config, valid_name};
+    use super::{CONFIG_FILE, init_in, parse_config, set_backends, set_line, valid_name};
 
     #[test]
     fn config_lines() {
@@ -332,6 +359,43 @@ mod tests {
                 .deny_paths,
             ["C:\\Users\\me\\work", "D:\\nb*", "~/x"]
         );
+    }
+
+    #[test]
+    fn writers_at_once_lose_no_line_and_the_file_stays_private() {
+        let root = crate::newfile::scratch("space-writers");
+        let dir = init_in(&root, "personal").unwrap();
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                let dir = &dir;
+                scope.spawn(move || {
+                    for turn in 0..5 {
+                        set_line(dir, &format!("key{writer}-{turn}"), Some("v")).unwrap();
+                        set_backends(dir, &[format!("command m{writer}")]).unwrap();
+                    }
+                });
+            }
+        });
+        let text = std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap();
+        assert_eq!(text.matches("key").count(), 40, "{text}");
+        assert_eq!(text.matches("machine_id").count(), 1);
+        assert_eq!(text.matches("backend = ").count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(CONFIG_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // No temporary file is left behind.
+        let left = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(left, 0);
     }
 
     #[test]

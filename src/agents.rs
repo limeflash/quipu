@@ -327,7 +327,8 @@ fn read(path: &Path) -> String {
 /// parse (comments, trailing commas), so it is never written over.
 fn read_json(path: &Path) -> Result<Value, String> {
     match read_file(path)? {
-        Some(text) if !text.trim().is_empty() => json::parse(&text).map_err(|_| {
+        // Numbers as written: this value goes back into the person's file.
+        Some(text) if !text.trim().is_empty() => json::parse_keeping_numbers(&text).map_err(|_| {
             format!(
                 "{} is not JSON this program can read (comments or trailing commas?); nothing was changed",
                 path.display()
@@ -420,8 +421,43 @@ fn back_up(path: &Path, backups: &Path) -> io::Result<()> {
     new_private(&to)?.write_all(&bytes)
 }
 
+// ---- markers ----
+
+/// Whether `begin` and `end` come in pairs, one after the other. A stray or
+/// swapped marker would make the text between two unrelated ones look like
+/// the memory's, to be replaced or removed.
+fn paired(text: &str, begin: &str, end: &str) -> bool {
+    let mut marks: Vec<(usize, bool)> = text
+        .match_indices(begin)
+        .map(|(at, _)| (at, true))
+        .chain(text.match_indices(end).map(|(at, _)| (at, false)))
+        .collect();
+    marks.sort_unstable();
+    marks.len().is_multiple_of(2) && marks.iter().enumerate().all(|(i, m)| m.1 == (i % 2 == 0))
+}
+
+/// Refuses to edit a file whose markers are not in pairs.
+fn whole_markers(path: &Path, text: &str, begin: &str, end: &str) -> Result<(), String> {
+    if paired(text, begin, end) {
+        return Ok(());
+    }
+    Err(format!(
+        "{} has a stray or misplaced Quipu block marker ({begin} / {end}); fix it by hand first, nothing was changed",
+        path.display()
+    ))
+}
+
 // ---- the paragraph ----
 
+/// An instructions file that is about to be edited: empty when it does not
+/// exist, an error when it cannot be read or its markers are broken.
+fn read_instructions(path: &Path) -> Result<String, String> {
+    let text = read_file(path)?.unwrap_or_default();
+    whole_markers(path, &text, BEGIN, END)?;
+    Ok(text)
+}
+
+/// Expects markers in pairs ([`read_instructions`]).
 fn with_paragraph(text: &str) -> String {
     let block = format!("{BEGIN}\n{PARAGRAPH}{END}\n");
     match (text.find(BEGIN), text.find(END)) {
@@ -468,7 +504,7 @@ fn without_paragraph(text: &str) -> String {
 }
 
 fn has_paragraph(text: &str) -> bool {
-    matches!((text.find(BEGIN), text.find(END)), (Some(a), Some(b)) if a < b)
+    text.contains(BEGIN) && paired(text, BEGIN, END)
 }
 
 // ---- Claude Code ----
@@ -777,14 +813,7 @@ fn codex_span(text: &str) -> Option<(usize, usize)> {
 /// the end. `foreign` is a line that must not be outside the block (Quipu's
 /// server added by the agent's own command).
 fn with_block(path: &Path, config: &str, block: &str, foreign: &str) -> Result<String, String> {
-    if config.contains(CODEX_BEGIN) != config.contains(CODEX_END)
-        || (config.contains(CODEX_BEGIN) && codex_span(config).is_none())
-    {
-        return Err(format!(
-            "{} has only one of Quipu's two block markers; fix it by hand first, nothing was changed",
-            path.display()
-        ));
-    }
+    whole_markers(path, config, CODEX_BEGIN, CODEX_END)?;
     let outside = match codex_span(config) {
         Some((from, to)) => format!("{}{}", &config[..from], &config[to..]),
         None => config.to_string(),
@@ -898,7 +927,7 @@ pub fn install(
             // Every file is read before any is written: a broken one stops
             // the install with nothing half done.
             read_json(&roots.claude_json())?;
-            let text = read_file(&roots.claude_md())?.unwrap_or_default();
+            let text = read_instructions(&roots.claude_md())?;
             let mut settings = read_json(&roots.settings())?;
             back_up(&roots.settings(), backups).map_err(io)?;
             back_up(&roots.claude_md(), backups).map_err(io)?;
@@ -955,7 +984,7 @@ pub fn install(
         "opencode" => {
             let path = roots.opencode_config();
             let mut doc = read_json(&path)?;
-            let text = read_file(&roots.opencode_md())?.unwrap_or_default();
+            let text = read_instructions(&roots.opencode_md())?;
             let Value::Obj(members) = &mut doc else {
                 return Err("opencode.json is not a JSON object".into());
             };
@@ -1005,6 +1034,7 @@ pub fn install(
             back_up(&roots.codex_config(), backups).map_err(io)?;
             back_up(&roots.codex_md(), backups).map_err(io)?;
             let config = read_file(&roots.codex_config())?.unwrap_or_default();
+            let text = read_instructions(&roots.codex_md())?;
             let block = codex_block(&bin, space)?;
             let next = with_block(
                 &roots.codex_config(),
@@ -1013,15 +1043,15 @@ pub fn install(
                 "[mcp_servers.quipu]",
             )?;
             write_whole(&roots.codex_config(), &next).map_err(io)?;
-            let text = read_file(&roots.codex_md())?.unwrap_or_default();
             write_whole(&roots.codex_md(), &with_paragraph(&text)).map_err(io)?;
         }
         "vibe" => {
             let (hooks_block, mcp_block) = vibe_blocks(binary, space)?;
             let hooks = read_file(&roots.vibe_hooks())?.unwrap_or_default();
             let config = read_file(&roots.vibe_config())?.unwrap_or_default();
-            let text = read_file(&roots.vibe_md())?.unwrap_or_default();
+            let text = read_instructions(&roots.vibe_md())?;
             let hooks = with_block(&roots.vibe_hooks(), &hooks, &hooks_block, "name = \"quipu-")?;
+            whole_markers(&roots.vibe_config(), &config, CODEX_BEGIN, CODEX_END)?;
             let mut config = without_vibe_server(&config);
             if !config.is_empty() && !config.ends_with('\n') {
                 config.push('\n');
@@ -1042,26 +1072,36 @@ pub fn install(
     Ok(())
 }
 
-/// Takes the three things out; what was not the memory's stays.
+/// Takes the three things out; what was not the memory's stays. Success means
+/// they are gone: a file that is there but cannot be read or parsed is an
+/// error, found before anything is written.
 pub fn uninstall(agent: &str, roots: &Roots, backups: &Path) -> Result<(), String> {
     let io = |e: io::Error| e.to_string();
     match agent {
         "claude-code" => {
+            let mut settings = read_json(&roots.settings())?;
+            read_json(&roots.claude_json())?;
+            let text = read_instructions(&roots.claude_md())?;
             back_up(&roots.settings(), backups).map_err(io)?;
             back_up(&roots.claude_md(), backups).map_err(io)?;
-            if let Ok(mut settings) = json::parse(&read(&roots.settings())) {
-                if let Value::Obj(members) = &mut settings {
-                    for (key, value) in members.iter_mut() {
-                        if let (true, Value::Obj(hooks)) = (key == "hooks", value) {
-                            strip_hooks(hooks);
-                        }
-                    }
-                    members.retain(|(k, v)| {
-                        k != "hooks"
-                            || v.as_array().is_some()
-                            || !matches!(v, Value::Obj(o) if o.is_empty())
-                    });
+            let Value::Obj(members) = &mut settings else {
+                return Err("settings.json is not a JSON object; nothing was changed".into());
+            };
+            let mut removed = 0;
+            for (key, value) in members.iter_mut() {
+                if key != "hooks" {
+                    continue;
                 }
+                let Value::Obj(hooks) = value else {
+                    return Err(
+                        "hooks in settings.json is not an object; nothing was changed".into(),
+                    );
+                };
+                removed += strip_hooks(hooks);
+            }
+            if removed > 0 {
+                members
+                    .retain(|(k, v)| k != "hooks" || !matches!(v, Value::Obj(o) if o.is_empty()));
                 write_whole(
                     &roots.settings(),
                     &(json::to_string_pretty(&settings) + "\n"),
@@ -1074,7 +1114,6 @@ pub fn uninstall(agent: &str, roots: &Roots, backups: &Path) -> Result<(), Strin
             {
                 edit_claude_json(roots, None, backups)?;
             }
-            let text = read(&roots.claude_md());
             if has_paragraph(&text) {
                 write_whole(&roots.claude_md(), &without_paragraph(&text)).map_err(io)?;
             }
@@ -1082,7 +1121,7 @@ pub fn uninstall(agent: &str, roots: &Roots, backups: &Path) -> Result<(), Strin
         "opencode" => {
             let path = roots.opencode_config();
             let mut doc = read_json(&path)?;
-            let text = read_file(&roots.opencode_md())?.unwrap_or_default();
+            let text = read_instructions(&roots.opencode_md())?;
             let Value::Obj(members) = &mut doc else {
                 return Err("opencode.json is not a JSON object".into());
             };
@@ -1119,30 +1158,35 @@ pub fn uninstall(agent: &str, roots: &Roots, backups: &Path) -> Result<(), Strin
             }
         }
         "codex" => {
+            let config = read_file(&roots.codex_config())?.unwrap_or_default();
+            whole_markers(&roots.codex_config(), &config, CODEX_BEGIN, CODEX_END)?;
+            let text = read_instructions(&roots.codex_md())?;
             back_up(&roots.codex_config(), backups).map_err(io)?;
             back_up(&roots.codex_md(), backups).map_err(io)?;
-            let config = read(&roots.codex_config());
             if let Some(next) = without_block(&config) {
                 write_whole(&roots.codex_config(), &next).map_err(io)?;
             }
-            let text = read(&roots.codex_md());
             if has_paragraph(&text) {
                 write_whole(&roots.codex_md(), &without_paragraph(&text)).map_err(io)?;
             }
         }
         "vibe" => {
+            let hooks = read_file(&roots.vibe_hooks())?.unwrap_or_default();
+            whole_markers(&roots.vibe_hooks(), &hooks, CODEX_BEGIN, CODEX_END)?;
+            let config = read_file(&roots.vibe_config())?.unwrap_or_default();
+            // Installs made before the server was found by name marked it.
+            whole_markers(&roots.vibe_config(), &config, CODEX_BEGIN, CODEX_END)?;
+            let text = read_instructions(&roots.vibe_md())?;
             for file in [&roots.vibe_hooks(), &roots.vibe_config(), &roots.vibe_md()] {
                 back_up(file, backups).map_err(io)?;
             }
-            if let Some(next) = without_block(&read(&roots.vibe_hooks())) {
+            if let Some(next) = without_block(&hooks) {
                 write_whole(&roots.vibe_hooks(), &next).map_err(io)?;
             }
-            let config = read(&roots.vibe_config());
             let next = without_vibe_server(&config);
             if next != config {
                 write_whole(&roots.vibe_config(), &next).map_err(io)?;
             }
-            let text = read(&roots.vibe_md());
             if has_paragraph(&text) {
                 write_whole(&roots.vibe_md(), &without_paragraph(&text)).map_err(io)?;
             }
@@ -1649,6 +1693,132 @@ command = \"true\"
         assert_eq!(fs::read_to_string(roots.codex_md()).unwrap(), "Be brief.\n");
         assert!(!standing("codex", &roots).any());
         assert!(codex_spaces(&roots).is_empty());
+    }
+
+    #[test]
+    fn a_stray_marker_in_the_instructions_file_costs_no_text() {
+        let bin = Path::new("/opt/q/quipu");
+        let broken = [
+            format!("Keep this.\n{BEGIN}\nMy own notes.\n"),
+            format!("Keep this.\n{END}\nMy own notes.\n"),
+            format!("{END}\nMy own notes.\n{BEGIN}\n"),
+            format!("{BEGIN}\nMy own notes.\n{BEGIN}\nours\n{END}\n"),
+        ];
+        for (at, (agent, _, _)) in AGENTS.iter().enumerate() {
+            let (roots, backups) = home(&format!("agents-stray-{at}"));
+            let md = match *agent {
+                "claude-code" => roots.claude_md(),
+                "codex" => roots.codex_md(),
+                "opencode" => roots.opencode_md(),
+                _ => roots.vibe_md(),
+            };
+            fs::create_dir_all(md.parent().unwrap()).unwrap();
+            for text in &broken {
+                fs::write(&md, text).unwrap();
+                for result in [
+                    install(agent, &roots, bin, "personal", &backups),
+                    uninstall(agent, &roots, &backups),
+                ] {
+                    let err = result.expect_err(agent);
+                    assert!(err.contains("marker"), "{err}");
+                    assert_eq!(&fs::read_to_string(&md).unwrap(), text, "{agent}");
+                }
+                // Nothing else was written either.
+                assert!(!standing(agent, &roots).any(), "{agent}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stray_marker_in_a_config_block_costs_no_text_either() {
+        let (roots, backups) = home("agents-stray-block");
+        let bin = Path::new("/opt/q/quipu");
+        fs::create_dir_all(roots.codex_config().parent().unwrap()).unwrap();
+        let text = format!("{CODEX_BEGIN}\nmodel = \"x\"\n{CODEX_BEGIN}\n{CODEX_END}\n");
+        fs::write(roots.codex_config(), &text).unwrap();
+        assert!(install("codex", &roots, bin, "personal", &backups).is_err());
+        assert!(uninstall("codex", &roots, &backups).is_err());
+        assert_eq!(fs::read_to_string(roots.codex_config()).unwrap(), text);
+    }
+
+    #[test]
+    fn uninstall_does_not_report_success_over_a_file_it_could_not_read() {
+        let utf16 = [0xFF, 0xFE, b'{', 0, b'}', 0];
+        let (roots, backups) = home("agents-uninstall-unreadable");
+        // Nothing there at all is nothing to remove, not an error.
+        for (agent, _, _) in AGENTS {
+            uninstall(agent, &roots, &backups).unwrap();
+        }
+        assert!(!roots.settings().exists() && !roots.claude_json().exists());
+
+        fs::create_dir_all(roots.settings().parent().unwrap()).unwrap();
+        for broken in [&utf16[..], b"{broken"] {
+            fs::write(roots.settings(), broken).unwrap();
+            assert!(uninstall("claude-code", &roots, &backups).is_err());
+            assert_eq!(fs::read(roots.settings()).unwrap(), broken);
+        }
+        fs::remove_file(roots.settings()).unwrap();
+        fs::write(roots.claude_json(), "{broken").unwrap();
+        assert!(uninstall("claude-code", &roots, &backups).is_err());
+        assert_eq!(fs::read_to_string(roots.claude_json()).unwrap(), "{broken");
+
+        for (agent, file) in [
+            ("codex", roots.codex_config()),
+            ("vibe", roots.vibe_hooks()),
+            ("vibe", roots.vibe_config()),
+        ] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, utf16).unwrap();
+            assert!(uninstall(agent, &roots, &backups).is_err(), "{agent}");
+            assert_eq!(fs::read(&file).unwrap(), utf16);
+            fs::remove_file(&file).unwrap();
+        }
+    }
+
+    #[test]
+    fn numbers_in_a_persons_settings_are_written_back_as_they_were() {
+        let (roots, backups) = home("agents-numbers");
+        let bin = Path::new("/opt/q/quipu");
+        let numbers = [
+            "9007199254740993",
+            "123456789012345678901234567890",
+            "1e999",
+            "1.0",
+            "-0",
+            "2.50E+3",
+        ];
+        let own = format!("{{\"mine\": [{}]}}", numbers.join(", "));
+        let kept = |path: PathBuf| {
+            let text = fs::read_to_string(&path).unwrap();
+            for number in numbers {
+                assert!(
+                    text.contains(&format!(" {number},\n"))
+                        || text.contains(&format!(" {number}\n")),
+                    "{number} in {text}"
+                );
+            }
+        };
+        fs::create_dir_all(roots.settings().parent().unwrap()).unwrap();
+        fs::create_dir_all(roots.opencode_config().parent().unwrap()).unwrap();
+        for path in [
+            roots.settings(),
+            roots.claude_json(),
+            roots.opencode_config(),
+        ] {
+            fs::write(path, &own).unwrap();
+        }
+        for agent in ["claude-code", "opencode"] {
+            install(agent, &roots, bin, "personal", &backups).unwrap();
+        }
+        kept(roots.settings());
+        kept(roots.claude_json());
+        kept(roots.opencode_config());
+        for agent in ["claude-code", "opencode"] {
+            uninstall(agent, &roots, &backups).unwrap();
+        }
+        kept(roots.settings());
+        kept(roots.claude_json());
+        kept(roots.opencode_config());
     }
 
     #[test]

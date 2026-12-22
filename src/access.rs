@@ -221,7 +221,11 @@ fn save(space_dir: &Path, state: &State) {
 /// Notes that `name` cannot answer, as of `now`.
 pub fn record(space_dir: &Path, name: &str, lock: Lock, said: &str, source: Source, now: u64) {
     let mut state = load(space_dir);
-    let said: String = said.trim().chars().take(200).collect();
+    // Cut before shortening: half a secret would pass the rules.
+    let said: String = crate::redact::redact(said.trim())
+        .chars()
+        .take(200)
+        .collect();
     state.locked.insert(
         name.to_string(),
         Locked {
@@ -375,6 +379,20 @@ mod tests {
         assert_eq!(l.said, "OAuth token revoked");
         clear(&s, "claude:x");
         assert_eq!(known(&s, "claude:x"), None);
+    }
+
+    #[test]
+    fn a_secret_a_provider_echoes_is_not_written_down() {
+        let s = space();
+        // It straddles the 200 characters that are kept.
+        let said = format!(
+            "(401) {} sk-proj-abcdefghijklmnopqrstuvwxyz012345",
+            "x".repeat(170)
+        );
+        record(&s, "claude:m", Lock::Key, &said, Source::Call, 100);
+        let written = fs::read_to_string(path(&s)).unwrap();
+        assert!(!written.contains("sk-proj-"), "{written}");
+        assert!(written.contains("(401)"), "{written}");
     }
 
     #[test]

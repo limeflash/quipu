@@ -67,9 +67,11 @@ pub struct Failure {
 impl Failure {
     fn new(class: Class, message: impl Into<String>) -> Failure {
         let message: String = message.into();
+        // A provider may quote what it was sent, and this text is written
+        // down. Cut before shortening: half a secret would pass the rules.
         Failure {
             class,
-            message: message.chars().take(300).collect(),
+            message: crate::redact::redact(&message).chars().take(300).collect(),
         }
     }
 }
@@ -598,7 +600,9 @@ pub struct Standing {
 }
 
 /// Runs a program with `input` on its stdin and a time limit. Returns the
-/// exit code (`None` if it was killed), stdout and stderr.
+/// exit code (`None` if it was killed), stdout and stderr. A provider key
+/// given in `input` (a `curl` config) is cut out of both, so that a service
+/// quoting it cannot get it written down.
 pub(crate) fn run(
     mut command: Command,
     input: &[u8],
@@ -624,13 +628,13 @@ pub(crate) fn run(
     }
     let mut child = command.spawn()?;
     let mut stdin = child.stdin.take();
-    let input = input.to_vec();
+    let written = input.to_vec();
     // Each pipe gets its own thread so a full pipe cannot stall the child.
     // None of them is joined: a pipe can stay open in a grandchild long
     // after the child is gone, and waiting for it would hang the drain.
     std::thread::spawn(move || {
         if let Some(mut pipe) = stdin.take() {
-            let _ = pipe.write_all(&input);
+            let _ = pipe.write_all(&written);
         }
     });
     let read = |pipe: Option<Box<dyn Read + Send>>| {
@@ -672,7 +676,25 @@ pub(crate) fn run(
     // reader that is still waiting after this is waiting on someone else.
     let text =
         |pipe: std::sync::mpsc::Receiver<String>| pipe.recv_timeout(PIPE_GRACE).unwrap_or_default();
-    Ok((code, text(out), text(err)))
+    let key = bearer_key(input);
+    let cut = |text: String| match key {
+        Some(key) => text.replace(key, "[key]"),
+        None => text,
+    };
+    Ok((code, cut(text(out)), cut(text(err))))
+}
+
+/// The key of a `curl` config's bearer header, as `post_json` and the second
+/// opinion write it.
+fn bearer_key(config: &[u8]) -> Option<&str> {
+    std::str::from_utf8(config)
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("header = \"Authorization: Bearer ")?
+                .strip_suffix('"')
+        })
+        .filter(|key| key.len() >= 8)
 }
 
 /// The most that is read from a child: no reply is near this, and a child
@@ -1303,8 +1325,12 @@ impl Backend for Claude {
                 .as_ref()
                 .and_then(|v| v.str_at("result"))
                 .unwrap_or(out.trim());
-            let message = format!("{said} {}", err.trim());
-            return Err(Failure::new(classify(&message), message.trim()));
+            let mut message = format!("{said} {}", err.trim());
+            let class = classify(&message);
+            if let Some(token) = &self.token {
+                message = message.replace(token.as_str(), "[key]");
+            }
+            return Err(Failure::new(class, message.trim()));
         }
         let Some(reply) = parsed else {
             return Err(Failure::new(Class::Output, "claude printed no JSON"));
@@ -1342,8 +1368,52 @@ impl Claude {
     }
 }
 
-/// A Codex subscription through `codex exec`, read-only and without the
-/// user's configuration or hooks.
+/// Codex's features that give a model something to act with: a shell, files,
+/// a browser, other agents. The writer answers from what it is sent and needs
+/// none of them.
+const CODEX_OFF: [&str; 20] = [
+    "shell_tool",
+    "unified_exec",
+    "code_mode",
+    "view_image",
+    "apps",
+    "plugins",
+    "remote_plugin",
+    "browser_use",
+    "browser_use_external",
+    "computer_use",
+    "in_app_browser",
+    "image_generation",
+    "multi_agent",
+    "multi_agent_v2",
+    "goals",
+    "tool_suggest",
+    "hooks",
+    "skill_mcp_dependency_install",
+    "sleep_tool",
+    "memories",
+];
+/// Listing features and printing help are local and quick.
+const CODEX_ASK_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Whether an inherited variable is kept from codex: another program's
+/// session, or somebody's secret. Its own sign-in (the files under
+/// `CODEX_HOME`, `OPENAI_…`) is left to it.
+fn kept_from_codex(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    if name == "CODEX_HOME" || name.starts_with("OPENAI_") {
+        return false;
+    }
+    ["CODEX_", "ANTHROPIC_", "CLAUDE"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        || ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
+            .iter()
+            .any(|word| name.contains(word))
+}
+
+/// A Codex subscription through `codex exec`, read-only, with its tools
+/// switched off and without the user's configuration or hooks.
 pub struct Codex {
     name: String,
     model: String,
@@ -1352,6 +1422,68 @@ pub struct Codex {
     work_dir: PathBuf,
     /// How to start it: see [`launch`].
     program: Launch,
+    /// What [`Codex::tools_off`] found, asked once.
+    off: std::sync::OnceLock<Vec<String>>,
+}
+
+impl Codex {
+    fn environment(&self, command: &mut Command) {
+        for (name, _) in std::env::vars_os() {
+            if kept_from_codex(&name.to_string_lossy()) {
+                command.env_remove(&name);
+            }
+        }
+        mark_internal(command);
+    }
+
+    /// The arguments that switch its tools off, as far as this codex knows
+    /// them: a feature name or an option it does not know ends a run, so
+    /// each is asked about first. A codex that cannot list its features has
+    /// none to name.
+    fn tools_off(&self) -> Result<Vec<String>, Failure> {
+        if let Some(off) = self.off.get() {
+            return Ok(off.clone());
+        }
+        // An empty home for the questions: the person's configuration must
+        // not decide whether they are answered.
+        let home = self.work_dir.join("ask");
+        fs::create_dir_all(&home).map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
+        let ask = |args: &[&str]| -> Result<Option<String>, Failure> {
+            let mut command = self.program.command();
+            command.current_dir(&home).args(args);
+            self.environment(&mut command);
+            command.env("CODEX_HOME", &home);
+            let (code, out, _) = run(command, b"", CODEX_ASK_TIMEOUT)
+                .map_err(|e| cannot_start(&self.program.program, &e))?;
+            match code {
+                // Better no answer now than a run with tools on.
+                None => Err(Failure::new(Class::Transient, "codex timed out")),
+                Some(0) => Ok(Some(out)),
+                Some(_) => Ok(None),
+            }
+        };
+        // Web search is a setting, not a feature.
+        const NO_SEARCH: &str = "web_search=disabled";
+        let mut off = Vec::new();
+        let listed = match ask(&["-c", NO_SEARCH, "features", "list"])? {
+            Some(list) => {
+                off.extend(["-c".to_string(), NO_SEARCH.to_string()]);
+                Some(list)
+            }
+            None => ask(&["features", "list"])?,
+        };
+        for line in listed.unwrap_or_default().lines() {
+            if let Some(name) = line.split_whitespace().next()
+                && CODEX_OFF.contains(&name)
+            {
+                off.extend(["--disable".to_string(), name.to_string()]);
+            }
+        }
+        if ask(&["exec", "--help"])?.is_some_and(|help| help.contains("--no-subagents")) {
+            off.push("--no-subagents".to_string());
+        }
+        Ok(self.off.get_or_init(|| off).clone())
+    }
 }
 
 impl Backend for Codex {
@@ -1383,8 +1515,7 @@ impl Backend for Codex {
         command
             .current_dir(&self.work_dir)
             .args(["login", "status"]);
-        scrub_env(&mut command, &["CODEX_"], &["CODEX_HOME"]);
-        mark_internal(&mut command);
+        self.environment(&mut command);
         let (code, out, err) = run(command, b"", SIGN_IN_TIMEOUT).ok()?;
         let said = format!("{out} {err}").to_lowercase();
         match code {
@@ -1413,6 +1544,7 @@ impl Backend for Codex {
             "read-only",
             "--skip-git-repo-check",
         ]);
+        command.args(self.tools_off()?);
         if !self.effort.is_empty() {
             command.args(["-c", &format!("model_reasoning_effort={}", self.effort)]);
         }
@@ -1424,8 +1556,7 @@ impl Backend for Codex {
             // Events as JSON lines on stdout: the only place usage is reported.
             .arg("--json")
             .arg("-");
-        scrub_env(&mut command, &["CODEX_"], &["CODEX_HOME"]);
-        mark_internal(&mut command);
+        self.environment(&mut command);
         let input = format!("{system}\n\n{user}");
         let result = run(command, input.as_bytes(), CALL_TIMEOUT);
         let text = fs::read_to_string(&reply_file).unwrap_or_default();
@@ -1607,6 +1738,7 @@ pub fn from_config_with(
                 hourly,
                 work_dir: space_dir.join("state/codex-work"),
                 program: launch("codex", option("program")),
+                off: std::sync::OnceLock::new(),
             })),
             "command" => backends.push(Box::new(Program {
                 name,
@@ -1957,6 +2089,142 @@ pub mod tests {
         );
         assert_eq!(problems.len(), 2, "{problems:?}");
         fs::remove_dir_all(&space).unwrap();
+    }
+
+    /// A stand-in for an agent's program: a shell script.
+    #[cfg(unix)]
+    fn stand_in(dir: &Path, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("agent.sh");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_in_an_error_is_cut_before_it_is_written_anywhere() {
+        let space = temp_space();
+        // The token is echoed back where the 300 characters that are kept end,
+        // so cutting after shortening would leave the start of it.
+        let program = stand_in(
+            &space,
+            "cat >/dev/null\nprintf '%0230d 401 unauthorized sk-proj-abcdefghijklmnopqrstuvwxyz012345 %s' 0 \"$CLAUDE_CODE_OAUTH_TOKEN\" >&2\nexit 1",
+        );
+        let lines = [format!("claude m program={program}")];
+        let (chain, _) = from_config_with(&lines, &space, &|_| Some("acme-token-ABCDEFGH".into()));
+        let why = chain.complete("s", "u", 1000, &ok).unwrap_err().why;
+        let probed = chain.probe(&|_| Ok(()))[0].1.clone().unwrap_err();
+        let mut seen = vec![why, probed];
+        for file in [STATE_FILE, "state/access.json"] {
+            seen.push(fs::read_to_string(space.join(file)).unwrap());
+        }
+        for text in &seen {
+            assert!(!text.contains("acme-token"), "{text}");
+            assert!(!text.contains("sk-proj-abc"), "{text}");
+        }
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_is_started_with_every_tool_it_knows_switched_off() {
+        let space = temp_space();
+        let seen = space.join("seen");
+        // Like codex: an unknown feature name ends the run.
+        let program = stand_in(
+            &space,
+            &format!(
+                "case \"$*\" in\n*'features list') printf 'shell_tool  stable  true\\nunified_exec  stable  true\\nview_image  stable  true\\n'; exit 0;;\n*--help) echo '      --no-subagents'; exit 0;;\nesac\ncat >/dev/null\necho \"$*\" > '{}'\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && echo '{{}}' > \"$2\"; shift; done",
+                seen.display()
+            ),
+        );
+        let lines = [format!("codex m program={program}")];
+        let (chain, _) = from_config_with(&lines, &space, &|_| None);
+        assert!(chain.probe(&|_| Ok(()))[0].1.is_ok());
+        let args = fs::read_to_string(&seen).unwrap();
+        for wanted in [
+            "--disable shell_tool",
+            "--disable unified_exec",
+            "--disable view_image",
+            "--no-subagents",
+            "-c web_search=disabled",
+            "-s read-only",
+            "--ignore-user-config",
+        ] {
+            assert!(args.contains(wanted), "{wanted} in {args}");
+        }
+        assert!(!args.contains("--disable apps"), "{args}");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_key_given_to_a_program_does_not_come_back_from_it() {
+        // `curl` is given the key this way; a service's error may quote it.
+        let echo = if cfg!(windows) {
+            let mut findstr = Command::new("findstr");
+            findstr.arg("^");
+            findstr
+        } else {
+            Command::new("cat")
+        };
+        let config =
+            "header = \"Authorization: Bearer acme-opaque-0000\"\nbad key acme-opaque-0000\n";
+        let (_, out, _) = run(echo, config.as_bytes(), Duration::from_secs(10)).unwrap();
+        assert!(!out.contains("acme-opaque"), "{out}");
+        assert!(out.contains("bad key [key]"), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_that_knows_none_of_the_switches_is_still_called() {
+        let space = temp_space();
+        // Like an old codex: it ends with an error on anything it is not told.
+        let program = stand_in(
+            &space,
+            "case \"$*\" in\n*features*|*--help|*--disable*|*--no-subagents*|*web_search*) echo 'error: unexpected argument' >&2; exit 2;;\nesac\ncat >/dev/null\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && echo '{}' > \"$2\"; shift; done",
+        );
+        let lines = [format!("codex m program={program}")];
+        let (chain, _) = from_config_with(&lines, &space, &|_| None);
+        let probed = &chain.probe(&|_| Ok(()))[0].1;
+        assert!(probed.is_ok(), "{probed:?}");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn codex_is_not_handed_other_peoples_secrets() {
+        for gone in [
+            "OLLAMA_API_KEY",
+            "OPENCODE_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "QUIPU_CLAUDE_TOKEN",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_SANDBOX",
+            "GH_TOKEN",
+            "AWS_SECRET_ACCESS_KEY",
+            "PGPASSWORD",
+        ] {
+            assert!(kept_from_codex(gone), "{gone}");
+        }
+        for needed in [
+            "HOME",
+            "PATH",
+            "PWD",
+            "CODEX_HOME",
+            "OPENAI_API_KEY",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "SystemRoot",
+            "ComSpec",
+            "PATHEXT",
+            "TEMP",
+            "HTTPS_PROXY",
+            "SSL_CERT_FILE",
+        ] {
+            assert!(!kept_from_codex(needed), "{needed}");
+        }
     }
 
     #[test]
