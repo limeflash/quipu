@@ -1438,7 +1438,7 @@ pub(crate) mod tests {
             "",
             "",
             BucketKeys::new("AKIDEXAMPLE", SECRET).unwrap(),
-            &newfile::scratch("папка-Евгений").join("tmp"),
+            &newfile::scratch("папка-проекта").join("tmp"),
         )
         .unwrap();
         let name = format!("{SPACE}/00000000000000aa/0000000000000001.pack");
