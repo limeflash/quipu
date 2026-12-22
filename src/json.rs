@@ -11,6 +11,9 @@ pub enum Value {
     Null,
     Bool(bool),
     Num(f64),
+    /// A number as it was written, only from [`parse_keeping_numbers`]; it is
+    /// written back the same.
+    Raw(String),
     Str(String),
     Arr(Vec<Value>),
     /// Key order is kept; lookups are linear, which is fine for small objects.
@@ -69,10 +72,22 @@ pub fn text_of(bytes: &[u8]) -> Option<&str> {
 }
 
 pub fn parse(text: &str) -> Result<Value, Error> {
+    parse_as(text, false)
+}
+
+/// [`parse`] for a file of someone else's that is written back: every number
+/// is a [`Value::Raw`], since an `f64` would change a large integer, `1e999`
+/// or `1.0`.
+pub fn parse_keeping_numbers(text: &str) -> Result<Value, Error> {
+    parse_as(text, true)
+}
+
+fn parse_as(text: &str, keep_numbers: bool) -> Result<Value, Error> {
     let mut p = Parser {
         text,
         bytes: text.as_bytes(),
         pos: 0,
+        keep_numbers,
     };
     p.skip_ws();
     let value = p.value(0)?;
@@ -87,6 +102,7 @@ struct Parser<'a> {
     text: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    keep_numbers: bool,
 }
 
 impl Parser<'_> {
@@ -159,6 +175,9 @@ impl Parser<'_> {
             if !digits(self) {
                 return Err(self.err("invalid number"));
             }
+        }
+        if self.keep_numbers {
+            return Ok(Value::Raw(self.text[start..self.pos].to_string()));
         }
         self.text[start..self.pos]
             .parse::<f64>()
@@ -384,6 +403,7 @@ pub fn write(value: &Value, out: &mut String) {
                 out.push_str(&format!("{n}"));
             }
         }
+        Value::Raw(number) => out.push_str(number),
         Value::Str(s) => write_str(s, out),
         Value::Arr(items) => {
             out.push('[');
@@ -463,6 +483,14 @@ mod tests {
         let v = parse(src).unwrap();
         assert_eq!(v.get("b").unwrap().str_at("c"), Some("x\ny"));
         assert_eq!(parse(&to_string(&v)).unwrap(), v);
+    }
+
+    #[test]
+    fn numbers_can_be_kept_as_written() {
+        let src = "[9007199254740993,1e999,1.0,-0,2.50E+3]";
+        assert_eq!(to_string(&parse_keeping_numbers(src).unwrap()), src);
+        assert!(parse_keeping_numbers("[1.]").is_err());
+        assert_eq!(parse("[1.0]").unwrap(), Value::Arr(vec![Value::Num(1.0)]));
     }
 
     #[test]
