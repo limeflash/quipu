@@ -248,18 +248,26 @@ fn remind_once(args: &[String]) -> Option<String> {
         return None;
     }
     let payload = json::parse(json::text_of(&raw)?).ok()?;
+    remind_for(&dir, &config, &payload)
+}
+
+fn remind_for(dir: &Path, config: &space::Config, payload: &Value) -> Option<String> {
     if !about_earlier(payload.str_at("prompt")?) {
         return None;
     }
-    // A refused repository gets nothing from this space, not even a hint.
+    // A refused repository gets nothing from this space, not even a hint,
+    // and neither does a session that has touched one.
     let cwd = Path::new(payload.str_at("cwd")?);
-    if project::fenced(cwd, &config.deny_remotes, &config.deny_paths) {
+    let session = payload.str_at("session_id").unwrap_or("");
+    if project::fenced(cwd, &config.deny_remotes, &config.deny_paths)
+        || crate::hook::session_denied(dir, session, config)
+    {
         return None;
     }
     let Key::Remote(project) = project::key_for(cwd) else {
         return None;
     };
-    if Index::open(&dir)
+    if Index::open(dir)
         .ok()?
         .by_project(&project, 1)
         .ok()?
@@ -267,7 +275,7 @@ fn remind_once(args: &[String]) -> Option<String> {
     {
         return None;
     }
-    log(&dir, payload.str_at("session_id").unwrap_or(""));
+    log(dir, session);
     Some(answer())
 }
 
@@ -341,6 +349,49 @@ mod tests {
         ] {
             assert!(!about_earlier(p), "{p}");
         }
+    }
+
+    #[test]
+    fn a_marked_session_gets_no_hint() {
+        let base = crate::newfile::scratch("remind-denied");
+        let dir = space::init_in(&base.join("home"), "personal").unwrap();
+        let repo = base.join("mine");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(
+            repo.join(".git/config"),
+            "[remote \"origin\"]\n\turl = git@github.com:me/mine.git\n",
+        )
+        .unwrap();
+        let record = crate::record::Version {
+            id: 1,
+            hlc: 1,
+            machine: 1,
+            kind: "decision".into(),
+            project: "github.com/me/mine".into(),
+            title: "t".into(),
+            ..Default::default()
+        };
+        crate::log::append(&dir, 1, &[record]).unwrap();
+        let file = dir.join(space::CONFIG_FILE);
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str(&format!("deny_paths = {}\n", base.join("work").display()));
+        std::fs::write(&file, text).unwrap();
+        let config = space::read_config(&dir).unwrap();
+        let payload = |session: &str| {
+            Value::Obj(vec![
+                ("session_id".into(), Value::Str(session.into())),
+                (
+                    "cwd".into(),
+                    Value::Str(repo.to_string_lossy().into_owned()),
+                ),
+                ("prompt".into(), Value::Str("why did it break?".into())),
+            ])
+        };
+        let denied = dir.join(crate::hook::DENIED_DIR);
+        std::fs::create_dir_all(&denied).unwrap();
+        std::fs::write(denied.join("marked"), "").unwrap();
+        assert!(remind_for(&dir, &config, &payload("clean")).is_some());
+        assert_eq!(remind_for(&dir, &config, &payload("marked")), None);
     }
 
     #[test]

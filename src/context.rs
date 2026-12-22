@@ -329,13 +329,21 @@ fn block(args: &[String]) -> Option<String> {
         .read_to_end(&mut raw)
         .ok()?;
     let payload = json::parse(json::text_of(&raw)?).ok()?;
+    block_for(&space_dir, name, &payload)
+}
+
+fn block_for(space_dir: &Path, name: &str, payload: &Value) -> Option<String> {
     // Outside a repository there is no project memory to show, but what is
     // known about the user still holds.
     // A repository this space refuses gets nothing from it either: what a
-    // personal space remembers is not for a work session to read.
+    // personal space remembers is not for a work session to read. Nor does a
+    // session that has touched one, wherever it is now (resume, compaction).
     let cwd = Path::new(payload.str_at("cwd")?);
-    let config = space::read_config(&space_dir).ok()?;
-    if project::fenced(cwd, &config.deny_remotes, &config.deny_paths) {
+    let config = space::read_config(space_dir).ok()?;
+    let session = payload.str_at("session_id").unwrap_or("");
+    if project::fenced(cwd, &config.deny_remotes, &config.deny_paths)
+        || crate::hook::session_denied(space_dir, session, &config)
+    {
         return None;
     }
     let project = match project::key_for(cwd) {
@@ -343,7 +351,7 @@ fn block(args: &[String]) -> Option<String> {
         _ => String::new(),
     };
 
-    let index = Index::open(&space_dir).ok()?;
+    let index = Index::open(space_dir).ok()?;
     let mut records = if project.is_empty() {
         Vec::new()
     } else {
@@ -372,7 +380,7 @@ fn block(args: &[String]) -> Option<String> {
         &records,
         &about_user,
         &|id| superseded.contains_key(&id),
-        health(&space_dir, name).as_deref(),
+        health(space_dir, name).as_deref(),
         now,
     )
 }
@@ -465,6 +473,38 @@ mod tests {
 
     fn never(_: u128) -> bool {
         false
+    }
+
+    #[test]
+    fn a_session_that_touched_a_refused_repository_gets_nothing() {
+        let base = crate::newfile::scratch("context-denied");
+        let dir = space::init_in(&base.join("home"), "personal").unwrap();
+        let about_user = Version {
+            project: crate::record::USER_SCOPE.into(),
+            ..record(1, "preference", "captured", "Likes tabs", 60)
+        };
+        crate::log::append(&dir, 1, &[about_user]).unwrap();
+        let config = dir.join("config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!("deny_paths = {}\n", base.join("work").display()));
+        std::fs::write(&config, text).unwrap();
+        // The session is in an ordinary folder now; the hook has marked it.
+        let payload = |session: &str| {
+            Value::Obj(vec![
+                ("session_id".into(), Value::Str(session.into())),
+                (
+                    "cwd".into(),
+                    Value::Str(base.to_string_lossy().into_owned()),
+                ),
+                ("source".into(), Value::Str("compact".into())),
+            ])
+        };
+        let denied = dir.join(crate::hook::DENIED_DIR);
+        std::fs::create_dir_all(&denied).unwrap();
+        std::fs::write(denied.join("marked-one"), "").unwrap();
+        let block = block_for(&dir, "personal", &payload("clean-one")).unwrap();
+        assert!(block.contains("Likes tabs"), "{block}");
+        assert_eq!(block_for(&dir, "personal", &payload("marked-one")), None);
     }
 
     #[test]

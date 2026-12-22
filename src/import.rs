@@ -12,8 +12,11 @@
 //! the folders its sessions ran in (when they still exist), then by a map
 //! file (`old-name = host/owner/repo`), and otherwise it is kept under
 //! `local/<old-name>`: searchable from everywhere, never synced.
+//!
+//! The space's `deny_remotes` and `deny_paths` hold here too: what they
+//! refuse is left out, not filed elsewhere.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -124,6 +127,41 @@ fn projects(
         .collect()
 }
 
+/// What the space refuses in an export: whole old projects, when one of their
+/// own folders or their repository is refused, and single sessions that ran in
+/// a refused folder.
+fn refusals<'a>(
+    sessions: &'a [Value],
+    keys: &BTreeMap<String, (String, &'static str)>,
+    remotes: &[String],
+    paths: &[String],
+) -> (HashSet<String>, HashSet<&'a str>) {
+    let mut names: HashSet<String> = keys
+        .iter()
+        .filter(|(_, (key, _))| remotes.iter().any(|p| project::matches(p, key)))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let mut ids = HashSet::new();
+    for session in sessions {
+        let Some(dir) = session.str_at("directory").map(Path::new) else {
+            continue;
+        };
+        // A relative folder would be read from wherever this runs.
+        if !dir.is_absolute() || !project::fenced(dir, remotes, paths) {
+            continue;
+        }
+        if let Some(id) = session.str_at("id") {
+            ids.insert(id);
+        }
+        if let (Some(name), Some(folder)) = (session.str_at("project"), dir.file_name())
+            && folder.to_string_lossy().to_lowercase() == name.to_lowercase()
+        {
+            names.insert(name.to_string());
+        }
+    }
+    (names, ids)
+}
+
 pub fn run(args: &[String]) -> i32 {
     let Some(args) = parse(args) else {
         return fail("a flag is missing its value");
@@ -147,9 +185,9 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
-    let machine = space::read_config(dir)
-        .map_err(|e| format!("the space's config cannot be read: {e}"))?
-        .machine_id;
+    let config =
+        space::read_config(dir).map_err(|e| format!("the space's config cannot be read: {e}"))?;
+    let machine = config.machine_id;
     if machine == 0 {
         return Err("the space's config has no machine_id".into());
     }
@@ -173,10 +211,31 @@ fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
         .collect();
     names.sort();
     names.dedup();
-    let keys = projects(sessions, &names, &map);
+    let mut keys = projects(sessions, &names, &map);
+
+    let (denied_names, denied_sessions) =
+        refusals(sessions, &keys, &config.deny_remotes, &config.deny_paths);
+    let total = observations.len();
+    let observations: Vec<&Value> = observations
+        .iter()
+        .filter(|o| {
+            !o.str_at("project")
+                .is_some_and(|name| denied_names.contains(name))
+                && !o
+                    .str_at("session_id")
+                    .is_some_and(|id| denied_sessions.contains(id))
+        })
+        .collect();
+    names.retain(|name| {
+        observations
+            .iter()
+            .any(|o| o.str_at("project") == Some(name))
+    });
+    keys.retain(|name, _| names.contains(name));
+    let left_out = total - observations.len();
 
     let mut counts: BTreeMap<&String, usize> = BTreeMap::new();
-    for o in observations {
+    for o in &observations {
         if let Some(name) = o.str_at("project") {
             *counts
                 .entry(keys.get(name).map(|(k, _)| k).unwrap())
@@ -189,6 +248,11 @@ fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
         names.len(),
         args.get("space").unwrap_or("?")
     );
+    if left_out > 0 {
+        println!(
+            "{left_out} observation(s) are left out: the space refuses their repository or folder"
+        );
+    }
     let mut table: Vec<(&String, &(String, &str), usize)> = keys
         .iter()
         .map(|(name, resolved)| {
@@ -208,7 +272,7 @@ fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
         return Ok(());
     }
     if args.has("reproject") {
-        return reproject(dir, machine, observations, &keys);
+        return reproject(dir, machine, &observations, &keys);
     }
     if dir.join(MARKER).exists() && !args.has("force") {
         return Err("an export was already imported into this space; --force imports it again (nothing is doubled: an observation keeps its id)".into());
@@ -216,7 +280,7 @@ fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
 
     // Oldest first; the clock of each is its own second, with a counter
     // below it so that no two versions share one.
-    let mut ordered: Vec<&Value> = observations.iter().collect();
+    let mut ordered = observations;
     ordered.sort_by_key(|o| {
         (
             o.str_at("created_at").unwrap_or("").to_string(),
@@ -237,7 +301,14 @@ fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
         last_secs = secs;
         let old_id = o.num_at("id").unwrap_or(0);
         let id = id_of(o);
-        let cut = |text: &str| redact::redact(&text.chars().take(MAX_TEXT).collect::<String>());
+        // Redacted with what follows in view: a secret on the limit goes whole.
+        let cut = |text: &str| {
+            let end = text
+                .char_indices()
+                .nth(MAX_TEXT)
+                .map_or(text.len(), |(i, _)| i);
+            redact::redact_part(text, 0, end, MAX_TEXT)
+        };
         let name = o.str_at("project").unwrap_or("");
         versions.push(Version {
             id,
@@ -287,7 +358,7 @@ fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
 fn reproject(
     dir: &Path,
     machine: u64,
-    observations: &[Value],
+    observations: &[&Value],
     keys: &BTreeMap<String, (String, &'static str)>,
 ) -> Result<(), String> {
     let mut index = crate::index::Index::open(dir).map_err(|e| e.to_string())?;
@@ -436,6 +507,65 @@ mod tests {
             &["--reproject", "--map", &map.to_string_lossy()],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn what_the_space_refuses_is_not_imported() {
+        let base = crate::newfile::scratch("import-fence");
+        let dir = space::init_in(&base.join("home"), "personal").unwrap();
+        // A repository of a refused host, and a refused folder that is none.
+        let repo = base.join("code").join("acme-api");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(
+            repo.join(".git/config"),
+            "[remote \"origin\"]\n\turl = git@github.com:acme/api.git\n",
+        )
+        .unwrap();
+        let folder = base.join("work");
+        fs::create_dir_all(folder.join("notes")).unwrap();
+        let config = dir.join("config");
+        let mut text = fs::read_to_string(&config).unwrap();
+        text.push_str(&format!(
+            "deny_remotes = github.com/acme/*\ndeny_paths = {}\n",
+            folder.display()
+        ));
+        fs::write(&config, text).unwrap();
+
+        let observation = |id: u32, session: &str, project: &str| {
+            format!(
+                r#"{{"id":{id},"sync_id":"f-{id}","session_id":"{session}","project":"{project}","type":"decision","title":"t{id}","content":"c{id}","created_at":"2026-08-15 00:00:0{id}"}}"#
+            )
+        };
+        let session = |id: &str, project: &str, at: &Path| {
+            let at = json::to_string(&Value::Str(at.to_string_lossy().into_owned()));
+            format!(r#"{{"id":"{id}","project":"{project}","directory":{at}}}"#)
+        };
+        let export = format!(
+            r#"{{"sessions":[{},{},{},{}],"observations":[{},{},{},{},{},{}]}}"#,
+            session("by-remote", "acme-api", &repo),
+            session("by-folder", "notes", &folder.join("notes")),
+            session("in-folder", "mine", &folder.join("notes")),
+            session("fine", "mine", &base.join("code").join("mine")),
+            observation(1, "by-remote", "acme-api"),
+            observation(2, "gone", "acme-api"),
+            observation(3, "by-folder", "notes"),
+            observation(4, "in-folder", "mine"),
+            observation(5, "fine", "mine"),
+            observation(6, "gone", "mapped"),
+        );
+        let file = base.join("export.json");
+        fs::write(&file, export).unwrap();
+        let map = base.join("map.txt");
+        fs::write(&map, "mapped = github.com/Acme/tool\n").unwrap();
+        run_import(&dir, &file, &["--map", &map.to_string_lossy()]).unwrap();
+        let index = crate::index::Index::open(&dir).unwrap();
+        let titles: Vec<String> = index
+            .current()
+            .unwrap()
+            .iter()
+            .map(|e| index.read(e).unwrap().title)
+            .collect();
+        assert_eq!(titles, ["t5"]);
     }
 
     #[test]
