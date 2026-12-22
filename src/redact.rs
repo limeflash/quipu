@@ -17,6 +17,23 @@ use std::sync::OnceLock;
 
 /// Replaces secrets with `[SECRET:<rule>]`.
 pub fn redact(text: &str) -> String {
+    apply(text, &scan(text), 0, text.len())
+}
+
+/// The part `from..to` of `text`, redacted. The rules also see `margin` bytes
+/// on either side, so a secret that the edge of the part would split is still
+/// recognised, and goes as a whole.
+pub fn redact_part(text: &str, from: usize, to: usize, margin: usize) -> String {
+    let to = text.floor_char_boundary(to.min(text.len()));
+    let from = text.floor_char_boundary(from.min(to));
+    let start = text.floor_char_boundary(from.saturating_sub(margin));
+    let end = text.ceil_char_boundary(to.saturating_add(margin).min(text.len()));
+    let window = &text[start..end];
+    apply(window, &scan(window), from - start, to - start)
+}
+
+/// The accepted spans of `text`, in order of position.
+fn scan(text: &str) -> Vec<Hit> {
     let mut scan = Scan {
         text,
         b: text.as_bytes(),
@@ -29,30 +46,39 @@ pub fn redact(text: &str) -> String {
     scan.url_credentials();
     scan.auth_headers();
     scan.cli_passwords();
+    scan.cli_secrets();
+    scan.sshpass();
+    scan.mysql_passwords();
     scan.curl_basic_auth();
+    scan.cookies();
     scan.xml_secrets();
     scan.assigned_secrets();
     scan.password_prose();
     scan.bare_passwords();
-
-    if scan.hits.iter().all(|h| h.rule.is_empty()) {
-        return text.to_string();
-    }
     scan.hits.sort_by_key(|h| h.start);
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for hit in &scan.hits {
-        out.push_str(&text[at..hit.start]);
+    scan.hits
+}
+
+/// Writes `text[from..to]` with every hit that reaches into it replaced.
+fn apply(text: &str, hits: &[Hit], from: usize, to: usize) -> String {
+    let mut out = String::with_capacity(to - from);
+    let mut at = from;
+    for hit in hits {
+        if hit.end <= from || hit.start >= to {
+            continue;
+        }
+        let start = hit.start.max(from);
+        out.push_str(&text[at..start]);
         if hit.rule.is_empty() {
-            out.push_str(&text[hit.start..hit.end]);
+            out.push_str(&text[start..hit.end.min(to)]);
         } else {
             out.push_str("[SECRET:");
             out.push_str(hit.rule);
             out.push(']');
         }
-        at = hit.end;
+        at = hit.end.min(to);
     }
-    out.push_str(&text[at..]);
+    out.push_str(&text[at..to]);
     out
 }
 
@@ -168,7 +194,32 @@ const KEY_WORDS: &[&str] = &[
     "private_key",
     "access_key",
     "auth_key",
+    // Azure connection strings.
+    "accountkey",
+    "sharedaccesskey",
 ];
+
+/// Names that hold a secret only as the whole last part of a key (`DB_PASS`,
+/// `Pwd`, `smtpPass`), and only with a value that looks made up.
+const WEAK_KEY_WORDS: &[&str] = &["pass", "pwd"];
+
+/// Flags whose following word is a key or a token.
+const SECRET_FLAGS: &[&str] = &[
+    "--token",
+    "--api-key",
+    "--apikey",
+    "--api_key",
+    "--auth-token",
+    "--access-token",
+    "--client-secret",
+    "--secret-key",
+];
+
+/// How far past a command's name, or a header's, its secret is looked for.
+/// Bounded, so that a long line costs no more than its length.
+const LINE_REACH: usize = 4096;
+/// How far a password is followed past a `;`, `,` or `)` inside it.
+const WORD_REACH: usize = 256;
 
 const BIP39_ENGLISH: &str = include_str!("data/bip39-english.txt");
 /// A wallet seed phrase has at least this many words.
@@ -295,17 +346,31 @@ fn skip_blanks(b: &[u8], mut at: usize) -> usize {
 fn value_at(b: &[u8], at: usize) -> Option<(usize, usize, bool)> {
     let first = *b.get(at)?;
     if matches!(first, b'"' | b'\'' | b'`') {
+        // A quote written `\"` (JSON inside a string) closes at the next `\"`;
+        // a plain one at the next quote that is not escaped.
+        let escaped = at > 0 && b[at - 1] == b'\\';
         let mut end = at + 1;
+        let mut fallback = None;
+        let mut slashes = 0usize;
         while let Some(&c) = b.get(end) {
-            if c == first {
-                return Some((at + 1, end, true));
-            }
             if c == b'\n' {
-                return None;
+                break;
             }
+            if c == first {
+                match (escaped, slashes) {
+                    (true, 1) => return Some((at + 1, end - 1, true)),
+                    (true, 0) => return Some((at + 1, end, true)),
+                    (false, n) if n % 2 == 0 => return Some((at + 1, end, true)),
+                    _ => {
+                        fallback.get_or_insert(end);
+                    }
+                }
+            }
+            slashes = if c == b'\\' { slashes + 1 } else { 0 };
             end += 1;
         }
-        return None;
+        // A Windows path can end in a backslash: the first quote, then.
+        return fallback.map(|end| (at + 1, end, true));
     }
     let mut end = at;
     while let Some(&c) = b.get(end) {
@@ -317,6 +382,88 @@ fn value_at(b: &[u8], at: usize) -> Option<(usize, usize, bool)> {
         end += 1;
     }
     (end > at).then_some((at, end, false))
+}
+
+/// An unquoted value ends at `;`, `,` or `)`, but a password may hold them.
+/// When more follows straight on, the value is the whole word, up to the next
+/// `name=value` or what reads as code.
+fn whole_word(b: &[u8], end: usize) -> usize {
+    if !matches!(b.get(end), Some(b';' | b',' | b')')) {
+        return end;
+    }
+    let limit = b.len().min(end + WORD_REACH);
+    let mut at = end;
+    while at < limit {
+        let c = b[at];
+        if c.is_ascii_whitespace() || matches!(c, b'"' | b'\'' | b'`') {
+            break;
+        }
+        if matches!(c, b';' | b',' | b')') {
+            // `).then`, `){`, `)>`, `)->`: the code around the value.
+            let code = matches!(b.get(at + 1), Some(b'.' | b'{' | b'<' | b'>'))
+                || b[at + 1..].starts_with(b"->");
+            if code || names_a_key(b, at) {
+                break;
+            }
+        }
+        at += 1;
+    }
+    while at > end
+        && matches!(
+            b[at - 1],
+            b';' | b',' | b')' | b'.' | b':' | b'!' | b'?' | b']' | b'}' | b'&' | b'|' | b'\\'
+        )
+    {
+        at -= 1;
+    }
+    at
+}
+
+/// Whether the separator at `at` is followed by the next key: `name=`,
+/// `name: `, or a connection string's `User Id=`.
+fn names_a_key(b: &[u8], at: usize) -> bool {
+    let spaced = b[at] == b';';
+    let mut i = at + 1;
+    if !b
+        .get(i)
+        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+    {
+        return false;
+    }
+    while i < at + 40
+        && b.get(i)
+            .is_some_and(|&c| is_key_byte(c) || (spaced && c == b' '))
+    {
+        i += 1;
+    }
+    match b.get(i) {
+        Some(b'=') => true,
+        Some(b':') => b
+            .get(i + 1)
+            .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, b'"' | b'\'')),
+        _ => false,
+    }
+}
+
+/// `a.b.c`, each part a name: a member of something, not a password.
+fn is_member_path(value: &str) -> bool {
+    value.contains('.')
+        && value.split('.').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+/// What a weak key name (`pass`, `pwd`) or a value on a line of its own must
+/// look like to be taken for a secret.
+fn looks_secret(value: &str) -> bool {
+    looks_generated(value) && !value.contains("::") && !is_member_path(value)
+}
+
+/// A value written out, not a variable or a `<placeholder>`: what a flag that
+/// takes only a password is given.
+fn is_literal(value: &str) -> bool {
+    !value.is_empty() && !value.starts_with(['$', '<', '{', '%', '['])
 }
 
 /// How far after the word "password" its value is looked for.
@@ -380,6 +527,9 @@ fn is_location(value: &str) -> bool {
 
 impl Scan<'_> {
     fn add(&mut self, start: usize, end: usize, rule: &'static str) -> bool {
+        // A span off a character boundary would panic later: widen it.
+        let start = self.text.floor_char_boundary(start.min(self.text.len()));
+        let end = self.text.ceil_char_boundary(end.min(self.text.len()));
         if start >= end || self.hits.iter().any(|h| start < h.end && h.start < end) {
             return false;
         }
@@ -507,6 +657,8 @@ impl Scan<'_> {
             ("rk_test_", "stripe-key", 16),
             ("npm_", "npm-token", 36),
             ("xai-", "xai-key", 40),
+            ("AGE-SECRET-KEY-1", "age-secret-key", 40),
+            ("GOCSPX-", "google-oauth-secret", 20),
             ("glpat-", "gitlab-token", 20),
             ("hf_", "huggingface-token", 30),
             ("ya29.", "google-oauth-token", 30),
@@ -567,6 +719,7 @@ impl Scan<'_> {
                         | b'd'
                         | b'S'
                         | b'k'
+                        | b'G'
                 )
             {
                 i += 1;
@@ -732,7 +885,10 @@ impl Scan<'_> {
                 continue;
             }
             let at = skip_blanks(b, from);
-            if let Some((start, end, quoted)) = value_at(b, at) {
+            if let Some((start, mut end, quoted)) = value_at(b, at) {
+                if !quoted {
+                    end = whole_word(b, end);
+                }
                 let value = self.str(start, end);
                 if end - start >= 6
                     && (quoted || !value.starts_with('-'))
@@ -757,6 +913,236 @@ impl Scan<'_> {
         }
     }
 
+    /// `--token value` and the like: at least eight characters with a digit,
+    /// so that words about a token stay.
+    fn cli_secrets(&mut self) {
+        let b = self.b;
+        for flag in SECRET_FLAGS {
+            let mut from = 0;
+            while let Some(p) = find_ci(b, flag.as_bytes(), from) {
+                from = p + flag.len();
+                if !matches!(b.get(from), Some(b' ' | b'\t')) {
+                    continue;
+                }
+                let at = skip_blanks(b, from);
+                let Some((start, mut end, quoted)) = value_at(b, at) else {
+                    continue;
+                };
+                if !quoted {
+                    end = whole_word(b, end);
+                }
+                let value = self.str(start, end);
+                if value.len() >= 8
+                    && value.bytes().any(|c| c.is_ascii_digit())
+                    && !is_placeholder_like(value)
+                    && !is_location(value)
+                    && (quoted || !(value.starts_with('-') || looks_like_code(value)))
+                {
+                    self.add(start, end, "cli-secret");
+                }
+            }
+        }
+    }
+
+    /// `sshpass -p value` and `-pvalue`. Only sshpass's own options are
+    /// read: the `-p` of the `ssh` after them is a port.
+    fn sshpass(&mut self) {
+        let b = self.b;
+        let mut from = 0;
+        while let Some(p) = find(b, b"sshpass", from) {
+            from = p + 7;
+            let mut at = from;
+            for _ in 0..8 {
+                let next = skip_blanks(b, at);
+                if next == at || b.get(next) != Some(&b'-') {
+                    break;
+                }
+                let word = b[next..]
+                    .iter()
+                    .take(LINE_REACH)
+                    .take_while(|c| !c.is_ascii_whitespace())
+                    .count();
+                at = next + word;
+                match b.get(next + 1) {
+                    Some(b'p') => {
+                        let value_from = if word == 2 {
+                            skip_blanks(b, at)
+                        } else {
+                            next + 2
+                        };
+                        if let Some((start, mut end, quoted)) = value_at(b, value_from) {
+                            if !quoted {
+                                end = whole_word(b, end);
+                            }
+                            let value = self.str(start, end);
+                            // In prose, "sshpass -p flag" names the flag.
+                            let prose = !quoted
+                                && is_plain_word(value)
+                                && !["ssh", "scp", "sftp", "rsync"]
+                                    .iter()
+                                    .any(|c| starts_ci(b, skip_blanks(b, end), c.as_bytes()));
+                            if value.len() >= 4 && is_literal(value) && !prose {
+                                self.add(start, end, "cli-password");
+                            }
+                        }
+                        break;
+                    }
+                    // Options that take a value of their own.
+                    Some(b'f' | b'd' | b'P') if word == 2 => {
+                        let next = skip_blanks(b, at);
+                        at = next
+                            + b[next..]
+                                .iter()
+                                .take(LINE_REACH)
+                                .take_while(|c| !c.is_ascii_whitespace())
+                                .count();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// `mysql -pvalue` (and `mariadb`, `mysqldump`, …): the password is glued
+    /// to the flag; `-p` alone asks for it.
+    fn mysql_passwords(&mut self) {
+        let b = self.b;
+        for name in [&b"mysql"[..], b"mariadb"] {
+            let mut from = 0;
+            while let Some(p) = find(b, name, from) {
+                from = p + name.len();
+                if p > 0 && is_token_byte(b[p - 1]) {
+                    continue;
+                }
+                let mut at = from;
+                while b
+                    .get(at)
+                    .is_some_and(|&c| c.is_ascii_lowercase() || matches!(c, b'-' | b'_'))
+                    && at < from + 16
+                {
+                    at += 1;
+                }
+                if !matches!(b.get(at), Some(b' ' | b'\t')) {
+                    continue;
+                }
+                // The words of this one command.
+                let limit = b.len().min(at + LINE_REACH);
+                let mut login = false;
+                let mut found = None;
+                while at < limit {
+                    at = skip_blanks(b, at);
+                    let Some(&first) = b.get(at) else { break };
+                    if matches!(first, b'\n' | b';' | b'|' | b'&') {
+                        break;
+                    }
+                    let mut end = at;
+                    let mut quote = None;
+                    while end < limit {
+                        let c = b[end];
+                        match quote {
+                            Some(q) if c == q => quote = None,
+                            None if matches!(c, b'"' | b'\'') => quote = Some(c),
+                            None if c.is_ascii_whitespace() => break,
+                            _ if c == b'\n' => break,
+                            _ => {}
+                        }
+                        end += 1;
+                    }
+                    let word = &b[at..end];
+                    login |= [&b"-u"[..], b"--user", b"-h", b"--host"]
+                        .iter()
+                        .any(|f| word.starts_with(f));
+                    if word.len() > 2 && word.starts_with(b"-p") {
+                        found = Some((at + 2, end));
+                    }
+                    at = end.max(at + 1);
+                }
+                let Some((mut start, mut end)) = found else {
+                    continue;
+                };
+                if matches!(b.get(start), Some(b'"' | b'\'')) {
+                    let Some((s, e, _)) = value_at(b, start) else {
+                        continue;
+                    };
+                    (start, end) = (s, e);
+                } else {
+                    // Unquoted, it ends where the text around it starts.
+                    if let Some(quote) = b[start..end]
+                        .iter()
+                        .position(|c| matches!(c, b'"' | b'\'' | b'`'))
+                    {
+                        end = start + quote;
+                    }
+                    while end > start && matches!(b[end - 1], b';' | b')' | b'&' | b'|') {
+                        end -= 1;
+                    }
+                }
+                let value = self.str(start, end);
+                // `find -name mysql -print` is not a password.
+                if value.len() >= 4 && is_literal(value) && (login || !is_plain_word(value)) {
+                    self.add(start, end, "cli-password");
+                }
+            }
+        }
+    }
+
+    /// `Cookie:` and `Set-Cookie:`: the values of their `name=value` pairs.
+    fn cookies(&mut self) {
+        let b = self.b;
+        let mut from = 0;
+        while let Some(p) = find_ci(b, b"cookie", from) {
+            from = p + 6;
+            let mut at = from;
+            if matches!(b.get(at), Some(b'"' | b'\'')) {
+                at += 1;
+            }
+            at = skip_blanks(b, at);
+            if b.get(at) != Some(&b':') {
+                continue;
+            }
+            at = skip_blanks(b, at + 1);
+            let quote = b.get(at).copied().filter(|c| matches!(c, b'"' | b'\''));
+            at += usize::from(quote.is_some());
+            let limit = b.len().min(at + LINE_REACH);
+            let line = b[at..limit]
+                .iter()
+                .position(|&c| c == b'\n' || Some(c) == quote)
+                .map_or(limit, |x| at + x);
+            while at < line {
+                at = skip_blanks(b, at);
+                let pair_end = b[at..line]
+                    .iter()
+                    .position(|&c| c == b';')
+                    .map_or(line, |x| at + x);
+                let name = b[at..pair_end]
+                    .iter()
+                    .take_while(|&&c| is_key_byte(c))
+                    .count();
+                if name > 0 && b.get(at + name) == Some(&b'=') {
+                    let attribute = [&b"path"[..], b"domain", b"expires", b"max-age", b"samesite"]
+                        .iter()
+                        .any(|a| b[at..at + name].eq_ignore_ascii_case(a));
+                    let mut start = at + name + 1;
+                    start += usize::from(matches!(b.get(start), Some(b'"' | b'\'')));
+                    let end = start
+                        + b[start.min(pair_end)..pair_end]
+                            .iter()
+                            .take_while(|&&c| {
+                                !c.is_ascii_whitespace() && !matches!(c, b'"' | b'\'' | b'\\')
+                            })
+                            .count();
+                    let value = self.str(start, end);
+                    let random = value.len() >= 24
+                        || (value.len() >= 8 && value.bytes().any(|c| c.is_ascii_digit()));
+                    if !attribute && random && !is_placeholder_like(value) && !value.contains('(') {
+                        self.add(start, end, "cookie");
+                    }
+                }
+                at = pair_end + 1;
+            }
+        }
+    }
+
     /// A word that can only be a made-up password: 12 to 64 ASCII characters
     /// with upper and lower case letters, a digit and two of `!#$%&*^~` (not
     /// all `*`, which is arithmetic in code), and
@@ -769,10 +1155,9 @@ impl Scan<'_> {
     /// `2024!Welcome`, is let through: that shape is common in code.
     fn bare_passwords(&mut self) {
         let text = self.text;
-        let mut at = 0;
-        for raw in text.split(|c: char| c.is_whitespace()) {
-            let start = at;
-            at += raw.len() + 1;
+        for raw in text.split(char::is_whitespace) {
+            // Taken from the slice itself: a space can be one byte or three.
+            let start = raw.as_ptr() as usize - text.as_ptr() as usize;
             let word = raw.trim_matches(['*', '_', '#', '!', '~']);
             let offset = raw.find(word).unwrap_or(0);
             let b = word.as_bytes();
@@ -891,12 +1276,13 @@ impl Scan<'_> {
                 .iter()
                 .find(|w| starts_ci(b, i, w.as_bytes()))
                 .filter(|_| i == 0 || !is_key_byte(b[i - 1]));
-            if spaced.is_none()
-                && (!matches!(
+            let named = spaced.is_some()
+                || (matches!(
                     b[i].to_ascii_lowercase(),
                     b'a' | b's' | b't' | b'p' | b'c' | b'b' | b'm'
-                ) || !KEY_WORDS.iter().any(|w| starts_ci(b, i, w.as_bytes())))
-            {
+                ) && KEY_WORDS.iter().any(|w| starts_ci(b, i, w.as_bytes())));
+            let weak = !named && self.weak_key_at(i);
+            if !named && !weak {
                 i += 1;
                 continue;
             }
@@ -913,11 +1299,24 @@ impl Scan<'_> {
                 continue;
             }
             done_until = key_end;
-            self.assignment(key_start, key_end);
+            self.assignment(key_start, key_end, weak);
         }
     }
 
-    fn assignment(&mut self, key_start: usize, key_end: usize) {
+    /// Whether `pass` or `pwd` stands at `i` as the last part of a key: after
+    /// a separator or a change of case, and with nothing of the key after it.
+    fn weak_key_at(&self, i: usize) -> bool {
+        let b = self.b;
+        WEAK_KEY_WORDS.iter().any(|w| {
+            starts_ci(b, i, w.as_bytes())
+                && !b.get(i + w.len()).is_some_and(|&c| is_key_byte(c))
+                && (i == 0
+                    || !b[i - 1].is_ascii_alphabetic()
+                    || (b[i - 1].is_ascii_lowercase() && b[i].is_ascii_uppercase()))
+        })
+    }
+
+    fn assignment(&mut self, key_start: usize, key_end: usize, weak: bool) {
         let b = self.b;
         let key = self.str(key_start, key_end).to_ascii_lowercase();
         if BENIGN_KEY_PARTS.iter().any(|p| key.contains(p))
@@ -952,9 +1351,19 @@ impl Scan<'_> {
         if b.get(at) == Some(&b'\\') && matches!(b.get(at + 1), Some(b'"' | b'\'')) {
             at += 1;
         }
-        let Some((start, end, quoted)) = value_at(b, at) else {
+        // `password:` with the value on the line below (YAML, pretty JSON).
+        let mut below = false;
+        if sep == b':'
+            && let Some(next) = self.value_below(key_start, at)
+        {
+            (at, below) = (next, true);
+        }
+        let Some((start, mut end, quoted)) = value_at(b, at) else {
             return;
         };
+        if !quoted {
+            end = whole_word(b, end);
+        }
         let value = self.str(start, end);
         if end - start < 8 || is_placeholder_like(value) || is_location(value) {
             return;
@@ -967,7 +1376,57 @@ impl Scan<'_> {
         } else if is_plain_word(value) || looks_like_code(value) {
             return;
         }
+        if (weak || (below && !quoted)) && !looks_secret(value) {
+            return;
+        }
         self.add(start, end, "assigned-secret");
+    }
+
+    /// Where the value of a key that ends its line starts: the next line, if
+    /// it is indented further and holds one word or one quoted text. `at` is
+    /// what follows the key's `:`.
+    fn value_below(&self, key_start: usize, at: usize) -> Option<usize> {
+        let b = self.b;
+        // Only a block mark may stand between the `:` and the line's end.
+        let mut end = at;
+        if matches!(b.get(end), Some(b'|' | b'>')) {
+            end += 1;
+            end += usize::from(matches!(b.get(end), Some(b'-' | b'+')));
+        }
+        end = skip_blanks(b, end);
+        end += usize::from(b.get(end) == Some(&b'\r'));
+        if b.get(end) != Some(&b'\n') {
+            return None;
+        }
+        let mut line = key_start;
+        while line > 0 && b[line - 1] != b'\n' {
+            line -= 1;
+        }
+        let key = skip_blanks(b, line);
+        let next = end + 1;
+        let value = skip_blanks(b, next);
+        if value - next <= key - line {
+            return None;
+        }
+        if matches!(b.get(value), Some(b'"' | b'\'')) {
+            return Some(value);
+        }
+        // Unquoted, only where the key starts its own line: `if not token:`
+        // ends a line too.
+        if !b[key..key_start]
+            .iter()
+            .all(|c| matches!(c, b' ' | b'-' | b'"' | b'\''))
+        {
+            return None;
+        }
+        let word = b[value..]
+            .iter()
+            .take(LINE_REACH)
+            .take_while(|c| !c.is_ascii_whitespace())
+            .count();
+        let after = skip_blanks(b, value + word);
+        let alone = matches!(b.get(after), None | Some(b'\r' | b'\n'));
+        (word > 0 && alone && b[value + word - 1] != b':').then_some(value)
     }
 
     /// "the password is hunter22", "пароль: qwerty123".
@@ -1045,6 +1504,7 @@ impl Scan<'_> {
             return;
         };
         if !quoted {
+            end = whole_word(b, end);
             while end > start && matches!(b[end - 1], b'.' | b',' | b'!' | b'?' | b':') {
                 end -= 1;
             }
@@ -1207,6 +1667,40 @@ pub mod corpus {
             "CREATE USER app PASSWORD 'pg_S3cretz1'".into(),
             "pg_S3cretz1".into(),
         );
+        add(
+            "assigned-secret",
+            "MYSQL_PWD=mN8vBq2Lx,Z7wQp3".into(),
+            "Z7wQp3".into(),
+        );
+        add(
+            "assigned-secret",
+            "db:\n  password:\n    Kq7mmZp21x\n".into(),
+            "Kq7mmZp21x".into(),
+        );
+        add(
+            "cli-password",
+            "mysql -uroot -pHq71xPz0LL db".into(),
+            "Hq71xPz0LL".into(),
+        );
+        add(
+            "cli-password",
+            "sshpass -p Hq71xPz0LL ssh deploy@host".into(),
+            "Hq71xPz0LL".into(),
+        );
+        add(
+            "cli-secret",
+            "deploy --token q8Zt3LmN0pXv7RsKd2Wy now".into(),
+            "q8Zt3LmN0pXv7RsKd2Wy".into(),
+        );
+        add(
+            "cookie",
+            "Cookie: session=q8Zt3LmN0pXv7RsKd2Wy".into(),
+            "q8Zt3LmN0pXv7RsKd2Wy".into(),
+        );
+        let k = format!("GOC{}-{}", "SPX", &body[..28]);
+        add("google-oauth-secret", format!("client {k} set"), k);
+        let k = format!("AGE-{}-KEY-1{}", "SECRET", "QPZRY9X8GF".repeat(6));
+        add("age-secret-key", format!("identity {k} here"), k);
         // The published all-purpose test mnemonic, not a real wallet.
         let phrase = "legal winner thank year wave sausage worth useful legal winner thank yellow";
         add(
@@ -1253,6 +1747,12 @@ pub mod corpus {
             "passwords are hashed with a per-user salt",
             "previous value [SECRET:assigned-secret] stays, and [REDACTED] too",
             "git clone https://github.com/owner/repo.git",
+            "mkdir -p dir && cp -p a b",
+            "let token: String = String::new();",
+            "pass: true",
+            "Cookie: see the docs",
+            "mysql -p shop < dump.sql",
+            "sshpass -f /etc/secret ssh -p 2222 me@host",
             "ssh git@github.com:owner/repo.git",
             "tokenizer = trigram remove_diacritics 1",
             "the actor will act about the idea and add air to the area again",
@@ -1342,6 +1842,206 @@ mod tests {
     fn truncated_private_key_is_redacted_to_the_end() {
         let text = format!("-----BEGIN {} KEY-----\nMIIabc", "PRIVATE");
         assert_eq!(redact(&text), "[SECRET:private-key-block]");
+    }
+
+    /// A deterministic generator (xorshift), so a failure can be repeated.
+    struct Gen(u64);
+
+    impl Gen {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    const ODD: &[&str] = &[
+        " ",
+        "\n",
+        "\t",
+        "\u{a0}",
+        "\u{202f}",
+        "\u{3000}",
+        "\u{2003}",
+        "😀",
+        "ключ",
+        "пароль",
+        "é",
+        "word",
+        "z",
+        ":",
+        "=",
+        ";",
+        ",",
+        ")",
+        "\"",
+        "\\",
+        "-p",
+        "--token",
+        "mysql",
+        "sshpass",
+        "Cookie:",
+        "pass",
+        "://",
+        "@",
+    ];
+
+    fn noise(gen_: &mut Gen) -> String {
+        (0..gen_.below(12))
+            .map(|_| ODD[gen_.below(ODD.len())])
+            .collect()
+    }
+
+    #[test]
+    fn any_utf8_around_any_secret_is_handled() {
+        let seeded = corpus::seeded();
+        let mut gen_ = Gen(0x9e37_79b9_7f4a_7c15);
+        for round in 0..3000 {
+            let (_, text, _) = &seeded[round % seeded.len()];
+            // Anything may stand around and inside: no panic.
+            let mut mixed = format!("{}{text}{}", noise(&mut gen_), noise(&mut gen_));
+            for _ in 0..gen_.below(3) {
+                let at = mixed.floor_char_boundary(gen_.below(mixed.len() + 1));
+                mixed.insert_str(at, &noise(&mut gen_));
+            }
+            let _ = redact(&mixed);
+            let cut = mixed.floor_char_boundary(gen_.below(mixed.len() + 1));
+            let _ = redact(&mixed[..cut]);
+            let _ = redact(&mixed[cut..]);
+            let _ = crate::clean::clean(&mixed, 64);
+        }
+    }
+
+    #[test]
+    fn odd_spaces_never_move_the_span_off_the_password() {
+        let value = "Qw%ERT*abCd7XyZz&LMN";
+        for gap in ["\u{a0}", "\u{202f}", "\u{3000}", "\u{2003}"] {
+            for n in [1, 2, 14] {
+                for text in [
+                    format!("a{gap}{value}"),
+                    format!("{}login {value} end", format!("ab{gap}").repeat(n)),
+                    format!("ключ{gap}😀{gap}{value}{gap}конец"),
+                ] {
+                    let out = redact(&text);
+                    assert!(!out.contains("XyZz"), "{text:?} -> {out:?}");
+                    assert!(out.contains("[SECRET:bare-password]"), "{out:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn secrets_named_by_the_audit_are_removed() {
+        for (text, secret) in [
+            ("DB_PASS=hunter2hunter9", "hunter2hunter9"),
+            ("MYSQL_PWD=hunter2hunter9", "hunter2hunter9"),
+            (
+                "Server=db;User Id=sa;Pwd=hunter2hunter9;Database=x",
+                "hunter2hunter9",
+            ),
+            (
+                "deploy --token hunter2hunter9abcdef",
+                "hunter2hunter9abcdef",
+            ),
+            (
+                "deploy --api-key 'hunter2hunter9abcdef' now",
+                "hunter2hunter9abcdef",
+            ),
+            ("sshpass -p hunter2hunter9 ssh a@b", "hunter2hunter9"),
+            (
+                "sshpass -v -phunter2hunter9 ssh -p 2222 h",
+                "hunter2hunter9",
+            ),
+            ("sshpass -p 'hunter two' scp a h:", "hunter two"),
+            ("mysql -uroot -phunter2hunter9 db", "hunter2hunter9"),
+            ("mysqldump -h db -u app -pZk9;mQ2vLp db > x", "mQ2vLp"),
+            ("docker exec db mariadb -u root -p'x1y2z3' db", "x1y2z3"),
+            ("{\"pass\": \"hunter2hunter9\"}", "hunter2hunter9"),
+            (
+                "{\"user\": \"a\", \"smtpPass\": \"hunter2hunter9\"}",
+                "hunter2hunter9",
+            ),
+            (
+                "Cookie: session=hunter2hunter9abcdef0123",
+                "hunter2hunter9abcdef0123",
+            ),
+            (
+                "curl -H 'Cookie: a=1; sid=Zq81mmLp0Xc7Rt2v; b=2' https://x",
+                "Zq81mmLp0Xc7Rt2v",
+            ),
+            (
+                "Set-Cookie: id=Zq81mmLp0Xc7Rt2v; Path=/; HttpOnly",
+                "Zq81mmLp0Xc7Rt2v",
+            ),
+            (
+                "AccountName=a;AccountKey=abcdEFGH1234567890abcdEFGH==;EndpointSuffix=x",
+                "abcdEFGH1234567890",
+            ),
+            ("password:\n  hunter2hunter9\nuser: bob", "hunter2hunter9"),
+            (
+                "db:\r\n  secret: |\r\n    hunter2hunter9\r\n",
+                "hunter2hunter9",
+            ),
+            ("{\"password\":\n    \"hunter2hunter9\"}", "hunter2hunter9"),
+            ("\"password\": \"ab\\\"cdefgh1234\"", "cdefgh1234"),
+            ("{\"client_secret\":\"ab\\\"cd efgh1234\"}", "efgh1234"),
+            ("DB_PASSWORD=Tr0ub4)dor3xQzz9", "dor3xQzz9"),
+            ("DB_PASSWORD=Zk9;mQ2vLp8sWx4", "mQ2vLp8sWx4"),
+            ("DB_PASSWORD=mN8vBq2Lx,Z7wQp3", "Z7wQp3"),
+            ("password=abcd1234,EfGh5678", "EfGh5678"),
+            ("the password is Tr0ub4)dor3xQzz9 today", "dor3xQzz9"),
+            ("tool --password Kq7;mmZp21x run", "mmZp21x"),
+        ] {
+            let out = redact(text);
+            assert!(!out.contains(secret), "{text:?} -> {out:?}");
+        }
+        // Built here, not written out, so no scanner takes them for real keys.
+        let age = format!("AGE-SECRET-KEY-1{}", "QPZRY9X8GF".repeat(6));
+        let oauth = format!("GOC{}-{}", "SPX", "aB3".repeat(9));
+        for secret in [age, oauth] {
+            let out = redact(&format!("the key is {secret} ok"));
+            assert!(!out.contains(&secret[8..]), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_code_and_prose_beside_the_new_rules_are_untouched() {
+        for text in [
+            "mkdir -p dir/sub && cp -p a b",
+            "find . -name mysql -print",
+            "[\"find . -name mysql -print\",\"ls\"]",
+            "fn(token: Token)->Result<(), Error>",
+            "mysql -p shop < dump.sql",
+            "mysql -h db -P 3306 -u app -p",
+            "sshpass -p \"$SSH_PASS\" ssh -p 2222 a@b",
+            "sshpass -f /etc/secret ssh -p 2222 a@b",
+            "sshpass -e ssh -p 22022 a@b",
+            "run sshpass -p with care",
+            "token: String,\n    pass: true,",
+            "pass: true",
+            "bypass: enabled4all, compass: north123east",
+            "let pass = self.first_pass();",
+            "pass: Vec::with_capacity(8),",
+            "first_pass = results.shadow2",
+            "PWD=/Users/me/code/acme2 OLDPWD=/tmp/x9",
+            "Cookie: see the docs",
+            "const cookie: string = readCookie(name)",
+            "Set-Cookie: theme=dark; Path=/; Expires=Wed, 21 Oct 2015 07:28:00 GMT",
+            "deploy --token $TOKEN --api-key <your-api-key>",
+            "deploy --token-file /run/secrets/token2 --tokens 40000000",
+            "cargo login --token your-token-here",
+            "password:\n  required: true\n  minLength: 8",
+            "if not password:\n    return_error2(code)",
+            "secret:\n  secretName: tls",
+            "a password:\n- is required",
+            "get_secret(token=settings.token, retry=3)",
+            "f(token=get_token(), user=me)",
+            "token = session.get(\"id\");",
+            "-----\npass:\n  - one\n  - two",
+        ] {
+            assert_eq!(redact(text), text, "false positive");
+        }
     }
 
     #[test]

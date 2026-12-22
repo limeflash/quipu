@@ -18,6 +18,9 @@ const TARGET_LIMIT: usize = 300;
 const NAME_LIMIT: usize = 128;
 const PROMPT_LIMIT: usize = 2048;
 const TRANSCRIPT_TAIL: u64 = 512 * 1024;
+/// Arguments of an MCP tool read as text by the fences, when this short; of a
+/// longer call they read its paths, its commands and what is recorded.
+const ARGS_LIMIT: usize = 16 * 1024;
 const WITHHELD: &str = "[content withheld: sensitive path]";
 
 /// The names are the words in a spool file.
@@ -133,15 +136,51 @@ impl Event {
     }
 }
 
-/// Builds the event for one hook payload, or `None` when nothing is to be
-/// recorded. `private_roots` are directories whose contents are never
-/// captured (the memory's own data and the eval corpus).
+/// The payload's own words, as the fences look at them: before `clean` cuts
+/// and redacts, so no place a call names is lost with the middle of a long
+/// command. Never written to disk.
+#[derive(Debug, Default)]
+pub struct Raw {
+    pub cwd: String,
+    /// Arguments that are each one path, spaces and all.
+    pub paths: Vec<String>,
+    /// A shell command.
+    pub command: String,
+    /// Other arguments, as text.
+    pub text: String,
+}
+
+/// One payload, read.
+pub struct Captured {
+    pub event: Event,
+    pub raw: Raw,
+    /// About the memory's own files: never written. The caller still learns
+    /// what else the call touched.
+    pub private: bool,
+}
+
+/// [`read_payload`] without what is about the memory itself.
+#[cfg(test)]
 pub fn from_payload(
     agent: &str,
     payload: &Value,
     private_roots: &[PathBuf],
     now: u64,
 ) -> Option<Event> {
+    read_payload(agent, payload, private_roots, now)
+        .filter(|c| !c.private)
+        .map(|c| c.event)
+}
+
+/// Builds the event for one hook payload, or `None` when nothing is to be
+/// recorded. `private_roots` are directories whose contents are never
+/// captured (the memory's own data and the eval corpus).
+pub fn read_payload(
+    agent: &str,
+    payload: &Value,
+    private_roots: &[PathBuf],
+    now: u64,
+) -> Option<Captured> {
     let vibe;
     let payload = if agent == "vibe" {
         vibe = vibe_envelope(payload)?;
@@ -159,6 +198,10 @@ pub fn from_payload(
     if event.session.is_empty() {
         return None;
     }
+    let mut raw = Raw {
+        cwd: event.cwd.clone(),
+        ..Raw::default()
+    };
     match payload.str_at("hook_event_name")? {
         "UserPromptSubmit" => {
             let prompt = payload.str_at("prompt")?;
@@ -190,16 +233,14 @@ pub fn from_payload(
         }
         "PostToolUse" => {
             if agent == "opencode" {
-                tool_event(&mut event, &normalize_opencode(payload)?)?;
+                tool_event(&mut event, &mut raw, &normalize_opencode(payload)?)?;
             } else {
-                tool_event(&mut event, payload)?;
+                tool_event(&mut event, &mut raw, payload)?;
             }
         }
         _ => return None,
     }
-    if touches_private(&event, private_roots) {
-        return None;
-    }
+    let private = touches_private(&event, &raw, private_roots);
     // After the checks that need the paths as they were. A file name can
     // hold a secret and a patch header can be made to; nothing else in the
     // event reaches the disk unredacted or unbounded either.
@@ -207,7 +248,11 @@ pub fn from_payload(
     event.cwd = clean(&event.cwd, TARGET_LIMIT);
     event.session = event.session.chars().take(NAME_LIMIT).collect();
     event.tool = clean(&event.tool, NAME_LIMIT);
-    Some(event)
+    Some(Captured {
+        event,
+        raw,
+        private,
+    })
 }
 
 /// Translate a Mistral Vibe hook payload (`hooks.toml`: `pre_agent`,
@@ -362,7 +407,32 @@ fn normalize_opencode(payload: &Value) -> Option<Value> {
     ]))
 }
 
-fn tool_event(event: &mut Event, payload: &Value) -> Option<()> {
+/// An argument worth taking as one path, whatever its name.
+fn looks_like_path(text: &str) -> bool {
+    text.len() < 1024
+        && !text.contains(['\n', ';', '|', '&'])
+        && (text.contains(['/', '\\']) || text.starts_with(['~', '$', '%']))
+}
+
+/// Takes the paths and commands out of a tool's arguments, at any depth.
+fn read_args(value: &Value, key: &str, raw: &mut Raw) {
+    match value {
+        Value::Str(text) if matches!(key, "command" | "cmd" | "script") => {
+            raw.command.push_str(text);
+            raw.command.push('\n');
+        }
+        Value::Str(text)
+            if looks_like_path(text) || matches!(key, "path" | "cwd" | "workdir" | "directory") =>
+        {
+            raw.paths.push(text.clone());
+        }
+        Value::Arr(items) => items.iter().for_each(|v| read_args(v, key, raw)),
+        Value::Obj(fields) => fields.iter().for_each(|(k, v)| read_args(v, k, raw)),
+        _ => {}
+    }
+}
+
+fn tool_event(event: &mut Event, raw: &mut Raw, payload: &Value) -> Option<()> {
     let tool = payload.str_at("tool_name")?;
     let empty = Value::Null;
     let input = payload.get("tool_input").unwrap_or(&empty);
@@ -404,7 +474,9 @@ fn tool_event(event: &mut Event, payload: &Value) -> Option<()> {
         }
         "apply_patch" => {
             let patch = command_text(input);
-            event.target = patch_target(&patch, &event.cwd);
+            raw.paths = patch_paths(&patch, &event.cwd);
+            // The first file is where the work is filed.
+            event.target = raw.paths.first().cloned().unwrap_or_default();
             patch
         }
         "Bash" | "PowerShell" | "shell" => {
@@ -412,6 +484,21 @@ fn tool_event(event: &mut Event, payload: &Value) -> Option<()> {
             if command.trim().is_empty() {
                 return None;
             }
+            // Where the command runs, and each word of an argv on its own.
+            for key in ["workdir", "cwd", "directory"] {
+                raw.paths.push(arg(key).to_string());
+            }
+            if let Some(Value::Arr(items)) = input.get("command") {
+                raw.paths.extend(
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|item| looks_like_path(item))
+                        .map(str::to_string),
+                );
+            }
+            raw.paths.retain(|p| !p.is_empty());
+            raw.command.clone_from(&command);
             if is_read_only(&command) {
                 event.kind = Kind::Touch;
                 event.target = clean(&command, TARGET_LIMIT);
@@ -422,9 +509,16 @@ fn tool_event(event: &mut Event, payload: &Value) -> Option<()> {
             }
             return Some(());
         }
-        "Read" | "NotebookRead" => return touch(event, arg("file_path").to_string()).then_some(()),
-        "LS" => return touch(event, arg("path").to_string()).then_some(()),
+        "Read" | "NotebookRead" => {
+            raw.paths.push(arg("file_path").to_string());
+            return touch(event, arg("file_path").to_string()).then_some(());
+        }
+        "LS" => {
+            raw.paths.push(arg("path").to_string());
+            return touch(event, arg("path").to_string()).then_some(());
+        }
         "Grep" | "Glob" => {
+            raw.paths.push(arg("path").to_string());
             let target = format!(
                 "{} in {}",
                 arg("pattern"),
@@ -434,10 +528,17 @@ fn tool_event(event: &mut Event, payload: &Value) -> Option<()> {
                     arg("path")
                 }
             );
+            raw.text.clone_from(&target);
             return touch(event, target).then_some(());
         }
-        "WebFetch" => return touch(event, arg("url").to_string()).then_some(()),
-        "WebSearch" => return touch(event, arg("query").to_string()).then_some(()),
+        "WebFetch" => {
+            raw.text = arg("url").to_string();
+            return touch(event, arg("url").to_string()).then_some(());
+        }
+        "WebSearch" => {
+            raw.text = arg("query").to_string();
+            return touch(event, arg("query").to_string()).then_some(());
+        }
         _ => {
             let (server, name) = tool.strip_prefix("mcp__")?.split_once("__")?;
             // The memory's own tools are never captured.
@@ -446,6 +547,10 @@ fn tool_event(event: &mut Event, payload: &Value) -> Option<()> {
                 return None;
             }
             let args = json::to_string(input);
+            read_args(input, "", raw);
+            if args.len() <= ARGS_LIMIT {
+                raw.text.clone_from(&args);
+            }
             if is_mutating(name) {
                 event.kind = Kind::Change;
                 event.input = clean(&args, CONTENT_LIMIT);
@@ -456,7 +561,13 @@ fn tool_event(event: &mut Event, payload: &Value) -> Option<()> {
         }
     };
     event.kind = Kind::Change;
-    event.input = if is_sensitive_path(&event.target) {
+    if raw.paths.is_empty() {
+        raw.paths.push(event.target.clone());
+    }
+    // One secret file among the files of a patch withholds all of it.
+    let sensitive =
+        is_sensitive_path(&event.target) || raw.paths.iter().any(|p| is_sensitive_path(p));
+    event.input = if sensitive {
         WITHHELD.to_string()
     } else {
         clean(&content, CONTENT_LIMIT)
@@ -483,22 +594,28 @@ fn command_text(input: &Value) -> String {
     }
 }
 
-/// The first file named by an `apply_patch` patch, made absolute.
-fn patch_target(patch: &str, cwd: &str) -> String {
-    for line in patch.lines() {
-        for marker in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
-            if let Some(path) = line.strip_prefix(marker) {
-                let path = Path::new(path.trim());
-                let full = if path.is_absolute() {
-                    path.to_path_buf()
-                } else {
-                    Path::new(cwd).join(path)
-                };
-                return full.to_string_lossy().into_owned();
-            }
-        }
-    }
-    String::new()
+/// Every file an `apply_patch` patch names, made absolute, in order.
+fn patch_paths(patch: &str, cwd: &str) -> Vec<String> {
+    const MARKERS: &[&str] = &[
+        "*** Update File: ",
+        "*** Add File: ",
+        "*** Delete File: ",
+        "*** Move to: ",
+    ];
+    patch
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let path = MARKERS.iter().find_map(|m| line.strip_prefix(m))?.trim();
+            let path = Path::new(path);
+            let full = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                Path::new(cwd).join(path)
+            };
+            Some(full.to_string_lossy().into_owned())
+        })
+        .collect()
 }
 
 /// Flattens a tool response into text: plain strings, `stdout`/`stderr`
@@ -585,25 +702,58 @@ fn is_sensitive_path(path: &str) -> bool {
         || [".npmrc", ".netrc", ".pypirc", ".pgpass"].contains(&name.as_str())
 }
 
+/// A path's parts as the private check compares them: lower case, `.` and
+/// `..` worked out on paper, so a file need not exist to be recognised.
+fn parts(path: &str) -> Vec<String> {
+    let path = path.replace('\\', "/").to_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." | "?" => {}
+            ".." => {
+                out.pop();
+            }
+            part => out.push(part.to_string()),
+        }
+    }
+    out
+}
+
+/// Whether `path` is `root` or inside it. With `glob`, a part of the path may
+/// be a shell pattern.
+fn inside(path: &[String], root: &[String], glob: bool) -> bool {
+    !root.is_empty()
+        && path.len() >= root.len()
+        && root
+            .iter()
+            .zip(path)
+            .all(|(want, have)| want == have || (glob && crate::hook::glob_matches(have, want)))
+}
+
 /// True when the event is about the memory's own files.
-fn touches_private(event: &Event, roots: &[PathBuf]) -> bool {
+fn touches_private(event: &Event, raw: &Raw, roots: &[PathBuf]) -> bool {
     let norm = |s: &str| s.replace('\\', "/").to_lowercase();
     let target = if event.target.is_empty() || Path::new(&event.target).is_absolute() {
         norm(&event.target)
     } else {
         norm(&Path::new(&event.cwd).join(&event.target).to_string_lossy())
     };
-    let input = norm(&event.input);
+    let texts: Vec<String> = [&event.input, &raw.command, &raw.text]
+        .into_iter()
+        .chain(&raw.paths)
+        .map(|s| norm(s))
+        .collect();
     // The same place written through the home directory: `~/.quipu` and
     // `$HOME/.quipu` name it as surely as the full path does.
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(|h| norm(&h.to_string_lossy()));
-    roots.iter().any(|root| {
-        let root = norm(&root.to_string_lossy());
-        if root.is_empty() {
-            return false;
-        }
+    let roots: Vec<String> = roots
+        .iter()
+        .map(|root| norm(&root.to_string_lossy()))
+        .filter(|root| !root.is_empty())
+        .collect();
+    let written = roots.iter().any(|root| {
         let mut spellings = vec![root.clone()];
         if let Some(rest) = home.as_ref().and_then(|h| root.strip_prefix(h.as_str())) {
             for prefix in ["~", "$home", "${home}", "%userprofile%", "$env:userprofile"] {
@@ -612,7 +762,22 @@ fn touches_private(event: &Event, roots: &[PathBuf]) -> bool {
         }
         spellings
             .iter()
-            .any(|s| target.contains(s) || input.contains(s))
+            .any(|s| target.contains(s) || texts.iter().any(|t| t.contains(s)))
+    });
+    if written {
+        return true;
+    }
+    // Where the session is, and every path the call names, read from there.
+    let cwd = parts(&raw.cwd);
+    let roots: Vec<Vec<String>> = roots.iter().map(|r| parts(r)).collect();
+    if roots.iter().any(|r| inside(&cwd, r, false)) {
+        return true;
+    }
+    let mut named = crate::hook::Named::unlimited();
+    named.call(Path::new(&raw.cwd), raw);
+    named.paths.iter().any(|(path, glob)| {
+        let path = parts(&path.to_string_lossy());
+        roots.iter().any(|r| inside(&path, r, *glob))
     })
 }
 
@@ -834,6 +999,89 @@ mod tests {
         // What the spool holds reads back as a turn end.
         let back = Event::from_json(&e.to_json()).unwrap();
         assert_eq!(back.kind, Kind::TurnEnd);
+    }
+
+    #[test]
+    fn a_secret_file_later_in_a_patch_is_withheld() {
+        for patch in [
+            r"*** Begin Patch\n*** Update File: README.md\n+hello\n*** Add File: .env\n+PIN=qwertyuiop",
+            r"*** Begin Patch\n*** Update File: a.rs\n+x\n*** Delete File: keys/id_rsa\n-qwertyuiop",
+            r"*** Begin Patch\r\n*** Update File: a.txt\r\n*** Move to: .env.local\r\n+qwertyuiop",
+        ] {
+            let e = event(&format!(r#"{{"session_id":"s","cwd":"/r","hook_event_name":"PostToolUse","tool_name":"apply_patch","tool_input":{{"command":"{patch}"}}}}"#)).unwrap();
+            assert_eq!(e.input, WITHHELD, "{patch}");
+        }
+    }
+
+    #[test]
+    fn own_files_are_private_however_they_are_named() {
+        let run = |cwd: &str, tool: &str, input: &str| {
+            event(&format!(
+                r#"{{"session_id":"s","cwd":"{cwd}","hook_event_name":"PostToolUse","tool_name":"{tool}","tool_input":{input}}}"#
+            ))
+        };
+        for (cwd, command) in [
+            ("/home/u/proj", "base64 ../.quipu/personal/sync.key"),
+            ("/home/u/proj/a", "cat ./../../.quipu/personal/config"),
+            ("/home/u", "cat .quipu/personal/config"),
+            ("/home/u", "cd .quipu && base64 personal/sync.key"),
+            ("/home/u", "cat .qui*/personal/sync.key"),
+            ("/home/u/.quipu", "base64 personal/sync.key"),
+            ("/home/u/proj", "cat '/home/u/x/../.quipu/personal/config'"),
+            ("/home/u/.quipu/personal", "ls"),
+            // A long command: the path is in the part `clean` cuts out.
+            (
+                "/home/u/proj",
+                &format!(
+                    "echo {0} ../.quipu/personal/sync.key {0}",
+                    "word ".repeat(3000)
+                ),
+            ),
+        ] {
+            assert!(
+                run(cwd, "Bash", &format!(r#"{{"command":"{command}"}}"#)).is_none(),
+                "{cwd}: {}",
+                &command[..command.len().min(80)]
+            );
+        }
+        for (cwd, tool, input) in [
+            (
+                "/home/u/proj",
+                "Read",
+                r#"{"file_path":"../.quipu/personal/config"}"#,
+            ),
+            ("/home/u", "Grep", r#"{"pattern":"key","path":".quipu"}"#),
+            (
+                "/home/u/proj",
+                "apply_patch",
+                r#"{"input":"*** Update File: a\n+x\n*** Add File: ../.quipu/x\n+y"}"#,
+            ),
+            (
+                "/home/u/proj",
+                "mcp__fs__read_file",
+                r#"{"path":"../.quipu/personal/config"}"#,
+            ),
+        ] {
+            assert!(run(cwd, tool, input).is_none(), "{tool} {input}");
+        }
+        for payload in [
+            r#"{"session_id":"s","cwd":"/home/u/.quipu","hook_event_name":"UserPromptSubmit","prompt":"hello"}"#,
+            r#"{"session_id":"s","cwd":"/home/u/.quipu/x","hook_event_name":"Stop","last_assistant_message":"done"}"#,
+        ] {
+            assert!(event(payload).is_none(), "{payload}");
+        }
+        // Beside it, or only named in passing, is not it.
+        for (cwd, command) in [
+            ("/home/u", "ls *"),
+            ("/home/u/proj", "cat .quipu.toml ./src/.quipu-notes"),
+            ("/home/u/proj", "cargo test"),
+            ("/home/u/.quipu-notes", "make"),
+        ] {
+            assert!(
+                run(cwd, "Bash", &format!(r#"{{"command":"{command}"}}"#)).is_some(),
+                "{cwd}: {command}"
+            );
+        }
     }
 
     #[test]

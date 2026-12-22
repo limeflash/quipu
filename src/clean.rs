@@ -1,16 +1,21 @@
 //! Cleaning of captured text, in a fixed order (docs/DESIGN.md §2.3):
-//! private spans → binary → coarse cut → base64 runs → redaction → final cut.
+//! private spans → binary → coarse cut with redaction → base64 runs → final
+//! cut.
 //!
 //! The order is the point. Private spans go first so a later cut cannot split
 //! one and leak its tail; the coarse cut keeps redaction cheap on large
-//! command output; the final cut keeps the head and the tail because errors
-//! and results sit at the end of command output.
+//! command output, and redacts with what lies past the cut still in view, so
+//! it cannot split a secret either; the final cut keeps the head and the tail
+//! because errors and results sit at the end of command output.
 
 use crate::redact;
 
 const PRIVATE_OPEN: &str = "<private>";
 const PRIVATE_CLOSE: &str = "</private>";
 const BASE64_MIN_RUN: usize = 200;
+/// How far past the coarse cut redaction looks: longer than a private key, a
+/// signed token or the line that says what a value is.
+const CUT_MARGIN: usize = 4096;
 
 /// Cleans `text` down to at most `limit` characters plus a short marker.
 pub fn clean(text: &str, limit: usize) -> String {
@@ -18,10 +23,21 @@ pub fn clean(text: &str, limit: usize) -> String {
     if is_binary(&text) {
         return format!("[binary {} bytes]", text.len());
     }
-    let text = cut(&text, limit.saturating_mul(4));
+    let text = cut_redacted(&text, limit.saturating_mul(4));
     let text = collapse_base64(&text);
-    let text = redact::redact(&text);
     cut(&text, limit)
+}
+
+/// [`cut`] and redaction in one step.
+fn cut_redacted(text: &str, max: usize) -> String {
+    match cut_edges(text, max) {
+        None => redact::redact(text),
+        Some((head_end, tail_start, omitted)) => joined(
+            &redact::redact_part(text, 0, head_end, CUT_MARGIN),
+            &redact::redact_part(text, tail_start, text.len(), CUT_MARGIN),
+            omitted,
+        ),
+    }
 }
 
 fn strip_private(text: &str) -> String {
@@ -58,12 +74,23 @@ fn is_binary(text: &str) -> bool {
 /// Keeps the first and last `max / 2` characters and says how much was left
 /// out. Cuts on character boundaries.
 pub fn cut(text: &str, max: usize) -> String {
+    match cut_edges(text, max) {
+        None => text.to_string(),
+        Some((head_end, tail_start, omitted)) => {
+            joined(&text[..head_end], &text[tail_start..], omitted)
+        }
+    }
+}
+
+/// Where [`cut`] cuts: the end of the head, the start of the tail and the
+/// number of characters between them; `None` for a text that fits.
+fn cut_edges(text: &str, max: usize) -> Option<(usize, usize, usize)> {
     if text.len() <= max {
-        return text.to_string();
+        return None;
     }
     let chars = text.chars().count();
     if chars <= max {
-        return text.to_string();
+        return None;
     }
     let half = max / 2;
     let head_end = text.char_indices().nth(half).map_or(text.len(), |(i, _)| i);
@@ -71,12 +98,11 @@ pub fn cut(text: &str, max: usize) -> String {
         .char_indices()
         .nth(chars - half)
         .map_or(text.len(), |(i, _)| i);
-    format!(
-        "{}\n…[{} chars omitted]…\n{}",
-        &text[..head_end],
-        chars - 2 * half,
-        &text[tail_start..]
-    )
+    Some((head_end, tail_start, chars - 2 * half))
+}
+
+fn joined(head: &str, tail: &str, omitted: usize) -> String {
+    format!("{head}\n…[{omitted} chars omitted]…\n{tail}")
 }
 
 fn collapse_base64(text: &str) -> String {
@@ -163,6 +189,57 @@ mod tests {
         let out = clean(&text, 4096);
         assert!(!out.contains("mN8vBq2LxZ7w"));
         assert!(out.chars().count() < 4200);
+    }
+
+    /// A secret split by the coarse cut must not survive as a headless body
+    /// or a tailless start, wherever the cut falls in it.
+    #[test]
+    fn a_secret_at_the_coarse_cut_does_not_slip_through() {
+        let body = "aB3dE5gH7jK9".repeat(5);
+        let key = format!("sk-{}-{body}", "proj");
+        // Long base64 runs around it shrink, so that the inner edges of the
+        // coarse cut reach the final text.
+        let blob = |n: usize| "QUJD".repeat(n / 4 + 1)[..n].to_string();
+        let total = 20_000;
+        for shift in [0usize, 4, 8, 20, 60] {
+            for edge in [8192, total - 8192] {
+                let start = edge - 8 - shift.min(key.len() - 9);
+                let mut text = format!("{} ", blob(start - 1));
+                text.push_str(&key);
+                text.push(' ');
+                let rest = total - text.len();
+                text.push_str(&blob(rest));
+                let out = clean(&text, 4096);
+                for piece in [&body[..12], &body[body.len() - 12..]] {
+                    assert!(!out.contains(piece), "shift {shift} at {edge}: {out}");
+                }
+            }
+        }
+        // The assignment's name stays on one side and its value on the other.
+        let text = format!(
+            "{}\nDB_PASSWORD=mN8vBq2LxZ7w\n{}",
+            blob(8192 - 16),
+            blob(20_000)
+        );
+        assert!(!clean(&text, 4096).contains("Bq2LxZ7w"));
+    }
+
+    #[test]
+    fn ten_megabytes_are_cleaned_quickly() {
+        for unit in [
+            "log line with words\n",
+            "token=a,token=b;mysql -p cookie: a=b sshpass password:\n",
+            "x",
+            "QUJD",
+        ] {
+            let text = unit.repeat(10 * 1024 * 1024 / unit.len());
+            let started = std::time::Instant::now();
+            let out = clean(&text, 4096);
+            let took = started.elapsed();
+            assert!(out.len() < 20_000);
+            // Generous: a debug build on a loaded machine.
+            assert!(took.as_secs() < 10, "{unit:?} took {took:?}");
+        }
     }
 
     #[test]

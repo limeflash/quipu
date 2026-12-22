@@ -5,6 +5,11 @@
 //! way to write into it. Everything a tool returns is fenced and labelled
 //! as recalled data, with the fence made impossible to close from inside.
 //!
+//! A server in a repository the space refuses serves nothing, and neither
+//! does one whose session has touched such a repository. The session is known
+//! only when the agent puts its id in the server's environment; without it,
+//! the folder the server was started in is all there is to judge by.
+//!
 //! While it runs, the server also does the space's housekeeping once a
 //! minute: it turns what is in the spool into records and keeps the index
 //! compact. Nothing depends on that; a drain started by a hook does the same.
@@ -22,6 +27,8 @@ use crate::view::{self, View};
 use crate::{drain, space, time};
 
 const PROTOCOL: &str = "2025-06-18";
+/// The session id, as Claude Code names it in the environment.
+const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
 const MAX_LIMIT: usize = 20;
 const HOUSEKEEPING_FIRST: Duration = Duration::from_secs(15);
 const HOUSEKEEPING_EVERY: Duration = Duration::from_secs(60);
@@ -136,6 +143,8 @@ struct Server {
     /// The agent was started in a repository this space refuses, or the
     /// space's config could not be read to tell: nothing is served.
     refused: bool,
+    /// The agent's session id, or empty when it does not say.
+    session: String,
 }
 
 fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -361,8 +370,16 @@ impl Server {
         out
     }
 
+    /// Asked at every call: the hook marks a session while it runs.
+    fn session_refused(&self) -> bool {
+        !self.session.is_empty()
+            && space::read_config(&self.space_dir).map_or(true, |config| {
+                crate::hook::session_denied(&self.space_dir, &self.session, &config)
+            })
+    }
+
     fn call(&self, name: &str, args: &Value) -> Result<String, String> {
-        if self.refused {
+        if self.refused || self.session_refused() {
             return Err(format!(
                 "the {} memory is not available in this repository",
                 self.space
@@ -505,6 +522,7 @@ pub fn run(args: &[String]) -> i32 {
         space: name.clone(),
         project,
         refused,
+        session: std::env::var(SESSION_ENV).unwrap_or_default(),
     };
 
     let error = |code: f64, message: &str| {
@@ -635,6 +653,7 @@ mod tests {
             space: "test".into(),
             project: Some("github.com/o/r".into()),
             refused: false,
+            session: String::new(),
         }
     }
 
@@ -699,6 +718,24 @@ mod tests {
             .handle(&json::parse(r#"{"jsonrpc":"2.0","id":3,"method":"resources/list"}"#).unwrap())
             .unwrap();
         assert!(unknown.get("error").is_some());
+        std::fs::remove_dir_all(&s.space_dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_the_hook_marks_is_served_no_longer() {
+        let mut s = server();
+        s.session = "sess-9".into();
+        std::fs::write(
+            s.space_dir.join(space::CONFIG_FILE),
+            "deny_remotes = github.com/acme/*\n",
+        )
+        .unwrap();
+        assert!(!call(&s, "mem_projects", "{}").1);
+        let denied = s.space_dir.join(crate::hook::DENIED_DIR);
+        std::fs::create_dir_all(&denied).unwrap();
+        std::fs::write(denied.join("sess-9"), "").unwrap();
+        let (text, failed) = call(&s, "mem_search", r#"{"query":"hook"}"#);
+        assert!(failed && text.contains("not available"), "{text}");
         std::fs::remove_dir_all(&s.space_dir).unwrap();
     }
 
