@@ -17,6 +17,8 @@ const TARGET_LIMIT: usize = 300;
 /// A session id or a tool name.
 pub(crate) const NAME_LIMIT: usize = 128;
 const PROMPT_LIMIT: usize = 2048;
+/// See [`redacted_strings`].
+const ARGS_EDGE: usize = 128 * 1024;
 const TRANSCRIPT_TAIL: u64 = 512 * 1024;
 /// Arguments of an MCP tool read as text by the fences, when this short; of a
 /// longer call they read its paths, its commands and what is recorded.
@@ -432,7 +434,18 @@ fn looks_like_path(text: &str) -> bool {
 /// The arguments with each string redacted as it is. Written as JSON, a line
 /// break becomes `\n` and a quote `\"`, which hide from the rules where a word
 /// starts and ends.
-fn redacted_strings(value: &Value) -> Value {
+///
+/// Only the first and last [`ARGS_EDGE`] bytes of the strings are gone
+/// through, `at` counting them: more is cut out of what is recorded anyway,
+/// and a call that sends hundreds of files would take the hook's whole time.
+fn redacted_strings(value: &Value, at: &mut usize, total: usize) -> Value {
+    if let Value::Str(text) = value {
+        let start = *at;
+        *at += text.len();
+        if start >= ARGS_EDGE && *at + ARGS_EDGE <= total {
+            return Value::Str("…".into());
+        }
+    }
     match value {
         // A private span is left to the pass over the whole, which hides
         // everything after one that is never closed.
@@ -442,14 +455,29 @@ fn redacted_strings(value: &Value) -> Value {
         {
             Value::Str(clean(text, CONTENT_LIMIT))
         }
-        Value::Arr(items) => Value::Arr(items.iter().map(redacted_strings).collect()),
+        Value::Arr(items) => Value::Arr(
+            items
+                .iter()
+                .map(|v| redacted_strings(v, at, total))
+                .collect(),
+        ),
         Value::Obj(fields) => Value::Obj(
             fields
                 .iter()
-                .map(|(k, v)| (k.clone(), redacted_strings(v)))
+                .map(|(k, v)| (k.clone(), redacted_strings(v, at, total)))
                 .collect(),
         ),
         other => other.clone(),
+    }
+}
+
+/// How many bytes the strings of a value hold, keys aside.
+fn strings_len(value: &Value) -> usize {
+    match value {
+        Value::Str(text) => text.len(),
+        Value::Arr(items) => items.iter().map(strings_len).sum(),
+        Value::Obj(fields) => fields.iter().map(|(_, v)| strings_len(v)).sum(),
+        _ => 0,
     }
 }
 
@@ -591,7 +619,7 @@ fn tool_event(event: &mut Event, raw: &mut Raw, payload: &Value) -> Option<()> {
                 raw.text.clone_from(&args);
             }
             // What is recorded is written from strings redacted on their own.
-            let args = json::to_string(&redacted_strings(input));
+            let args = json::to_string(&redacted_strings(input, &mut 0, strings_len(input)));
             if is_mutating(name) {
                 event.kind = Kind::Change;
                 event.input = clean(&args, CONTENT_LIMIT);
@@ -1074,9 +1102,31 @@ mod tests {
     }
 
     #[test]
+    fn a_call_with_hundreds_of_files_keeps_its_ends_and_no_secret() {
+        use crate::json::Value::{Arr, Obj, Str};
+        let secret = "Hq71xPz0LLmm";
+        let file = |n: usize| {
+            let line = format!("deploy --token \"{secret}\"\n");
+            Obj(vec![
+                ("path".into(), Str(format!("src/f{n}.sh"))),
+                ("content".into(), Str(line.repeat(500))),
+            ])
+        };
+        let input = Obj(vec![("files".into(), Arr((0..200).map(file).collect()))]);
+        let total = strings_len(&input);
+        assert!(total > 8 * ARGS_EDGE);
+        let started = std::time::Instant::now();
+        let kept = json::to_string(&redacted_strings(&input, &mut 0, total));
+        assert!(!kept.contains(secret));
+        assert!(kept.contains("src/f0.sh") && kept.contains("src/f199.sh"));
+        assert!(kept.contains('…') && kept.len() > 2 * CONTENT_LIMIT);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    #[test]
     fn a_command_too_long_to_compare_is_taken_to_be_about_the_memory() {
         let started = std::time::Instant::now();
-        let command = "cd a; ".repeat(20_000);
+        let command: String = (0..150_000).map(|i| format!("./{i} ")).collect();
         let payload = json::parse(&format!(
             r#"{{"session_id":"s","cwd":"/r","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{{"command":"{command}"}}}}"#
         ))

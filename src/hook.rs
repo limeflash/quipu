@@ -135,8 +135,11 @@ pub(crate) const DENIED_DIR: &str = "state/denied";
 /// command or pasted log. Past it the event is refused.
 const MAX_PATHS: usize = 100_000;
 /// How far the `cd`s of one command may lead from where it starts. No disk
-/// takes a longer path, and each step costs as much as the way so far.
+/// takes a longer path, and each step costs as much as the way so far. A
+/// script that does `cd x` in every line gets here without going anywhere.
 const MAX_HERE: usize = 1024;
+/// Open parentheses and `pushd`s followed: no person or agent writes more.
+const DEPTH: usize = 64;
 /// Time for one check, well inside the hook's deadline: a slow disk refuses
 /// the event. Tests run unoptimized and beside each other.
 const CHECK_TIME: Duration = Duration::from_millis(if cfg!(test) { 8000 } else { 1200 });
@@ -557,15 +560,80 @@ fn starts_comment(before: Option<char>) -> bool {
 /// After these, a quoted text is a script of its own.
 const SCRIPT_FLAGS: &[&str] = &["-c", "-lc", "-ic", "-command", "/c", "/k"];
 
+/// The bodies of the here-documents of a command that are text to it, not a
+/// script: `cat > notes.md <<'EOF'`, but not `bash <<EOF`. Found by their
+/// marks alone, inside quotes too: `-m "$(cat <<'EOF'`.
+fn heredocs(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found: Vec<std::ops::Range<usize>> = Vec::new();
+    if !text.contains("<<") {
+        return found;
+    }
+    // Where each line that could end one is.
+    let mut ends: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let word = line.trim();
+        if !word.is_empty() && word.len() <= 64 && !word.contains(char::is_whitespace) {
+            ends.entry(word).or_default().push(at);
+        }
+        at += line.len();
+    }
+    // The end of the line being read, and whether a shell is named on it:
+    // looked for once, however many marks the line has.
+    let (mut line_end, mut runs) = (0, false);
+    let mut from = 0;
+    while let Some(mark) = text[from..].find("<<").map(|i| from + i) {
+        from = mark + 2;
+        let rest = &text[from..];
+        if rest.starts_with('<') {
+            from += 1;
+            continue;
+        }
+        let rest = rest.strip_prefix('-').unwrap_or(rest);
+        let rest = rest.trim_start_matches([' ', '\t']);
+        let rest = rest.trim_start_matches(['\'', '"', '\\']);
+        let length = rest
+            .find(|c: char| !(c.is_alphanumeric() || "_-.".contains(c)))
+            .unwrap_or(rest.len());
+        let Some(lines) = ends.get(&rest[..length]) else {
+            continue;
+        };
+        if mark >= line_end {
+            let Some(end) = text[mark..].find('\n') else {
+                break;
+            };
+            let start = text[..mark].rfind('\n').map_or(0, |i| i + 1);
+            line_end = mark + end + 1;
+            runs = split_words(&text[start..line_end]).any(crate::trust::is_shell);
+        }
+        // A second one of the same line starts where the first ends.
+        let body = line_end.max(found.last().map_or(0, |last| last.end));
+        let Some(&end) = lines.get(lines.partition_point(|&end| end < body)) else {
+            continue;
+        };
+        if !runs {
+            found.push(body..end);
+        }
+        // Past the body, unless the line has another mark.
+        if !text[from..line_end.max(from)].contains("<<") {
+            from = end;
+        }
+    }
+    found
+}
+
 /// The words as a shell reads them: a quoted text or an escaped space stays
 /// in its word. Gives each word to `emit`, with whether any of it was quoted,
 /// and returns what was quoted, which may be a command itself, with whether
 /// it follows a flag that makes it one. With `comments`, what follows a `#`
-/// is left out, so that an apostrophe there opens no quote.
+/// is left out, so that an apostrophe there opens no quote. The words of a
+/// here-document count as quoted. A parenthesis is given too, unquoted: what
+/// is in it may `cd` for itself alone.
 fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> Vec<(&str, bool)> {
     let mut quoted = Vec::new();
     let mut word = String::new();
     let (mut marked, mut script) = (false, false);
+    let mut texts = heredocs(text).into_iter().peekable();
     let mut end_word = |word: &mut String, marked: &mut bool, script: &mut bool| {
         if !word.is_empty() {
             *script = SCRIPT_FLAGS.iter().any(|f| word.eq_ignore_ascii_case(f));
@@ -581,6 +649,9 @@ fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> 
     let mut before = None;
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
+        let at = text.len() - rest.len();
+        while texts.next_if(|body| body.end <= at).is_some() {}
+        marked |= texts.peek().is_some_and(|body| body.contains(&at));
         rest = &rest[c.len_utf8()..];
         match c {
             '#' if comments && word.is_empty() && starts_comment(before) => {
@@ -607,7 +678,11 @@ fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> 
                 }
             }
             c if c.is_whitespace() || "`=;&|()<>,".contains(c) => {
-                end_word(&mut word, &mut marked, &mut script)
+                end_word(&mut word, &mut marked, &mut script);
+                if matches!(c, '(' | ')') {
+                    word.push(c);
+                    end_word(&mut word, &mut false, &mut script);
+                }
             }
             c => word.push(c),
         }
@@ -668,8 +743,18 @@ struct Walk<'a> {
     cwd: &'a Path,
     /// Where the `cd`s so far lead: the next name is read from there too.
     here: PathBuf,
+    /// Where `here` was before the last of them, for `cd -`.
+    before: PathBuf,
+    /// Where a flag such as `-C` sends the one program it is given to.
+    there: Option<PathBuf>,
+    /// Where each open parenthesis and each `pushd` goes back to.
+    opened: Vec<PathBuf>,
+    pushed: Vec<PathBuf>,
     /// The last word was a verb that takes a folder.
     enter: bool,
+    /// Which was `pushd`, or a flag.
+    push: bool,
+    by_flag: bool,
     shell: bool,
 }
 
@@ -678,7 +763,13 @@ impl<'a> Walk<'a> {
         Walk {
             cwd,
             here: cwd.to_path_buf(),
+            before: cwd.to_path_buf(),
+            there: None,
+            opened: Vec::new(),
+            pushed: Vec::new(),
             enter: false,
+            push: false,
+            by_flag: false,
             shell,
         }
     }
@@ -686,8 +777,21 @@ impl<'a> Walk<'a> {
     /// `quoted`: some of the word was in quotes, or that cannot be told, so
     /// the shell expands no bare pattern in it.
     fn word(&mut self, word: &str, quoted: bool, named: &mut Named) {
-        if let Some(rest) = glued_cd(word) {
-            self.enter = true;
+        if !quoted && word == "(" {
+            if self.opened.len() < DEPTH {
+                self.opened.push(self.here.clone());
+            }
+        } else if !quoted && word == ")" {
+            if let Some(back) = self.opened.pop() {
+                self.here = back;
+            }
+        } else if word.eq_ignore_ascii_case("popd") || word.eq_ignore_ascii_case("pop-location") {
+            self.enter = false;
+            if let Some(back) = self.pushed.pop() {
+                self.here = back;
+            }
+        } else if let Some(rest) = glued_cd(word) {
+            (self.enter, self.push, self.by_flag) = (true, false, false);
             self.name(rest, quoted, named);
         } else if word.starts_with('-') {
             self.flag(word, quoted, named);
@@ -697,51 +801,91 @@ impl<'a> Walk<'a> {
     }
 
     /// A flag may take a folder, or have a path glued to it: `-C/a`, `-I../b`,
-    /// `-Path:c`. Any other leaves a verb waiting: `cd -P x`.
+    /// `-Path:c`. Any other leaves a verb waiting: `cd -P x`, and so does one
+    /// with a value of its own: `cd -ErrorAction:Stop x`.
     fn flag(&mut self, word: &str, quoted: bool, named: &mut Named) {
+        let waiting = self.enter;
+        if waiting && word == "-" {
+            std::mem::swap(&mut self.here, &mut self.before);
+            self.enter = false;
+            return;
+        }
         if ENTER.iter().any(|v| word.eq_ignore_ascii_case(v)) || ENTER_FLAGS.contains(&word) {
+            self.by_flag |= !waiting;
             self.enter = true;
             return;
         }
-        if let Some(folder) = word.strip_prefix("-C").filter(|f| !f.is_empty()) {
-            self.enter = true;
-            self.name(folder, quoted, named);
-            return;
+        let folder = word.strip_prefix("-C").filter(|f| !f.is_empty());
+        if let Some(folder) = folder {
+            if !waiting {
+                (self.enter, self.by_flag) = (true, true);
+                self.name(folder, quoted, named);
+                return;
+            }
+            self.look(folder, quoted, true, named);
         }
         let glued = word
             .get(2..)
             .filter(|rest| rest.starts_with(['.', '$', '%']) || rest.get(1..2) == Some(":"));
-        let value = word.split_once(':').map(|(_, value)| value);
+        let value = word.split_once(':').filter(|(_, value)| !value.is_empty());
         let slashed = word.find(['/', '\\', '~']).map(|at| &word[at..]);
-        let enter = self.enter;
-        let mut read = false;
-        for path in [value, glued, slashed].into_iter().flatten() {
-            if !path.is_empty() {
-                self.enter = enter;
-                self.name(path, quoted, named);
-                read = true;
-            }
+        for path in [value.map(|(_, value)| value), glued, slashed]
+            .into_iter()
+            .flatten()
+        {
+            self.look(path, quoted, waiting, named);
         }
-        if !read {
-            self.enter = enter;
+        // `-Path:x`, by any beginning of its name, is the folder itself.
+        if let Some((flag, folder)) = value.filter(|_| waiting) {
+            let flag = flag[1..].to_ascii_lowercase();
+            if !flag.is_empty()
+                && ["path", "literalpath", "lp", "pspath"]
+                    .iter()
+                    .any(|name| name.starts_with(&flag))
+            {
+                self.name(folder, quoted, named);
+            }
         }
     }
 
     fn name(&mut self, word: &str, quoted: bool, named: &mut Named) {
-        let enter = self.enter;
+        let (enter, by_flag, push) = (self.enter, self.by_flag, self.push);
         // Also after a verb: the line or command between them is not seen.
         self.enter = ENTER.iter().any(|v| word.eq_ignore_ascii_case(v));
+        self.by_flag = false;
+        self.push =
+            word.eq_ignore_ascii_case("pushd") || word.eq_ignore_ascii_case("push-location");
+        let url = file_url(word);
+        if !self.look(word, quoted, enter, named) || !enter {
+            return;
+        }
+        let to = self.led(url.as_deref().unwrap_or(word));
+        if by_flag {
+            self.there = Some(to);
+            return;
+        }
+        let from = std::mem::replace(&mut self.here, to);
+        if push && self.pushed.len() < DEPTH {
+            self.pushed.push(from.clone());
+        }
+        self.before = from;
+        self.there = None;
+    }
+
+    /// Notes the paths a word may be; `enter` when a folder is expected. Says
+    /// whether it was read as one.
+    fn look(&self, word: &str, quoted: bool, enter: bool, named: &mut Named) -> bool {
         // Most words hold nothing of a path: one look tells, and a command
         // can be millions of them.
         let marked = |b| matches!(b, b'/' | b'\\' | b'~' | b'$' | b'%' | b'*' | b'?');
         if !enter && word != ".." && !word.bytes().any(marked) {
-            return;
+            return false;
         }
         let url = file_url(word);
         // Any other URL is no path of this disk.
         let word = match &url {
             Some(path) => path,
-            None if word.contains("://") => return,
+            None if word.contains("://") => return false,
             None => word,
         };
         // A path by its looks, or the bare name a shell is told to enter.
@@ -749,7 +893,7 @@ impl<'a> Walk<'a> {
             word.contains(['/', '\\']) || word.starts_with(['~', '$', '%']) || word == "..";
         let bare = self.shell && !quoted && !is_path && !enter && bare_pattern(word);
         if !(enter || is_path || bare) || named.overflow {
-            return;
+            return false;
         }
         // A bare `*` elsewhere is a list mark or an argument, and `/*`
         // or `**/` a mark in code: a pattern there needs a name too.
@@ -767,18 +911,21 @@ impl<'a> Walk<'a> {
                 if self.here != self.cwd {
                     named.push(self.here.join(&path), glob);
                 }
+                if let Some(there) = &self.there {
+                    named.push(there.join(&path), glob);
+                }
             }
             if trimmed.len() == word.len() {
                 break;
             }
         }
-        if enter {
-            self.go(word, named);
-        }
+        true
     }
 
-    /// Follows a `cd`, `..` taken off on paper as a shell does.
-    fn go(&mut self, to: &str, named: &mut Named) {
+    /// Where a `cd` leads from `here`, `..` taken off on paper as a shell
+    /// does. Past [`MAX_HERE`] the steps cannot have been one inside another:
+    /// they are counted from the start again.
+    fn led(&self, to: &str) -> PathBuf {
         let mut spellings = spelled_out(to);
         // Where `\` is no separator, the last reading has it as one.
         let path = if !cfg!(windows) && to.contains('\\') {
@@ -786,19 +933,24 @@ impl<'a> Walk<'a> {
         } else {
             spellings.into_iter().next()
         };
-        for part in path.iter().flat_map(|p| p.components()) {
-            match part {
-                Component::ParentDir => {
-                    self.here.pop();
+        let step = |from: &Path| {
+            let mut here = from.to_path_buf();
+            for part in path.iter().flat_map(|p| p.components()) {
+                match part {
+                    Component::ParentDir => {
+                        here.pop();
+                    }
+                    Component::CurDir => {}
+                    part => here.push(part),
                 }
-                Component::CurDir => {}
-                part => self.here.push(part),
             }
-            if self.here.as_os_str().len() > self.cwd.as_os_str().len() + MAX_HERE {
-                named.overflow = true;
-                return;
-            }
+            here
+        };
+        let here = step(&self.here);
+        if here.as_os_str().len() > self.cwd.as_os_str().len() + MAX_HERE {
+            return step(self.cwd);
         }
+        here
     }
 }
 
@@ -1140,6 +1292,107 @@ mod tests {
                 assert!(judged(&space, &code, &command, &deny, &paths).0, "{shown}");
             }
         }
+    }
+
+    #[test]
+    fn a_verb_waits_for_its_folder_past_flags_with_values() {
+        let (base, code, deny, paths) = fenced_code("fence-flags");
+        let space = base.join("space");
+        std::fs::create_dir_all(code.join("mine/sub")).unwrap();
+        for command in [
+            "cd -ErrorAction:Stop acmework",
+            "Set-Location -ErrorAction:SilentlyContinue acmework",
+            "pushd -EA:0 acmework",
+            "cd -Confirm:$false acmework",
+            "cd -WarningAction:Stop -Path acme-api",
+            "cd -ErrorAction:Stop -Pa:acmework",
+            // What a flag names is not where the shell goes.
+            "cd mine; cd -EA:Stop ..; cd acmework",
+            "cd mine && make -C sub && cd ../acmework",
+            "cd mine && x -Config a && make -C ../acmework",
+            "git -C mine -C ../acmework status",
+        ] {
+            assert!(judged(&space, &code, command, &deny, &paths).0, "{command}");
+        }
+        // Read from where the shell is by then.
+        let mine = code.join("mine");
+        for command in [
+            "(cd sub && make); cd .. && cat acmework/x",
+            "pushd sub; make; popd; cd ..; cat acmework/x",
+            "pushd sub; popd; cat ../acmework/x",
+            "cd sub && cd - && cd .. && cat acmework/x",
+            "$(cd sub && ls) && cd .. && ls acmework/",
+        ] {
+            assert!(judged(&space, &mine, command, &deny, &paths).0, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_long_script_of_short_steps_does_not_silence_a_session() {
+        let (base, code, deny, paths) = fenced_code("fence-steps");
+        let space = base.join("space");
+        for step in [
+            "(cd packages/billing-service && npm test)\n",
+            "pushd pkg; npm test; popd\n",
+            "cd pkg && make && cd -\n",
+            "(cd src && make)\n",
+            "cd my-project\n",
+            "make -C packages/billing-service test\n",
+        ] {
+            let script = step.repeat(300);
+            for command in [script.clone(), format!("cat > a.md <<'EOF'\n{script}EOF")] {
+                let (denied, took) = judged(&space, &code, &command, &deny, &paths);
+                assert!(!denied, "{step:?}: {took:?}");
+                let refused = format!("{command}\ncd acmework && make");
+                assert!(judged(&space, &code, &refused, &deny, &paths).0, "{step:?}");
+            }
+            // Nor is it taken to be about the memory.
+            let mut named = Named::default();
+            named.text(&code, &script, true);
+            assert!(!named.overflow, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn a_here_document_is_text_unless_a_shell_reads_it() {
+        let (base, code, deny, paths) = fenced_code("fence-heredoc");
+        let space = base.join("space");
+        for (command, expected) in [
+            ("cat > mine/N.md <<'EOF'\n- **API**: renamed\nEOF", false),
+            (
+                "cat > mine/N.md <<EOF\nit should *work* now\nEOF\nmake",
+                false,
+            ),
+            ("cat <<-EOF > mine/a.c\n\tjob *work;\n\tEOF", false),
+            ("git commit -F - <<'EOF'\n**Work** done\nEOF", false),
+            (
+                "git commit -m \"$(cat <<'EOF'\nsay \"hi\"\n**Work** done\nEOF\n)\"",
+                false,
+            ),
+            ("cat <<A <<B\n*work\nA\n*work\nB", false),
+            // A path in it is a path all the same, and so is what follows it.
+            ("cat > mine/N.md <<'EOF'\ncd acmework\nEOF", true),
+            ("cat > a <<'EOF'\nx\nEOF\ncat *work", true),
+            ("bash <<'EOF'\ngrep -rn TODO acmew*\nEOF", true),
+            ("cat <<'EOF' | bash -s\ngrep -rn TODO acmew*\nEOF", true),
+            // No body: the mark of a shift, or an end that never comes.
+            ("echo $((1 << 2)); cat *work", true),
+            ("cat <<EOF; cat *work", true),
+        ] {
+            let (denied, _) = judged(&space, &code, command, &deny, &paths);
+            assert_eq!(denied, expected, "{command}");
+        }
+        // Many marks cost no more than their number.
+        let started = Instant::now();
+        heredocs(&"cout << a << b\nb\n".repeat(100_000));
+        heredocs(&"cout << a << b ".repeat(100_000));
+        heredocs(&format!("{}\nb\nb\n", "x <<b ".repeat(100_000)));
+        heredocs(&format!(
+            "{}\n{}",
+            "x <<b ".repeat(50_000),
+            "b\n".repeat(50_000)
+        ));
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
     #[test]

@@ -172,6 +172,11 @@ const SHELLS: &[&str] = &[
 ];
 
 /// A program's name without its directory and `.exe`.
+/// Whether a word names a shell, its folder and `.exe` aside.
+pub(crate) fn is_shell(word: &str) -> bool {
+    SHELLS.contains(&program_name(word))
+}
+
 fn program_name(word: &str) -> &str {
     word.rsplit(['/', '\\'])
         .next()

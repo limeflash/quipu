@@ -630,6 +630,10 @@ impl Scan<'_> {
             }
             end = next;
         }
+        // A rule that found more of the same value takes the place of the one
+        // that stopped inside it.
+        self.hits
+            .retain(|h| h.rule.is_empty() || h.start != start || h.end >= end);
         if start >= end || self.taken(start, end) {
             return false;
         }
@@ -1279,7 +1283,10 @@ impl Scan<'_> {
                 continue;
             }
             at = skip_blanks(b, at + 1);
-            let quote = b.get(at).copied().filter(|c| matches!(c, b'"' | b'\''));
+            let quote = b
+                .get(at)
+                .copied()
+                .filter(|c| matches!(c, b'"' | b'\'' | b'`'));
             at += usize::from(quote.is_some());
             if newline < at {
                 newline = find(b, b"\n", at).unwrap_or(b.len());
@@ -1304,19 +1311,24 @@ impl Scan<'_> {
                         .any(|a| b[at..at + name].eq_ignore_ascii_case(a));
                     let mut start = at + name + 1;
                     start += usize::from(matches!(b.get(start), Some(b'"' | b'\'')));
-                    let end = start
-                        + b[start.min(pair_end)..pair_end]
-                            .iter()
-                            // What a cookie's value may not hold (RFC 6265).
-                            .take_while(|&&c| {
-                                !c.is_ascii_whitespace()
-                                    && !matches!(c, b'"' | b'\'' | b'\\' | b',' | b'`')
-                            })
-                            .count();
-                    let value = self.str(start, end);
-                    let random = value.len() >= 24
-                        || (value.len() >= 8 && value.bytes().any(|c| c.is_ascii_digit()));
-                    if !attribute && random && !is_placeholder_like(value) && !value.contains('(') {
+                    // What a cookie's value may not hold (RFC 6265). A `,` and
+                    // a backtick are sent all the same: the value is taken
+                    // with them, or up to the first if that is no secret.
+                    let until = |stops: &[u8]| {
+                        let pair = &b[start.min(pair_end)..pair_end];
+                        let ends = |c: &u8| c.is_ascii_whitespace() || stops.contains(c);
+                        start + pair.iter().position(ends).unwrap_or(pair.len())
+                    };
+                    let secret = |end: &usize| {
+                        let value = self.str(start, *end);
+                        let random = value.len() >= 24
+                            || (value.len() >= 8 && value.bytes().any(|c| c.is_ascii_digit()));
+                        random && !is_placeholder_like(value) && !value.contains('(')
+                    };
+                    let end = [until(b"\"'\\"), until(b"\"'\\,`")]
+                        .into_iter()
+                        .find(secret);
+                    if let Some(end) = end.filter(|_| !attribute) {
                         self.add(start, end, "cookie");
                     }
                 }
@@ -1642,8 +1654,9 @@ impl Scan<'_> {
             // a line of a test log.
             !(weak
                 && (is_reference(value)
-                    || is_email(value)
-                    || (sep == b':' && !quoted && self.is_mark(key_start))))
+                    || (["user", "login", "mail"].iter().any(|k| key.contains(k))
+                        && is_email(value))
+                    || (sep == b':' && !quoted && self.is_mark(key_start, value))))
         };
         if let Some(end) = self.secret_end(start, run, quoted, secret) {
             self.add(start, end, "assigned-secret");
@@ -1651,8 +1664,22 @@ impl Scan<'_> {
     }
 
     /// Whether a bare `pass` or `pwd` at `at`, before a `:`, is a word of a
-    /// line rather than a key: the `PASS` of a test log, `second pass:`.
-    fn is_mark(&self, at: usize) -> bool {
+    /// line rather than a key: the `PASS` of a test log, `second pass:`. Only
+    /// if `value` could be the name of a test or a thing: what looks made up
+    /// is a password wherever it stands.
+    fn is_mark(&self, at: usize, value: &str) -> bool {
+        // Letters to digits and back: `TestBase64Decode` 2, `Xk9mQ2vLp7z` 6.
+        let changes = value
+            .as_bytes()
+            .windows(2)
+            .filter(|w| {
+                (w[0].is_ascii_alphabetic() && w[1].is_ascii_digit())
+                    || (w[0].is_ascii_digit() && w[1].is_ascii_alphabetic())
+            })
+            .count();
+        if value.contains(['!', '#', '$', '%', '^', '&', '*', '@']) || changes > 3 {
+            return false;
+        }
         let b = self.b;
         let key: &[u8] = &b[at..(at + 5).min(b.len())];
         let bare = WEAK_KEY_WORDS.iter().any(|w| {
@@ -1664,7 +1691,11 @@ impl Scan<'_> {
             return false;
         }
         if b[at..].starts_with(b"PASS") {
-            return true;
+            return !self.follows_a_user(at);
+        }
+        // `second pass: O2-regalloc`, but `root pass: Summer2024x`.
+        if !value.contains(['-', '_', '/', '.']) {
+            return false;
         }
         let mut before = at;
         while before > 0 && matches!(b[before - 1], b' ' | b'\t') {
@@ -1680,6 +1711,21 @@ impl Scan<'_> {
                 .all(|&c| matches!(c, b' ' | b'\t')),
             Some(c) => !matches!(c, b'\n' | b'{' | b',' | b'(' | b'"' | b'\'' | b'\\'),
         }
+    }
+
+    /// Whether the line before the one of `at` names a user or a host: then
+    /// what follows is a list of credentials, not a test log.
+    fn follows_a_user(&self, at: usize) -> bool {
+        const REACH: usize = 200;
+        let near = &self.b[at.saturating_sub(REACH)..at];
+        let mut lines = near.rsplit(|&c| c == b'\n');
+        let own = lines.next().unwrap_or_default();
+        [own, lines.next().unwrap_or_default()].iter().any(|line| {
+            line.iter().any(|c| matches!(c, b':' | b'='))
+                && [&b"user"[..], b"login", b"host", b"mail"]
+                    .iter()
+                    .any(|w| find_ci(line, w, 0).is_some())
+        })
     }
 
     /// Where the value of a key that ends its line starts: the next line, if
@@ -2585,6 +2631,18 @@ mod tests {
             "smtpPass: Hq71-xPz0",
             "PASS=Hq71-xPz0",
             "userPass: Hq71x@Pz0.Ab1",
+            // Beside prose, or in a list of credentials.
+            "USER: admin\nPASS: Hq71#mQ2vLp7z",
+            "user=admin\nPASS: Hq71summer",
+            "root pass: Hq71summer",
+            "- admin pass: Hq71#mQ2vLp7z",
+            "the db pwd: Hq71mQ2vLp7z",
+            "PASS: Hq71mQ2vLp7z",
+            // An address is one only in the field of a user.
+            "DB_PASS=Hq71mQ2vLp7@prod.internal",
+            "smtp_pass: Hq71etValue9@mail.example",
+            // More of a value found by a later rule.
+            "DB_PASSWORD=Hq71Q2vLp7,Hq71://q",
         ] {
             let out = redact(text);
             assert!(!out.contains("Hq71"), "{text} -> {out}");
@@ -2601,6 +2659,10 @@ mod tests {
             r#""C:\mysql\bin\mysql.exe" -uroot -pHq71xPz db"#.to_string(),
             "MYSQL -uroot -pHq71xPz db".to_string(),
             "MySqlDump.EXE -u root -pHq71xPz db".to_string(),
+            "Cookie: sid=Hq71x,Hq71LLmmQ9w".into(),
+            "Cookie: session=a1b2c3d4e5,Hq71vNb2TTrrW5e".into(),
+            "Cookie: session=a1b2c3d4e5`Hq71vNb2TTrrW5e; b=1".into(),
+            "fetch(u, {Cookie: `sid=Hq71xPz0LL`}, f(x))".into(),
             format!("Cookie: {}sessionid=Hq71xPz", "a=1; ".repeat(1200))
                 .replace("Hq71xPz", "Hq71xPz0LL"),
         ] {
