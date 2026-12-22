@@ -2871,7 +2871,7 @@ mod tests {
         for file in spool::list(&spool_dir)
             .unwrap()
             .into_iter()
-            .filter(|f| !f.to_string_lossy().contains("bad"))
+            .filter(|f| !f.ends_with("00000000000000000001-1-bad.json"))
         {
             move_into(&file, &claim).unwrap();
         }
