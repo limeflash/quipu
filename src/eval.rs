@@ -468,6 +468,9 @@ fn redaction() -> std::io::Result<bool> {
     let mut on_disk = String::new();
     let mut files = 0;
     collect(&sandbox.root, &mut on_disk, &mut files)?;
+    // Everything on the disk is searched; the space's own files (its config,
+    // the config's lock) are not events.
+    let files = fs::read_dir(sandbox.spool())?.count();
     let expected = seeded.len() * 4;
     let mut leaks = 0;
     for (rule, _, secret) in &seeded {
@@ -489,7 +492,7 @@ fn redaction() -> std::io::Result<bool> {
     println!(
         "redaction: {} seeded secrets x 4 doors, {} event files written (expected {})",
         seeded.len(),
-        files - 1,
+        files,
         expected
     );
     println!("  leaked to disk:   {leaks}");
@@ -497,7 +500,7 @@ fn redaction() -> std::io::Result<bool> {
         "  false positives:  {false_positives} of {}",
         redact::corpus::harmless().len()
     );
-    Ok(leaks == 0 && false_positives == 0 && files - 1 == expected)
+    Ok(leaks == 0 && false_positives == 0 && files == expected)
 }
 
 fn collect(dir: &Path, out: &mut String, files: &mut usize) -> std::io::Result<()> {

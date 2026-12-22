@@ -430,6 +430,9 @@ struct Session<'a> {
     /// machine (see `trust::from_outside`). The model sees the whole batch,
     /// so every record made from it carries that.
     outside: bool,
+    /// The exchanges of this round. The model is not shown them as recorded
+    /// already: it is about to write records from the same turns.
+    answers: Vec<u128>,
     /// The branch each project of the batch was on, when not its default.
     branches: HashMap<String, String>,
 }
@@ -687,7 +690,7 @@ impl Session<'_> {
             .unwrap_or_default();
         let mut recorded: Vec<String> = mine
             .iter()
-            .filter(|r| r.kind != SUMMARY)
+            .filter(|r| r.kind != SUMMARY && !self.answers.contains(&r.id))
             .map(|r| line(r, true))
             .collect();
         keep_latest(&mut recorded, MAX_RECORDED_LINES);
@@ -1029,6 +1032,7 @@ impl Session<'_> {
         // Named by the end of its turn alone: a round that is run again
         // after a failure may no longer see where the work was.
         let id = record::keyed_id(&[&self.id, EXCHANGE, ended]);
+        self.answers.push(id);
         if index.by_prefix(&id_hex(id))?.is_some() {
             return Ok(());
         }
@@ -1422,6 +1426,7 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
             worked_at: 0,
             outside: false,
             branches: HashMap::new(),
+            answers: Vec::new(),
         }
         .run(claimed);
         match result {
@@ -3251,6 +3256,70 @@ mod tests {
         let all = Index::open(&space).unwrap().by_session("s1").unwrap();
         assert!(all.iter().any(|r| r.project.ends_with("/two")));
         assert!(all.iter().all(|r| r.trust == trust::EXTERNAL));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    /// Keeps the prompts it is sent and answers each with [`REPLY`].
+    struct Listening(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+    impl crate::chain::Backend for Listening {
+        fn name(&self) -> &str {
+            "fake:ear"
+        }
+        fn provider(&self) -> &str {
+            "fake"
+        }
+        fn hourly_limit(&self) -> usize {
+            0
+        }
+        fn call(
+            &self,
+            _system: &str,
+            user: &str,
+        ) -> Result<crate::chain::Reply, crate::chain::Failure> {
+            self.0.borrow_mut().push(user.to_string());
+            Ok(crate::chain::Reply {
+                text: REPLY.into(),
+                input_tokens: 1,
+                cached_tokens: 0,
+                output_tokens: 1,
+            })
+        }
+    }
+
+    #[test]
+    fn the_model_is_not_told_that_the_turn_it_reads_is_recorded_already() {
+        let space = temp_space();
+        let heard = std::rc::Rc::default();
+        let chain = Chain::new(
+            vec![Box::new(Listening(std::rc::Rc::clone(&heard)))],
+            &space,
+        );
+        for (at, word) in [(1, "alpha"), (20, "omega")] {
+            let asked = format!("question {word}");
+            let answer = format!("The {word} answer, long enough to be kept. ").repeat(4);
+            spool(&space, at, "s1", "prompt", "", "", &asked, "");
+            spool(
+                &space,
+                at + 1,
+                "s1",
+                "event",
+                "Edit",
+                "/nowhere/a.rs",
+                "- a",
+                "",
+            );
+            spool(&space, at + 2, "s1", "turn_end", "", "", "", &answer);
+            drain(&opts(&space, false), &chain).unwrap();
+        }
+        let heard = heard.borrow();
+        let recorded = |prompt: &str| {
+            let (_, rest) = prompt.split_once("## Already recorded").unwrap_or_default();
+            rest.split("\n## ").next().unwrap_or("").to_string()
+        };
+        assert!(!recorded(&heard[0]).contains("question alpha"));
+        let second = recorded(&heard[1]);
+        assert!(second.contains("question alpha") && !second.contains("question omega"));
         fs::remove_dir_all(&space).unwrap();
     }
 
