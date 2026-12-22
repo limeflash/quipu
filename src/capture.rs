@@ -15,7 +15,7 @@ use crate::readonly::is_read_only;
 const CONTENT_LIMIT: usize = 4096;
 const TARGET_LIMIT: usize = 300;
 /// A session id or a tool name.
-const NAME_LIMIT: usize = 128;
+pub(crate) const NAME_LIMIT: usize = 128;
 const PROMPT_LIMIT: usize = 2048;
 const TRANSCRIPT_TAIL: u64 = 512 * 1024;
 /// Arguments of an MCP tool read as text by the fences, when this short; of a
@@ -166,6 +166,14 @@ pub struct Captured {
     pub private: bool,
 }
 
+/// Says in the event that its command reaches outside this machine, by all of
+/// the command: what is kept of a long one may not show it. Apart from
+/// [`read_payload`], so that the hook judges the session first.
+pub fn mark_outside(event: &mut Event, raw: &Raw) {
+    event.outside = matches!(event.tool.as_str(), "Bash" | "PowerShell" | "shell")
+        && crate::trust::fetches(&raw.command);
+}
+
 /// [`read_payload`] without what is about the memory itself.
 #[cfg(test)]
 pub fn from_payload(
@@ -174,9 +182,9 @@ pub fn from_payload(
     private_roots: &[PathBuf],
     now: u64,
 ) -> Option<Event> {
-    read_payload(agent, payload, private_roots, now)
-        .filter(|c| !c.private)
-        .map(|c| c.event)
+    let mut captured = read_payload(agent, payload, private_roots, now)?;
+    mark_outside(&mut captured.event, &captured.raw);
+    (!captured.private).then_some(captured.event)
 }
 
 /// Builds the event for one hook payload, or `None` when nothing is to be
@@ -248,8 +256,6 @@ pub fn read_payload(
         _ => return None,
     }
     let private = touches_private(&event, &raw, private_roots);
-    event.outside = matches!(event.tool.as_str(), "Bash" | "PowerShell" | "shell")
-        && crate::trust::fetches(&raw.command);
     // After the checks that need the paths as they were. A file name can
     // hold a secret and a patch header can be made to; nothing else in the
     // event reaches the disk unredacted or unbounded either.
@@ -423,6 +429,30 @@ fn looks_like_path(text: &str) -> bool {
         && (text.contains(['/', '\\']) || text.starts_with(['~', '$', '%']))
 }
 
+/// The arguments with each string redacted as it is. Written as JSON, a line
+/// break becomes `\n` and a quote `\"`, which hide from the rules where a word
+/// starts and ends.
+fn redacted_strings(value: &Value) -> Value {
+    match value {
+        // A private span is left to the pass over the whole, which hides
+        // everything after one that is never closed.
+        Value::Str(text)
+            if text.contains(|c: char| c.is_control() || matches!(c, '"' | '\\'))
+                && !text.contains("<private>") =>
+        {
+            Value::Str(clean(text, CONTENT_LIMIT))
+        }
+        Value::Arr(items) => Value::Arr(items.iter().map(redacted_strings).collect()),
+        Value::Obj(fields) => Value::Obj(
+            fields
+                .iter()
+                .map(|(k, v)| (k.clone(), redacted_strings(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// Takes the paths and commands out of a tool's arguments, at any depth.
 fn read_args(value: &Value, key: &str, raw: &mut Raw) {
     match value {
@@ -560,6 +590,8 @@ fn tool_event(event: &mut Event, raw: &mut Raw, payload: &Value) -> Option<()> {
             if args.len() <= ARGS_LIMIT {
                 raw.text.clone_from(&args);
             }
+            // What is recorded is written from strings redacted on their own.
+            let args = json::to_string(&redacted_strings(input));
             if is_mutating(name) {
                 event.kind = Kind::Change;
                 event.input = clean(&args, CONTENT_LIMIT);
@@ -782,8 +814,12 @@ fn touches_private(event: &Event, raw: &Raw, roots: &[PathBuf]) -> bool {
     if roots.iter().any(|r| inside(&cwd, r, false)) {
         return true;
     }
-    let mut named = crate::hook::Named::unlimited();
+    let mut named = crate::hook::Named::default();
     named.call(Path::new(&raw.cwd), raw);
+    // What names more than can be compared is taken to name the memory.
+    if named.overflow {
+        return true;
+    }
     named.paths.iter().any(|(path, glob)| {
         let path = parts(&path.to_string_lossy());
         roots.iter().any(|r| inside(&path, r, *glob))
@@ -1008,6 +1044,47 @@ mod tests {
         // What the spool holds reads back as a turn end.
         let back = Event::from_json(&e.to_json()).unwrap();
         assert_eq!(back.kind, Kind::TurnEnd);
+    }
+
+    #[test]
+    fn a_secret_behind_the_quoting_of_arguments_is_redacted() {
+        use crate::json::Value::{Obj, Str};
+        let secret = "Hq71xPz0LLmm";
+        for command in [
+            format!("mysql -uroot -p\"{secret}\" db"),
+            format!("cd srv\nmysql -uroot -p{secret} db"),
+            format!("deploy --token \"{secret}\""),
+            format!("sshpass -p \"{secret}\" ssh a@b"),
+            format!("Connect-Thing\t-ApiKey\t{secret}"),
+        ] {
+            // A tool that changes something and one that only reads.
+            for tool in ["mcp__shell__execute", "mcp__db__query"] {
+                let args = vec![("command".to_string(), Str(command.clone()))];
+                let payload = Obj(vec![
+                    ("session_id".into(), Str("s".into())),
+                    ("cwd".into(), Str("/r".into())),
+                    ("hook_event_name".into(), Str("PostToolUse".into())),
+                    ("tool_name".into(), Str(tool.into())),
+                    ("tool_input".into(), Obj(args)),
+                ]);
+                let kept = from_payload("claude", &payload, &[], 0).unwrap().to_json();
+                assert!(!kept.contains(secret), "{tool} {command:?}: {kept}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_too_long_to_compare_is_taken_to_be_about_the_memory() {
+        let started = std::time::Instant::now();
+        let command = "cd a; ".repeat(20_000);
+        let payload = json::parse(&format!(
+            r#"{{"session_id":"s","cwd":"/r","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{{"command":"{command}"}}}}"#
+        ))
+        .unwrap();
+        let roots = [PathBuf::from("/home/me/.quipu")];
+        let got = read_payload("claude", &payload, &roots, 0).unwrap();
+        assert!(got.private);
+        assert!(started.elapsed().as_secs() < 8, "{:?}", started.elapsed());
     }
 
     #[test]

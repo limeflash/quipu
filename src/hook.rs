@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::{capture, json, project, space, spool};
@@ -18,9 +19,35 @@ const DEADLINE: Duration = Duration::from_secs(2);
 /// Larger payloads are not read; the event is skipped.
 const MAX_PAYLOAD: u64 = 32 * 1024 * 1024;
 
+/// The mark to leave if the deadline ends the hook while a session is still
+/// being judged: what could not be judged is refused.
+static PENDING: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn pending(marker: Option<PathBuf>) {
+    if let Ok(mut pending) = PENDING.lock() {
+        *pending = marker;
+    }
+}
+
+fn give_up() {
+    if let Ok(pending) = PENDING.lock()
+        && let Some(marker) = pending.as_ref()
+    {
+        mark(marker);
+    }
+}
+
+fn mark(marker: &Path) {
+    if let Some(dir) = marker.parent() {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(marker, "");
+    }
+}
+
 pub fn run(args: &[String]) {
     std::thread::spawn(|| {
         std::thread::sleep(DEADLINE);
+        give_up();
         std::process::exit(0);
     });
     let _ = capture_once(args);
@@ -57,21 +84,33 @@ fn capture_once(args: &[String]) -> Option<()> {
         Some(json::Value::Num(at)) if *at >= 0.0 => *at as u64,
         _ => now,
     };
-    let captured = capture::read_payload(agent, &payload, &private_roots(), now)?;
-    let event = captured.event;
     // No readable config, no capture: the deny list is in it.
     let config = space::read_config(&dir).ok()?;
+    let session: String = payload
+        .str_at("session_id")
+        .unwrap_or("")
+        .chars()
+        .take(capture::NAME_LIMIT)
+        .collect();
+    if !session.is_empty() && !(config.deny_remotes.is_empty() && config.deny_paths.is_empty()) {
+        pending(Some(marker(&dir, &session)));
+    }
+    let captured = capture::read_payload(agent, &payload, &private_roots(), now)?;
+    let mut event = captured.event;
     // Asked of a private call too: it may name a refused repository besides.
-    if is_denied(
+    let denied = is_denied(
         &event,
         &captured.raw,
         &config.deny_remotes,
         &config.deny_paths,
         &dir,
-    ) || captured.private
-    {
+    );
+    pending(None);
+    if denied || captured.private {
         return None;
     }
+    // Once the session is judged: the mark does not wait for this.
+    capture::mark_outside(&mut event, &captured.raw);
     spool::write(&dir.join(space::SPOOL_DIR), &event.to_json()).ok()?;
     if event.kind == capture::Kind::TurnEnd {
         // The hook's job ends here (DESIGN.md §3.1): the drain is a process
@@ -92,16 +131,15 @@ fn private_roots() -> Vec<PathBuf> {
 
 /// Sessions that touched a refused repository, one empty file each.
 pub(crate) const DENIED_DIR: &str = "state/denied";
-/// Distinct paths one event may name. More is not a command a person or an
-/// agent writes, and the event is refused: it cannot all be looked at.
-const MAX_PATHS: usize = 10_000;
-/// Folder entries read to expand the patterns of one event.
-const MAX_ENTRIES: usize = 20_000;
-/// Disk lookups to tell which repositories one event's paths are in.
-const MAX_LOOKUPS: usize = 20_000;
-/// Time for the whole check, well inside the hook's deadline: a slow disk
-/// refuses the event rather than let the watchdog end the process unmarked.
-const CHECK_TIME: Duration = Duration::from_millis(1200);
+/// Distinct paths one event may name: a bound on memory, far past any
+/// command or pasted log. Past it the event is refused.
+const MAX_PATHS: usize = 100_000;
+/// How far the `cd`s of one command may lead from where it starts. No disk
+/// takes a longer path, and each step costs as much as the way so far.
+const MAX_HERE: usize = 1024;
+/// Time for one check, well inside the hook's deadline: a slow disk refuses
+/// the event. Tests run unoptimized and beside each other.
+const CHECK_TIME: Duration = Duration::from_millis(if cfg!(test) { 8000 } else { 1200 });
 
 fn marker(space_dir: &Path, session: &str) -> PathBuf {
     // An id with no usable character still gets a file of its own, never
@@ -151,9 +189,8 @@ fn is_denied(
     };
     // Where the session is cannot be told: refuse rather than guess.
     let denied = cwd.trim().is_empty() || reaches(Path::new(cwd), event, raw, deny, paths);
-    if denied && let Some(dir) = marker.parent() {
-        let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::write(&marker, "");
+    if denied {
+        mark(&marker);
     }
     denied
 }
@@ -168,51 +205,156 @@ fn reaches(
     deny: &[String],
     paths: &[String],
 ) -> bool {
-    let started = Instant::now();
     let mut named = Named::default();
+    let started = named.started;
     named.push(cwd.to_path_buf(), false);
     named.path(cwd, &event.target);
     named.call(cwd, raw);
     // What is recorded is looked at too: a prompt, the text of an edit.
     named.text(cwd, &event.input, false);
     named.text(cwd, &event.target, false);
-    named.expand();
     if named.overflow {
         return true;
     }
-    for (path, _) in &named.paths {
-        if started.elapsed() > CHECK_TIME || project::path_refused(path, paths) {
-            return true;
-        }
-    }
-    !deny.is_empty() && in_refused_repository(&named.paths, deny, started)
+    let mut fence = Fence::new(deny, paths, started);
+    named
+        .paths
+        .iter()
+        .any(|(path, glob)| fence.refuses(path) || (*glob && fence.refuses_pattern(path)))
 }
 
-/// Whether one of `paths` is in a repository `deny` names. Each folder is
-/// looked at once, and each repository asked once.
-fn in_refused_repository(paths: &[(PathBuf, bool)], deny: &[String], started: Instant) -> bool {
-    let mut exists: HashMap<PathBuf, bool> = HashMap::new();
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut lookups = 0;
-    for (path, _) in paths {
-        // Symlinks are resolved from the deepest part that exists.
-        let Some(real) = path.ancestors().find(|level| {
-            *exists.entry(level.to_path_buf()).or_insert_with(|| {
-                lookups += 1;
-                level.exists()
-            })
-        }) else {
-            continue;
+/// One entry of a folder a pattern reaches into.
+struct Entry {
+    /// Lower case, as patterns are matched.
+    name: String,
+    path: PathBuf,
+    /// A plain file holds nothing and leads nowhere.
+    file: bool,
+}
+
+/// What the space refuses, with what has been looked up on disk so far: a
+/// folder is judged once, however many paths are in it.
+struct Fence<'a> {
+    deny: &'a [String],
+    paths: &'a [String],
+    /// The last part of each refused folder, as written and as it resolves,
+    /// lower case: only a path ending so can be one of them.
+    names: Vec<String>,
+    /// Paths judged by `paths`.
+    folders: HashMap<PathBuf, bool>,
+    /// Folders looked at for a repository, as named and as resolved. None was
+    /// in a refused one, or the check would have ended.
+    named: HashSet<PathBuf>,
+    walked: HashSet<PathBuf>,
+    listed: HashMap<PathBuf, Vec<Entry>>,
+    started: Instant,
+}
+
+impl<'a> Fence<'a> {
+    fn new(deny: &'a [String], paths: &'a [String], started: Instant) -> Self {
+        let mut names = Vec::new();
+        for pattern in paths {
+            let pattern = pattern.trim();
+            let home = pattern
+                .strip_prefix("~/")
+                .or(pattern.strip_prefix("~\\"))
+                .zip(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")));
+            let written = match home {
+                Some((rest, home)) => PathBuf::from(home).join(rest),
+                None => PathBuf::from(pattern),
+            };
+            let resolved = std::fs::canonicalize(&written).ok();
+            for path in [Some(written), resolved].into_iter().flatten() {
+                // A drive or the root: every path is looked at whole.
+                names.push(path.file_name().map_or_else(
+                    || "*".to_string(),
+                    |name| name.to_string_lossy().to_lowercase(),
+                ));
+            }
+        }
+        Fence {
+            deny,
+            paths,
+            names,
+            folders: HashMap::new(),
+            named: HashSet::new(),
+            walked: HashSet::new(),
+            listed: HashMap::new(),
+            started,
+        }
+    }
+
+    fn late(&self) -> bool {
+        self.started.elapsed() > CHECK_TIME
+    }
+
+    /// Whether `path` is in a refused folder or repository.
+    fn refuses(&mut self, path: &Path) -> bool {
+        self.late()
+            || (!self.paths.is_empty() && self.in_folder(path))
+            || (!self.deny.is_empty() && self.in_repository(path))
+    }
+
+    fn may_end_a_folder(&self, name: &str) -> bool {
+        // Past ASCII the disk decides what is the same name, and a `~` may be
+        // Windows' short form of one.
+        !name.is_ascii()
+            || name.contains('~')
+            || self.names.iter().any(|n| project::matches(n, name))
+    }
+
+    /// Whether a refused folder holds `path`: it holds the parent, or `path`
+    /// is one itself, or a link, `..` and the like lead elsewhere than the
+    /// words say and only resolving the whole of it tells.
+    fn in_folder(&mut self, path: &Path) -> bool {
+        if let Some(&known) = self.folders.get(path) {
+            return known;
+        }
+        let verdict = match (path.parent(), path.file_name()) {
+            _ if self.late() => return true,
+            (Some(parent), Some(name)) => {
+                let link = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
+                self.in_folder(parent)
+                    || ((link || self.may_end_a_folder(&name.to_string_lossy().to_lowercase()))
+                        && project::path_refused(path, self.paths))
+            }
+            _ => project::path_refused(path, self.paths),
         };
-        lookups += 1;
-        let real = std::fs::canonicalize(real).unwrap_or_else(|_| real.to_path_buf());
+        self.folders.insert(path.to_path_buf(), verdict);
+        verdict
+    }
+
+    /// Whether `path` is in a repository `deny` names. Each folder is looked
+    /// at once, and each repository asked once.
+    fn in_repository(&mut self, path: &Path) -> bool {
+        let kind = std::fs::symlink_metadata(path).map(|m| m.file_type()).ok();
+        // A file cannot hold a repository: its folder is what counts.
+        let mut level = match kind {
+            Some(kind) if kind.is_file() => path.parent(),
+            _ => Some(path),
+        };
+        // Links are resolved from the deepest part that exists.
+        let real = loop {
+            let Some(here) = level else {
+                return false;
+            };
+            if self.late() {
+                return true;
+            }
+            if !self.named.insert(here.to_path_buf()) {
+                return false;
+            }
+            if let Ok(real) = std::fs::canonicalize(here) {
+                break real;
+            }
+            level = here.parent();
+        };
         for level in real.ancestors() {
             // A folder seen before has had its parents seen with it.
-            if !seen.insert(level.to_path_buf()) {
+            if !self.walked.insert(level.to_path_buf()) {
                 break;
             }
-            lookups += 2;
-            if lookups > MAX_LOOKUPS || started.elapsed() > CHECK_TIME {
+            if self.late() {
                 return true;
             }
             // A repository, or a folder holding its namesake (§1.2).
@@ -222,34 +364,116 @@ fn in_refused_repository(paths: &[(PathBuf, bool)], deny: &[String], started: In
                 .flatten()
                 .filter(|dir| dir.join(".git").exists())
                 .collect::<Vec<_>>();
-            if holds.iter().any(|dir| project::refused(dir, deny)) {
+            if holds.iter().any(|dir| project::refused(dir, self.deny)) {
                 return true;
             }
             if !holds.is_empty() {
                 break;
             }
         }
+        false
     }
-    false
+
+    /// Whether something a pattern stands for on this disk is refused, as a
+    /// shell would expand it. Only what could be is looked at: the folder the
+    /// pattern starts from, the folders and links it goes through, and a file
+    /// with the name of a refused folder. A folder of any number of plain
+    /// files costs its listing and no more.
+    fn refuses_pattern(&mut self, pattern: &Path) -> bool {
+        let mut found = vec![PathBuf::new()];
+        let mut wild = false;
+        let mut parts = pattern.components().peekable();
+        while let Some(part) = parts.next() {
+            let text = part.as_os_str().to_string_lossy();
+            // The prefix of a verbatim Windows path holds a `?`.
+            let is_pattern = matches!(part, Component::Normal(_)) && text.contains(['*', '?', '[']);
+            if !is_pattern {
+                found.iter_mut().for_each(|p| p.push(part));
+                continue;
+            }
+            if !wild && found.iter().any(|folder| self.refuses(folder)) {
+                return true;
+            }
+            wild = true;
+            let want = text.to_lowercase();
+            let mut next = Vec::new();
+            for folder in found {
+                if !self.list(&folder) {
+                    return true;
+                }
+                let mut reached = false;
+                let matched: Vec<(PathBuf, bool)> = self.listed[&folder]
+                    .iter()
+                    .filter(|e| glob_matches(&want, &e.name))
+                    .inspect(|_| reached = true)
+                    .filter(|e| !e.file || self.may_end_a_folder(&e.name))
+                    .map(|e| (e.path.clone(), e.file))
+                    .collect();
+                // Files of a refused folder, however many, are its own.
+                if reached && self.refuses(&folder) {
+                    return true;
+                }
+                // At the end of the pattern the matches are what it names;
+                // before it, the folders to go on from.
+                let last = parts.peek().is_none();
+                for (path, file) in matched {
+                    if last && self.refuses(&path) {
+                        return true;
+                    }
+                    if !last && !file {
+                        next.push(path);
+                    }
+                }
+            }
+            found = next;
+        }
+        // What the fixed parts after a wildcard name, where it is there.
+        wild && found.iter().any(|p| p.exists() && self.refuses(p))
+    }
+
+    /// Reads a folder, once. `false` when there was no time to read it all.
+    fn list(&mut self, folder: &Path) -> bool {
+        if self.listed.contains_key(folder) {
+            return true;
+        }
+        let mut entries = Vec::new();
+        for (i, entry) in std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .enumerate()
+        {
+            if i % 256 == 0 && self.late() {
+                return false;
+            }
+            entries.push(Entry {
+                name: entry.file_name().to_string_lossy().to_lowercase(),
+                path: entry.path(),
+                file: entry.file_type().is_ok_and(|kind| kind.is_file()),
+            });
+        }
+        self.listed.insert(folder.to_path_buf(), entries);
+        true
+    }
 }
 
 /// The paths an event names, each with whether a shell would expand it as a
 /// pattern.
-#[derive(Default)]
 pub(crate) struct Named {
     pub paths: Vec<(PathBuf, bool)>,
     seen: HashSet<PathBuf>,
-    /// There is more than can be looked at on disk.
+    /// There is more than can be looked at within the limits.
     pub overflow: bool,
-    /// No limit: for a check that only compares names.
-    unlimited: bool,
+    started: Instant,
 }
 
-impl Named {
-    pub(crate) fn unlimited() -> Named {
+impl Default for Named {
+    fn default() -> Named {
         Named {
-            unlimited: true,
-            ..Named::default()
+            paths: Vec::new(),
+            seen: HashSet::new(),
+            overflow: false,
+            started: Instant::now(),
         }
     }
 }
@@ -325,26 +549,46 @@ fn split_words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty() && w.len() < 1024)
 }
 
+/// Whether a `#` after `before` starts a comment.
+fn starts_comment(before: Option<char>) -> bool {
+    before.is_none_or(|c| c.is_whitespace() || ";&|(){}".contains(c))
+}
+
+/// After these, a quoted text is a script of its own.
+const SCRIPT_FLAGS: &[&str] = &["-c", "-lc", "-ic", "-command", "/c", "/k"];
+
 /// The words as a shell reads them: a quoted text or an escaped space stays
-/// in its word. Gives each word to `emit` and returns what was quoted, which
-/// may be a command itself.
-fn shell_words(text: &str, mut emit: impl FnMut(&str)) -> Vec<&str> {
+/// in its word. Gives each word to `emit`, with whether any of it was quoted,
+/// and returns what was quoted, which may be a command itself, with whether
+/// it follows a flag that makes it one. With `comments`, what follows a `#`
+/// is left out, so that an apostrophe there opens no quote.
+fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> Vec<(&str, bool)> {
     let mut quoted = Vec::new();
     let mut word = String::new();
-    let mut end_word = |word: &mut String| {
-        if !word.is_empty() && word.len() < 1024 {
-            emit(word);
+    let (mut marked, mut script) = (false, false);
+    let mut end_word = |word: &mut String, marked: &mut bool, script: &mut bool| {
+        if !word.is_empty() {
+            *script = SCRIPT_FLAGS.iter().any(|f| word.eq_ignore_ascii_case(f));
+            if word.len() < 1024 {
+                emit(word, *marked);
+            }
         }
         word.clear();
+        *marked = false;
     };
     // A quote with no partner (an apostrophe in prose) is an ordinary mark.
     let mut unpaired = [false; 2];
+    let mut before = None;
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         rest = &rest[c.len_utf8()..];
         match c {
+            '#' if comments && word.is_empty() && starts_comment(before) => {
+                rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+            }
             '\\' | '`' if rest.starts_with(' ') => {
                 word.push(' ');
+                marked = true;
                 rest = &rest[1..];
             }
             '"' | '\'' => {
@@ -353,20 +597,70 @@ fn shell_words(text: &str, mut emit: impl FnMut(&str)) -> Vec<&str> {
                     Some(close) => {
                         let inner = &rest[..close];
                         word.push_str(inner);
+                        marked = true;
                         if inner.contains(char::is_whitespace) {
-                            quoted.push(inner);
+                            quoted.push((inner, script));
                         }
                         rest = &rest[close + 1..];
                     }
                     None => unpaired[kind] = true,
                 }
             }
-            c if c.is_whitespace() || "`=;&|()<>,".contains(c) => end_word(&mut word),
+            c if c.is_whitespace() || "`=;&|()<>,".contains(c) => {
+                end_word(&mut word, &mut marked, &mut script)
+            }
             c => word.push(c),
         }
+        before = Some(c);
     }
-    end_word(&mut word);
+    end_word(&mut word, &mut marked, &mut script);
     quoted
+}
+
+/// `cd..`, `cd\x`: `cmd` and PowerShell need no space there.
+fn glued_cd(word: &str) -> Option<&str> {
+    let rest = word.get(2..)?;
+    (word.get(..2)?.eq_ignore_ascii_case("cd")
+        && (rest.starts_with(['/', '\\']) || rest.starts_with("..")))
+    .then_some(rest)
+}
+
+/// The file a `file://` URL names.
+fn file_url(word: &str) -> Option<String> {
+    let rest = word.get(7..)?;
+    if !word.get(..7)?.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let rest = match rest.get(..10) {
+        Some(host) if host.eq_ignore_ascii_case("localhost/") => &rest[9..],
+        _ => rest,
+    };
+    // `%20` and the like.
+    let mut bytes = Vec::with_capacity(rest.len());
+    let mut at = 0;
+    while let Some(&b) = rest.as_bytes().get(at) {
+        let code = (b == b'%')
+            .then(|| rest.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        bytes.push(code.unwrap_or(b));
+        at += if code.is_some() { 3 } else { 1 };
+    }
+    let path = String::from_utf8_lossy(&bytes).into_owned();
+    // `file:///C:/x`
+    let drive = path.as_bytes().get(2) == Some(&b':');
+    Some(match path.strip_prefix('/') {
+        Some(rest) if drive => rest.to_string(),
+        _ => path,
+    })
+}
+
+/// A bare name the shell would expand: `acme*`. One wildcard and a letter are
+/// marks of code or prose (`*p`, `why?`) more often than a pattern.
+fn bare_pattern(word: &str) -> bool {
+    let inner = word.strip_suffix('?').unwrap_or(word);
+    (word.contains('*') || inner.contains('?'))
+        && word.chars().filter(|c| c.is_alphanumeric()).count() >= 2
 }
 
 /// Reads the words of one command in order.
@@ -389,52 +683,133 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn word(&mut self, word: &str, named: &mut Named) {
-        let enter = self.enter;
-        // A flag of the verb itself: `cd -P x`, `cd /d x`, `-Path x`.
-        if enter && (word.starts_with('-') || word.eq_ignore_ascii_case("/d")) {
+    /// `quoted`: some of the word was in quotes, or that cannot be told, so
+    /// the shell expands no bare pattern in it.
+    fn word(&mut self, word: &str, quoted: bool, named: &mut Named) {
+        if let Some(rest) = glued_cd(word) {
+            self.enter = true;
+            self.name(rest, quoted, named);
+        } else if word.starts_with('-') {
+            self.flag(word, quoted, named);
+        } else if !(self.enter && word.eq_ignore_ascii_case("/d")) {
+            self.name(word, quoted, named);
+        }
+    }
+
+    /// A flag may take a folder, or have a path glued to it: `-C/a`, `-I../b`,
+    /// `-Path:c`. Any other leaves a verb waiting: `cd -P x`.
+    fn flag(&mut self, word: &str, quoted: bool, named: &mut Named) {
+        if ENTER.iter().any(|v| word.eq_ignore_ascii_case(v)) || ENTER_FLAGS.contains(&word) {
+            self.enter = true;
             return;
         }
+        if let Some(folder) = word.strip_prefix("-C").filter(|f| !f.is_empty()) {
+            self.enter = true;
+            self.name(folder, quoted, named);
+            return;
+        }
+        let glued = word
+            .get(2..)
+            .filter(|rest| rest.starts_with(['.', '$', '%']) || rest.get(1..2) == Some(":"));
+        let value = word.split_once(':').map(|(_, value)| value);
+        let slashed = word.find(['/', '\\', '~']).map(|at| &word[at..]);
+        let enter = self.enter;
+        let mut read = false;
+        for path in [value, glued, slashed].into_iter().flatten() {
+            if !path.is_empty() {
+                self.enter = enter;
+                self.name(path, quoted, named);
+                read = true;
+            }
+        }
+        if !read {
+            self.enter = enter;
+        }
+    }
+
+    fn name(&mut self, word: &str, quoted: bool, named: &mut Named) {
+        let enter = self.enter;
+        // Also after a verb: the line or command between them is not seen.
+        self.enter = ENTER.iter().any(|v| word.eq_ignore_ascii_case(v));
+        // Most words hold nothing of a path: one look tells, and a command
+        // can be millions of them.
+        let marked = |b| matches!(b, b'/' | b'\\' | b'~' | b'$' | b'%' | b'*' | b'?');
+        if !enter && word != ".." && !word.bytes().any(marked) {
+            return;
+        }
+        let url = file_url(word);
+        // Any other URL is no path of this disk.
+        let word = match &url {
+            Some(path) => path,
+            None if word.contains("://") => return,
+            None => word,
+        };
         // A path by its looks, or the bare name a shell is told to enter.
         let is_path =
             word.contains(['/', '\\']) || word.starts_with(['~', '$', '%']) || word == "..";
-        if (enter || is_path) && !named.overflow {
-            // A bare `*` elsewhere is a list mark or an argument, and `/*`
-            // or `**/` a mark in code: a pattern there needs a name too.
-            let glob = self.shell
-                && word.contains(['*', '?', '['])
-                && (enter || word.contains(['/', '\\']) && word.chars().any(char::is_alphanumeric));
-            // A sentence's full stop or colon is not the folder's.
-            let trimmed = word.trim_end_matches(['.', ':']);
-            for spelling in [word, trimmed] {
-                if spelling.is_empty() || (spelling.len() < word.len() && word == "..") {
-                    continue;
-                }
-                for path in spelled_out(spelling) {
-                    named.push(self.cwd.join(&path), glob);
-                    if self.here != self.cwd {
-                        named.push(self.here.join(&path), glob);
-                    }
-                }
-                if trimmed.len() == word.len() {
-                    break;
+        let bare = self.shell && !quoted && !is_path && !enter && bare_pattern(word);
+        if !(enter || is_path || bare) || named.overflow {
+            return;
+        }
+        // A bare `*` elsewhere is a list mark or an argument, and `/*`
+        // or `**/` a mark in code: a pattern there needs a name too.
+        let glob = self.shell
+            && word.contains(['*', '?', '['])
+            && (enter || bare || is_path && word.chars().any(char::is_alphanumeric));
+        // A sentence's full stop or colon is not the folder's.
+        let trimmed = word.trim_end_matches(['.', ':']);
+        for spelling in [word, trimmed] {
+            if spelling.is_empty() || (spelling.len() < word.len() && word == "..") {
+                continue;
+            }
+            for path in spelled_out(spelling) {
+                named.push(self.cwd.join(&path), glob);
+                if self.here != self.cwd {
+                    named.push(self.here.join(&path), glob);
                 }
             }
-            if enter && let Some(path) = spelled_out(word).first() {
-                self.here.push(path);
+            if trimmed.len() == word.len() {
+                break;
             }
         }
-        self.enter = !enter && ENTER.iter().any(|v| word.eq_ignore_ascii_case(v))
-            || ENTER_FLAGS.contains(&word);
+        if enter {
+            self.go(word, named);
+        }
+    }
+
+    /// Follows a `cd`, `..` taken off on paper as a shell does.
+    fn go(&mut self, to: &str, named: &mut Named) {
+        let mut spellings = spelled_out(to);
+        // Where `\` is no separator, the last reading has it as one.
+        let path = if !cfg!(windows) && to.contains('\\') {
+            spellings.pop()
+        } else {
+            spellings.into_iter().next()
+        };
+        for part in path.iter().flat_map(|p| p.components()) {
+            match part {
+                Component::ParentDir => {
+                    self.here.pop();
+                }
+                Component::CurDir => {}
+                part => self.here.push(part),
+            }
+            if self.here.as_os_str().len() > self.cwd.as_os_str().len() + MAX_HERE {
+                named.overflow = true;
+                return;
+            }
+        }
     }
 }
 
 impl Named {
     fn push(&mut self, path: PathBuf, glob: bool) {
-        if !self.unlimited && self.paths.len() >= MAX_PATHS {
+        if self.paths.len() >= MAX_PATHS {
             self.overflow |= !self.seen.contains(&path);
         } else if self.seen.insert(path.clone()) {
             self.paths.push((path, glob));
+            self.overflow |=
+                self.paths.len().is_multiple_of(256) && self.started.elapsed() > CHECK_TIME;
         }
     }
 
@@ -461,76 +836,21 @@ impl Named {
     /// would, and lets patterns be patterns.
     fn text(&mut self, cwd: &Path, text: &str, shell: bool) {
         let mut walk = Walk::new(cwd, shell);
-        split_words(text).for_each(|w| walk.word(w, self));
-        let mut walk = Walk::new(cwd, shell);
-        let quoted = shell_words(text, |w| walk.word(w, self));
-        // `bash -c "cd 'a folder' && make"`: one level further in.
-        for inner in quoted {
+        split_words(text).for_each(|w| walk.word(w, true, self));
+        // Read with and without the comments: which `#` is one depends on the
+        // shell, and more readings can only refuse more.
+        let readings: &[bool] = if shell && text.contains('#') {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &comments in readings {
             let mut walk = Walk::new(cwd, shell);
-            shell_words(inner, |w| walk.word(w, self));
-        }
-    }
-
-    /// Adds what each pattern stands for on this disk, as a shell would
-    /// expand it.
-    fn expand(&mut self) {
-        let patterns: Vec<PathBuf> = self
-            .paths
-            .iter()
-            .filter(|(_, glob)| *glob)
-            .map(|(path, _)| path.clone())
-            .collect();
-        // Each folder is read once, however many patterns reach into it.
-        let mut listed: HashMap<PathBuf, Vec<(String, PathBuf)>> = HashMap::new();
-        let mut read = 0;
-        for pattern in patterns {
-            let mut found = vec![PathBuf::new()];
-            let mut wild = false;
-            for part in pattern.components() {
-                let text = part.as_os_str().to_string_lossy();
-                // The prefix of a verbatim Windows path holds a `?`.
-                let is_pattern =
-                    matches!(part, Component::Normal(_)) && text.contains(['*', '?', '[']);
-                if !is_pattern {
-                    found.iter_mut().for_each(|p| p.push(part));
-                    continue;
-                }
-                wild = true;
-                let want = text.to_lowercase();
-                let mut next = Vec::new();
-                for dir in found {
-                    let entries = listed.entry(dir).or_insert_with_key(|dir| {
-                        std::fs::read_dir(dir)
-                            .into_iter()
-                            .flatten()
-                            .flatten()
-                            .take(MAX_ENTRIES + 1)
-                            .map(|entry| {
-                                read += 1;
-                                let name = entry.file_name().to_string_lossy().to_lowercase();
-                                (name, entry.path())
-                            })
-                            .collect()
-                    });
-                    next.extend(
-                        entries
-                            .iter()
-                            .filter(|(name, _)| glob_matches(&want, name))
-                            .map(|(_, path)| path.clone()),
-                    );
-                    if read > MAX_ENTRIES || next.len() > MAX_PATHS {
-                        self.overflow = true;
-                        return;
-                    }
-                }
-                found = next;
-            }
-            // Like a shell, a pattern stands only for what is there.
-            if wild {
-                found
-                    .into_iter()
-                    .filter(|p| p.exists())
-                    .for_each(|p| self.push(p, false));
+            let quoted = shell_words(text, comments, |w, q| walk.word(w, q, self));
+            // `bash -c "cd 'a folder' && make"`: one level further in.
+            for (inner, script) in quoted {
+                let mut walk = Walk::new(cwd, shell);
+                shell_words(inner, comments, |w, q| walk.word(w, q || !script, self));
             }
         }
     }
@@ -704,6 +1024,223 @@ mod tests {
         // More than can be looked at is not let through.
         let flood: String = (0..MAX_PATHS + 1).map(|i| format!("./f{i} ")).collect();
         assert!(denied(format!("touch {flood}")));
+    }
+
+    /// `code` with `acmework` (refused by path), `acme-api` (refused by its
+    /// remote) and `mine`, and what refuses them.
+    fn fenced_code(name: &str) -> (PathBuf, PathBuf, Vec<String>, Vec<String>) {
+        let base = crate::newfile::scratch(name);
+        let code = base.join("code");
+        for dir in ["acmework", "mine", "acme-api/.git", "acme-api/src"] {
+            std::fs::create_dir_all(code.join(dir)).unwrap();
+        }
+        std::fs::write(
+            code.join("acme-api/.git/config"),
+            "[remote \"origin\"]\n\turl = git@github.com:acme/api.git\n",
+        )
+        .unwrap();
+        let paths = vec![code.join("acmework").to_string_lossy().into_owned()];
+        let deny = vec!["github.com/acme/*".to_string()];
+        (base, code, deny, paths)
+    }
+
+    /// Whether the command run in `cwd` is refused, with the time it took.
+    fn judged(
+        space: &Path,
+        cwd: &Path,
+        command: &str,
+        deny: &[String],
+        paths: &[String],
+    ) -> (bool, Duration) {
+        let started = Instant::now();
+        let input = vec![("command", json::Value::Str(command.into()))];
+        let denied = denied_call(space, cwd, "Bash", input, deny, paths);
+        (denied, started.elapsed())
+    }
+
+    #[test]
+    fn a_long_chain_of_cds_is_judged_in_time() {
+        let (base, code, deny, paths) = fenced_code("fence-cds");
+        let space = base.join("space");
+        let judged = |command: &str| judged(&space, &code, command, &deny, &paths);
+        for count in [1000, 20_000] {
+            let (_, took) = judged(&"cd a; ".repeat(count));
+            assert!(took.as_secs() < 8, "{count}: {took:?}");
+        }
+        // Going in and back out again stays where it was.
+        let around = "cd mine && make && cd ..; ".repeat(600);
+        assert!(!judged(&around).0);
+        assert!(judged(&format!("{around}cd acmework && make")).0);
+    }
+
+    #[test]
+    fn a_pattern_over_a_large_folder_does_not_silence_a_session() {
+        let (base, code, deny, paths) = fenced_code("fence-glob");
+        let space = base.join("space");
+        let deps = code.join("mine/target/deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        for i in 0..20_500 {
+            std::fs::write(deps.join(format!("libzz-{i}.rlib")), "").unwrap();
+        }
+        let judged = |command: &str| judged(&space, &code, command, &deny, &paths).0;
+        for command in [
+            "ls mine/target/deps/libzz-*.rlib",
+            "ls mine/*/deps/*.rlib",
+            "cd mine && ls target/deps/lib*",
+        ] {
+            assert!(!judged(command), "{command}");
+        }
+        // What a pattern can lead to is still seen.
+        std::fs::write(code.join("acme-api/src/a.rs"), "").unwrap();
+        for command in [
+            "cat */src/*.rs",
+            "cat acme-a*/src/a.rs",
+            "ls acme*",
+            "ls ./acmew*",
+        ] {
+            assert!(judged(command), "{command}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(code.join("acmework"), deps.join("link")).unwrap();
+            std::fs::write(code.join("acmework/x"), "").unwrap();
+            assert!(judged("cat mine/target/deps/lin*/x"));
+            assert!(judged("ls mine/target/deps/lin*"));
+            // Plain files of a refused folder, reached through the link.
+            assert!(judged("cat mine/target/deps/lin*/*"));
+        }
+    }
+
+    #[test]
+    fn links_and_long_lists_do_not_silence_a_session() {
+        let (base, code, deny, paths) = fenced_code("fence-lists");
+        let space = base.join("space");
+        for i in 0..50 {
+            std::fs::create_dir_all(code.join(format!("mine/d{i}"))).unwrap();
+        }
+        let urls: String = (0..11_000)
+            .map(|i| format!("https://example.com/item/{i}\n"))
+            .collect();
+        let added: String = (0..15_000)
+            .map(|i| format!("mine/d{}/file{i}.rs ", i % 50))
+            .collect();
+        let log: String = (0..30_000)
+            .map(|i| format!("error at /nowhere/acme/d{}/file{i}.rs:3\n", i % 100))
+            .collect();
+        for command in [
+            format!("cat > urls.txt <<'EOF'\n{urls}EOF"),
+            format!("git add {added}"),
+            format!("cat > log.txt <<'EOF'\n{log}EOF"),
+        ] {
+            let shown: String = command.chars().take(40).collect();
+            let (denied, took) = judged(&space, &code, &command, &deny, &paths);
+            assert!(!denied, "{shown}: {took:?}");
+            for place in ["acmework", "acme-api"] {
+                let command = format!("{command}\ncd {place} && make");
+                assert!(judged(&space, &code, &command, &deny, &paths).0, "{shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_is_refused_through_comments_glued_flags_and_urls() {
+        let (base, code, _, mut paths) = fenced_code("fence-bypass");
+        let space = base.join("space");
+        std::fs::create_dir_all(code.join("acme work")).unwrap();
+        paths.push(code.join("acme work").to_string_lossy().into_owned());
+        let full = code.join("acmework").to_string_lossy().replace('\\', "/");
+        let root = full.trim_start_matches('/');
+        let mine = code.join("mine");
+        let denied = |cwd: &Path, command: &str| judged(&space, cwd, command, &[], &paths).0;
+        for command in [
+            "# don't stop\ncd 'acme work' && make".to_string(),
+            "make # it's fine\ncd \"acme work\" && make".to_string(),
+            format!("make -C{full}"),
+            format!("gcc -I{full}/include x.c"),
+            format!("cc -isystem{full}/include x.c"),
+            "make -Cacmework".to_string(),
+            format!("git clone file:///{root} x"),
+            format!("git clone file://localhost/{root} x"),
+            format!("curl FILE:///{root}/a"),
+            "grep -rn TODO acmew*".to_string(),
+            "cat *work".to_string(),
+            "Set-Location -Path:acmework".to_string(),
+            "cd -LiteralPath:'acme work'".to_string(),
+            "cd..\\code\\acmework".to_string(),
+        ] {
+            assert!(denied(&code, &command), "{command}");
+        }
+        assert!(denied(&mine, "cd..\\acmework"));
+        assert!(denied(&mine, "CD..; cd acmework"));
+        for command in [
+            "# don't stop\ncd mine && make",
+            "find mine -name '*.rs' | grep -v \"a*b\"",
+            "git log --format=%s -- 'mine/*'",
+            "curl https://example.com/acmework",
+            "echo 'int *p = a[0] * b;' > mine/a.c",
+            "make -Cmine -j8",
+        ] {
+            assert!(!denied(&code, command), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_session_the_deadline_finds_unjudged_is_marked() {
+        let space = crate::newfile::scratch("fence-deadline");
+        let left = marker(&space, "unjudged");
+        pending(Some(marker(&space, "judged")));
+        pending(Some(left.clone()));
+        give_up();
+        pending(None);
+        assert!(left.exists() && !marker(&space, "judged").exists());
+    }
+
+    /// Random text of the marks a command is made of, then a `cd` into a
+    /// folder by name: the name is found, and nothing panics. Deterministic.
+    #[test]
+    fn a_folder_entered_after_any_text_is_named() {
+        const PIECES: &[&str] = &[
+            "a", " ", "\n", "/", "\\", ".", "..", "-", "-C", "-I", ":", "=", ";", "&", "|", "(",
+            ")", "*", "?", "[", "]", "$", "%", "~", "cd", "cd..", "file://", "://", "%2", "中",
+            "é", "😀", "\u{a0}", "#", "<", ">", "{", "}", ",",
+        ];
+        const PAIRED: &[&str] = &["'a b'", "\"c;d\"", "\n# don't\n", "\n# \"\n", "`e`", "\\ "];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let cwd = std::env::temp_dir().join("acme-code");
+        let enter = [
+            "cd 'acme work'",
+            "cd \"acme work\"",
+            "cd acme\\ work",
+            "Set-Location -Path:'acme work'",
+            "make -C 'acme work'",
+        ];
+        for round in 0..20_000 {
+            let mut command = String::new();
+            for _ in 0..below(30) {
+                command.push_str(match below(5) {
+                    0 => PAIRED[below(PAIRED.len())],
+                    _ => PIECES[below(PIECES.len())],
+                });
+            }
+            let _ = crate::trust::fetches(&command);
+            let mut named = Named::default();
+            named.text(&cwd, &command, true);
+            named.text(&cwd, &command, false);
+            command.push('\n');
+            command.push_str(enter[round % enter.len()]);
+            let mut named = Named::default();
+            named.text(&cwd, &command, true);
+            assert!(
+                named.overflow || named.paths.iter().any(|(p, _)| p.ends_with("acme work")),
+                "{round} {command:?}"
+            );
+        }
     }
 
     #[test]
