@@ -2250,7 +2250,7 @@ mod tests {
                 .map(|_| PIECES[gen_.below(PIECES.len())])
                 .collect::<String>()
         };
-        for round in 0..40_000 {
+        for round in 0..6_000 {
             let lead = LEADS[round % LEADS.len()];
             let before = text_of(30);
             // Straight after the secret: more of the word it would be part

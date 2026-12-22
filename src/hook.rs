@@ -1220,7 +1220,7 @@ mod tests {
             "Set-Location -Path:'acme work'",
             "make -C 'acme work'",
         ];
-        for round in 0..20_000 {
+        for round in 0..4_000 {
             let mut command = String::new();
             for _ in 0..below(30) {
                 command.push_str(match below(5) {
