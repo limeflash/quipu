@@ -23,7 +23,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::json::{self, Value};
-use crate::project::{self, Key};
+use crate::project;
 use crate::{index::Index, space};
 
 const DEADLINE: Duration = Duration::from_secs(1);
@@ -264,9 +264,10 @@ fn remind_for(dir: &Path, config: &space::Config, payload: &Value) -> Option<Str
     {
         return None;
     }
-    let Key::Remote(project) = project::key_for(cwd) else {
+    let project = project::key_for(cwd).project(config.machine_id);
+    if project.is_empty() {
         return None;
-    };
+    }
     if Index::open(dir)
         .ok()?
         .by_project(&project, 1)

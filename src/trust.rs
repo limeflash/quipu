@@ -124,6 +124,9 @@ const OUTSIDE_TOOLS: &[&str] = &[
 /// Whether an event brought content from outside this machine into the
 /// turn. Errs towards yes: the cost of a wrong yes is a label.
 pub fn from_outside(event: &Event) -> bool {
+    if event.outside {
+        return true;
+    }
     let tool = event.tool.as_str();
     match tool {
         "WebFetch" | "WebSearch" => true,

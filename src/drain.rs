@@ -2024,6 +2024,7 @@ mod tests {
             target: target.into(),
             input: input.into(),
             output: output.into(),
+            outside: false,
             at: NOW - 60 + n as u64,
         }
         .to_json();

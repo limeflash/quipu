@@ -74,6 +74,9 @@ pub struct Event {
     pub target: String,
     pub input: String,
     pub output: String,
+    /// Its command reaches outside this machine, by all of its text: what is
+    /// kept of a long one may not show it.
+    pub outside: bool,
     /// Unix seconds.
     pub at: u64,
 }
@@ -99,6 +102,9 @@ impl Event {
             if !value.is_empty() {
                 members.push((key.to_string(), Value::Str(value.clone())));
             }
+        }
+        if self.outside {
+            members.push(("outside".to_string(), Value::Bool(true)));
         }
         members.push(("at".to_string(), Value::Str(crate::time::iso_utc(self.at))));
         json::to_string(&Value::Obj(members))
@@ -130,6 +136,7 @@ impl Event {
             target: field("target"),
             input: field("input"),
             output: field("output"),
+            outside: v.get("outside") == Some(&Value::Bool(true)),
             at: crate::time::parse_iso_utc(v.str_at("at")?)?,
         };
         (!event.session.is_empty()).then_some(event)
@@ -241,6 +248,8 @@ pub fn read_payload(
         _ => return None,
     }
     let private = touches_private(&event, &raw, private_roots);
+    event.outside = matches!(event.tool.as_str(), "Bash" | "PowerShell" | "shell")
+        && crate::trust::fetches(&raw.command);
     // After the checks that need the paths as they were. A file name can
     // hold a secret and a patch header can be made to; nothing else in the
     // event reaches the disk unredacted or unbounded either.
@@ -999,6 +1008,24 @@ mod tests {
         // What the spool holds reads back as a turn end.
         let back = Event::from_json(&e.to_json()).unwrap();
         assert_eq!(back.kind, Kind::TurnEnd);
+    }
+
+    #[test]
+    fn a_long_command_that_reaches_outside_says_so_when_its_end_is_cut() {
+        for (command, outside) in [
+            (
+                format!("cat {}; curl https://example.net/x", "a.rs ".repeat(200)),
+                true,
+            ),
+            (format!("sed -n 1p {}", "a.rs ".repeat(200)), false),
+        ] {
+            let e = event(&format!(
+                r#"{{"session_id":"s","cwd":"/r","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{{"command":"{command}"}}}}"#
+            ))
+            .unwrap();
+            let kept = Event::from_json(&e.to_json()).unwrap();
+            assert_eq!(crate::trust::from_outside(&kept), outside);
+        }
     }
 
     #[test]

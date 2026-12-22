@@ -13,7 +13,7 @@ use std::path::Path;
 
 use crate::index::Index;
 use crate::json::{self, Value};
-use crate::project::{self, Key};
+use crate::project;
 use crate::record::{BY_HAND, EXCHANGE, LEARNING, SUMMARY, Version, short_id};
 use crate::{drain, space};
 
@@ -346,10 +346,7 @@ fn block_for(space_dir: &Path, name: &str, payload: &Value) -> Option<String> {
     {
         return None;
     }
-    let project = match project::key_for(cwd) {
-        Key::Remote(project) => project,
-        _ => String::new(),
-    };
+    let project = project::key_for(cwd).project(config.machine_id);
 
     let index = Index::open(space_dir).ok()?;
     let mut records = if project.is_empty() {
@@ -473,6 +470,33 @@ mod tests {
 
     fn never(_: u128) -> bool {
         false
+    }
+
+    #[test]
+    fn a_repository_without_a_remote_is_shown_its_own_records() {
+        let base = crate::newfile::scratch("context-local");
+        let dir = space::init_in(&base.join("home"), "personal").unwrap();
+        let machine = space::read_config(&dir).unwrap().machine_id;
+        let repo = base.join("sketch");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/config"), "[core]\n").unwrap();
+        let own = Version {
+            project: project::key_for(&repo).project(machine),
+            ..record(1, "decision", "captured", "Drawn by hand", 60)
+        };
+        assert!(own.project.starts_with(project::LOCAL));
+        crate::log::append(&dir, machine, &[own]).unwrap();
+        let block = |cwd: &Path| {
+            let cwd = Value::Str(cwd.to_string_lossy().into_owned());
+            let payload = vec![
+                ("session_id".into(), Value::Str("s".into())),
+                ("cwd".into(), cwd),
+                ("source".into(), Value::Str("startup".into())),
+            ];
+            block_for(&dir, "personal", &Value::Obj(payload)).unwrap_or_default()
+        };
+        assert!(block(&repo).contains("Drawn by hand"));
+        assert!(!block(&base).contains("Drawn by hand"));
     }
 
     #[test]

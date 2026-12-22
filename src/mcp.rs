@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use crate::index::Index;
 use crate::json::{self, Value};
-use crate::project::{self, Key};
+use crate::project;
 use crate::record::{SUMMARY, Version, short_id};
 use crate::search::Query;
 use crate::view::{self, View};
@@ -503,18 +503,14 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("quipu: no space named {name:?}; create it with: quipu init --space {name}");
         return 1;
     };
-    let project =
-        std::env::current_dir()
-            .ok()
-            .and_then(|dir| match project::key_for(Path::new(&dir)) {
-                Key::Remote(key) => Some(key),
-                _ => None,
-            });
     // Where the agent is decides what it may read; if that cannot be told,
     // nothing is served.
-    let refused = match (std::env::current_dir(), space::read_config(&space_dir)) {
-        (Ok(dir), Ok(config)) => project::fenced(&dir, &config.deny_remotes, &config.deny_paths),
-        _ => true,
+    let (project, refused) = match (std::env::current_dir(), space::read_config(&space_dir)) {
+        (Ok(dir), Ok(config)) => (
+            Some(project::key_for(&dir).project(config.machine_id)).filter(|p| !p.is_empty()),
+            project::fenced(&dir, &config.deny_remotes, &config.deny_paths),
+        ),
+        _ => (None, true),
     };
     housekeeping(name.clone());
     let server = Server {
