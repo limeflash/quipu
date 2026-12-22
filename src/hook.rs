@@ -738,39 +738,65 @@ fn bare_pattern(word: &str) -> bool {
         && word.chars().filter(|c| c.is_alphanumeric()).count() >= 2
 }
 
+/// Where a shell is, as far as its words tell.
+#[derive(Clone)]
+struct Place {
+    here: PathBuf,
+    /// Where `here` was before the last `cd`, for `cd -`.
+    before: PathBuf,
+    /// Where each `pushd` goes back to.
+    pushed: Vec<PathBuf>,
+}
+
+/// The `cd`s of a command followed in one way.
+struct Track {
+    place: Place,
+    /// What each open parenthesis goes back to.
+    opened: Vec<Place>,
+    /// Whether a `cd` to a folder that is not on the disk is taken to have
+    /// failed. It may also have been removed since: both ways are followed.
+    on_disk: bool,
+}
+
+/// Folders listed to follow `cd acme*` in one command.
+const MAX_LISTED: usize = 32;
+
 /// Reads the words of one command in order.
 struct Walk<'a> {
     cwd: &'a Path,
     /// Where the `cd`s so far lead: the next name is read from there too.
-    here: PathBuf,
-    /// Where `here` was before the last of them, for `cd -`.
-    before: PathBuf,
+    tracks: [Track; 2],
     /// Where a flag such as `-C` sends the one program it is given to.
     there: Option<PathBuf>,
-    /// Where each open parenthesis and each `pushd` goes back to.
-    opened: Vec<PathBuf>,
-    pushed: Vec<PathBuf>,
     /// The last word was a verb that takes a folder.
     enter: bool,
     /// Which was `pushd`, or a flag.
     push: bool,
     by_flag: bool,
     shell: bool,
+    listed: usize,
 }
 
 impl<'a> Walk<'a> {
     fn new(cwd: &'a Path, shell: bool) -> Self {
+        let track = |on_disk| Track {
+            place: Place {
+                here: cwd.to_path_buf(),
+                before: cwd.to_path_buf(),
+                pushed: Vec::new(),
+            },
+            opened: Vec::new(),
+            on_disk,
+        };
         Walk {
             cwd,
-            here: cwd.to_path_buf(),
-            before: cwd.to_path_buf(),
+            tracks: [track(false), track(true)],
             there: None,
-            opened: Vec::new(),
-            pushed: Vec::new(),
             enter: false,
             push: false,
             by_flag: false,
             shell,
+            listed: 0,
         }
     }
 
@@ -778,17 +804,23 @@ impl<'a> Walk<'a> {
     /// the shell expands no bare pattern in it.
     fn word(&mut self, word: &str, quoted: bool, named: &mut Named) {
         if !quoted && word == "(" {
-            if self.opened.len() < DEPTH {
-                self.opened.push(self.here.clone());
+            for track in &mut self.tracks {
+                if track.opened.len() < DEPTH {
+                    track.opened.push(track.place.clone());
+                }
             }
         } else if !quoted && word == ")" {
-            if let Some(back) = self.opened.pop() {
-                self.here = back;
+            for track in &mut self.tracks {
+                if let Some(back) = track.opened.pop() {
+                    track.place = back;
+                }
             }
         } else if word.eq_ignore_ascii_case("popd") || word.eq_ignore_ascii_case("pop-location") {
             self.enter = false;
-            if let Some(back) = self.pushed.pop() {
-                self.here = back;
+            for Track { place, .. } in &mut self.tracks {
+                if let Some(back) = place.pushed.pop() {
+                    place.before = std::mem::replace(&mut place.here, back);
+                }
             }
         } else if let Some(rest) = glued_cd(word) {
             (self.enter, self.push, self.by_flag) = (true, false, false);
@@ -806,7 +838,9 @@ impl<'a> Walk<'a> {
     fn flag(&mut self, word: &str, quoted: bool, named: &mut Named) {
         let waiting = self.enter;
         if waiting && word == "-" {
-            std::mem::swap(&mut self.here, &mut self.before);
+            for Track { place, .. } in &mut self.tracks {
+                std::mem::swap(&mut place.here, &mut place.before);
+            }
             self.enter = false;
             return;
         }
@@ -859,17 +893,43 @@ impl<'a> Walk<'a> {
         if !self.look(word, quoted, enter, named) || !enter {
             return;
         }
-        let to = self.led(url.as_deref().unwrap_or(word));
+        let to = url.as_deref().unwrap_or(word);
         if by_flag {
-            self.there = Some(to);
+            self.there = Some(self.led(&self.tracks[1].place.here, to));
             return;
         }
-        let from = std::mem::replace(&mut self.here, to);
-        if push && self.pushed.len() < DEPTH {
-            self.pushed.push(from.clone());
-        }
-        self.before = from;
         self.there = None;
+        for i in 0..self.tracks.len() {
+            let mut to = self.led(&self.tracks[i].place.here, to);
+            if self.tracks[i].on_disk && !to.is_dir() {
+                match self.expanded(&to) {
+                    Some(folder) => to = folder,
+                    None => continue,
+                }
+            }
+            let place = &mut self.tracks[i].place;
+            let from = std::mem::replace(&mut place.here, to);
+            if push && place.pushed.len() < DEPTH {
+                place.pushed.push(from.clone());
+            }
+            place.before = from;
+        }
+    }
+
+    /// The folder `cd acme*` enters: the first its last part stands for.
+    fn expanded(&mut self, pattern: &Path) -> Option<PathBuf> {
+        let want = pattern.file_name()?.to_string_lossy().to_lowercase();
+        if !want.contains(['*', '?', '[']) || self.listed >= MAX_LISTED {
+            return None;
+        }
+        self.listed += 1;
+        std::fs::read_dir(pattern.parent()?)
+            .ok()?
+            .flatten()
+            .filter(|e| glob_matches(&want, &e.file_name().to_string_lossy().to_lowercase()))
+            .map(|e| e.path())
+            .filter(|path| path.is_dir())
+            .min()
     }
 
     /// Notes the paths a word may be; `enter` when a folder is expected. Says
@@ -908,8 +968,12 @@ impl<'a> Walk<'a> {
             }
             for path in spelled_out(spelling) {
                 named.push(self.cwd.join(&path), glob);
-                if self.here != self.cwd {
-                    named.push(self.here.join(&path), glob);
+                let [paper, disk] = &self.tracks;
+                if paper.place.here != self.cwd {
+                    named.push(paper.place.here.join(&path), glob);
+                }
+                if disk.place.here != paper.place.here {
+                    named.push(disk.place.here.join(&path), glob);
                 }
                 if let Some(there) = &self.there {
                     named.push(there.join(&path), glob);
@@ -922,10 +986,10 @@ impl<'a> Walk<'a> {
         true
     }
 
-    /// Where a `cd` leads from `here`, `..` taken off on paper as a shell
+    /// Where a `cd` leads from `from`, `..` taken off on paper as a shell
     /// does. Past [`MAX_HERE`] the steps cannot have been one inside another:
     /// they are counted from the start again.
-    fn led(&self, to: &str) -> PathBuf {
+    fn led(&self, from: &Path, to: &str) -> PathBuf {
         let mut spellings = spelled_out(to);
         // Where `\` is no separator, the last reading has it as one.
         let path = if !cfg!(windows) && to.contains('\\') {
@@ -946,7 +1010,7 @@ impl<'a> Walk<'a> {
             }
             here
         };
-        let here = step(&self.here);
+        let here = step(from);
         if here.as_os_str().len() > self.cwd.as_os_str().len() + MAX_HERE {
             return step(self.cwd);
         }

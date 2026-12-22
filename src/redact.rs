@@ -583,9 +583,28 @@ fn is_cmdlet(value: &str) -> bool {
     })
 }
 
-/// An unquoted value that is an expression or a type, not a literal.
+/// How often letters turn to digits and back: `TestBase64Decode` 2,
+/// `Xk9mQ2vLp7z` 6. More than [`MADE_UP`] is no name a person gives.
+fn turns(value: &str) -> usize {
+    value
+        .as_bytes()
+        .windows(2)
+        .filter(|w| {
+            (w[0].is_ascii_alphabetic() && w[1].is_ascii_digit())
+                || (w[0].is_ascii_digit() && w[1].is_ascii_alphabetic())
+        })
+        .count()
+}
+
+const MADE_UP: usize = 3;
+
+/// An unquoted value that is an expression or a type, not a literal. What
+/// stands before the bracket of a call is a name: a password with a bracket
+/// after it is not.
 fn looks_like_code(value: &str) -> bool {
-    value.contains(['(', '[', '<', '{'])
+    value
+        .find(['(', '[', '<', '{'])
+        .is_some_and(|at| at < 8 || turns(&value[..at]) <= MADE_UP)
         || ["process.", "os.", "env.", "std::", "self.", "this."]
             .iter()
             .any(|p| value.starts_with(p))
@@ -1668,16 +1687,7 @@ impl Scan<'_> {
     /// if `value` could be the name of a test or a thing: what looks made up
     /// is a password wherever it stands.
     fn is_mark(&self, at: usize, value: &str) -> bool {
-        // Letters to digits and back: `TestBase64Decode` 2, `Xk9mQ2vLp7z` 6.
-        let changes = value
-            .as_bytes()
-            .windows(2)
-            .filter(|w| {
-                (w[0].is_ascii_alphabetic() && w[1].is_ascii_digit())
-                    || (w[0].is_ascii_digit() && w[1].is_ascii_alphabetic())
-            })
-            .count();
-        if value.contains(['!', '#', '$', '%', '^', '&', '*', '@']) || changes > 3 {
+        if value.contains(['!', '#', '$', '%', '^', '&', '*', '@']) || turns(value) > MADE_UP {
             return false;
         }
         let b = self.b;
@@ -2641,6 +2651,9 @@ mod tests {
             // An address is one only in the field of a user.
             "DB_PASS=Hq71mQ2vLp7@prod.internal",
             "smtp_pass: Hq71etValue9@mail.example",
+            // A bracket after it does not make it code.
+            "DB_PASSWORD=Hq71Q2vLp7[1]",
+            "deploy --password=Hq71Q2vLp7<b>",
             // More of a value found by a later rule.
             "DB_PASSWORD=Hq71Q2vLp7,Hq71://q",
         ] {
