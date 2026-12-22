@@ -37,6 +37,11 @@ pub fn concurrent(head: &Version, new: &Version) -> bool {
     if (&head.title, &head.what, head.deleted) == (&new.title, &new.what, new.deleted) {
         return false;
     }
+    // One machine's own versions follow one another: an earlier one that
+    // arrives late (packs come in any order) is history, not a second head.
+    if head.machine == new.machine && new.hlc < head.hlc {
+        return false;
+    }
     match new.based_on {
         // Built on something at least as new as the head: the head is
         // behind it, not beside it.
@@ -210,7 +215,8 @@ pub fn forget(space_dir: &Path, id: u128) -> Result<Version, String> {
     Ok(tomb)
 }
 
-/// Puts a session's records that have no project into `project`: a new
+/// Puts a session's records that have no project, or one that exists on
+/// this machine only, into `project`: a new
 /// version of each, written by this machine, which the other machines take
 /// at their next sync. For records written before the folder had a remote.
 /// Records already in a project, and forgotten ones, are left as they are.
@@ -232,7 +238,10 @@ pub fn move_session(
         .by_session(session)
         .map_err(io_text)?
         .into_iter()
-        .filter(|head| head.project.is_empty() && !head.deleted)
+        .filter(|head| {
+            (head.project.is_empty() || head.project.starts_with(crate::project::LOCAL))
+                && !head.deleted
+        })
         .map(|head| {
             hlc += 1;
             Version {

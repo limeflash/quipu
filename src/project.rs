@@ -20,6 +20,28 @@ pub enum Key {
     None,
 }
 
+/// What names a repository without a usable remote; never synced.
+pub const LOCAL: &str = "local/";
+
+impl Key {
+    /// The project a record is filed under: empty outside a repository, and
+    /// `local/<machine>/<root path>` for one without a remote (§1.2).
+    pub fn project(self, machine: u64) -> String {
+        match self {
+            Key::Remote(key) => key,
+            // Lowercase like every other key, so a search by it finds it.
+            Key::Local(root) => format!(
+                "{LOCAL}{machine:016x}/{}",
+                root.to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_start_matches('/')
+                    .to_lowercase()
+            ),
+            Key::None => String::new(),
+        }
+    }
+}
+
 /// How far up to look for a repository.
 const MAX_DEPTH: usize = 40;
 

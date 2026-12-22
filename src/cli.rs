@@ -882,7 +882,7 @@ pub fn sync(args: &[String]) -> i32 {
     }
     if report.set_aside > 0 {
         eprintln!(
-            "quipu: {} version(s) dated more than a day ahead were not applied; check the other machine's clock",
+            "quipu: {} version(s) dated more than a day ahead were not applied yet; check the other machine's clock",
             report.set_aside
         );
     }
@@ -926,6 +926,12 @@ pub fn rotate(args: &[String]) -> i32 {
                 done.old_deleted,
                 args.get("space").unwrap_or("<name>")
             );
+            if done.left > 0 {
+                eprintln!(
+                    "quipu: {} pack(s) do not open with the old key and were left in the store; what they hold was not written again",
+                    done.left
+                );
+            }
             0
         }
         Err(why) => fail(&why),

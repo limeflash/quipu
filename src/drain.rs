@@ -16,7 +16,7 @@
 //! 6. A session that fails goes back to the spool; after three failed
 //!    rounds it is parked and reported, never retried forever.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -55,6 +55,9 @@ const MAX_RELATED_QUERY: usize = 400;
 const MIN_FINAL_FOR_SUMMARY: usize = 500;
 /// A final message shorter than this ("Done.") is not kept as an exchange.
 const MIN_EXCHANGE: usize = 80;
+/// Final messages shown to the model when several turns of a session are
+/// taken at once: the latest ones, up to this many characters in all.
+const MAX_FINALS: usize = 12_000;
 const STALE_CLAIM_SECS: u64 = 1800;
 /// A temporary file this old was left by a process that died.
 const LEFTOVER_SECS: u64 = 3600;
@@ -75,6 +78,9 @@ pub(crate) const EVENTS_DIR: &str = "events";
 /// Sessions that kept failing, set aside.
 pub(crate) const PARKED_DIR: &str = "state/parked";
 const ATTEMPTS_DIR: &str = "state/attempts";
+/// Sessions whose unfinished turn has read the outside world: an empty file
+/// each. The rest of the turn may come in a later round.
+const OUTSIDE_DIR: &str = "state/outside";
 const CALLS_FILE: &str = "state/calls.jsonl";
 
 #[derive(Debug, Default, PartialEq)]
@@ -229,11 +235,8 @@ fn set_attempts(space_dir: &Path, session: &str, count: u32) {
 /// in one repository filed the work under that one (about 3% of shell
 /// changes, measured 2026-12-20). Read-only commands keep the session's
 /// directory: reading another repository is mostly research for this one.
-fn project_of(event: &Event) -> String {
-    match project::key_for(&repo_dir(event)) {
-        Key::Remote(key) => key,
-        _ => String::new(),
-    }
+fn project_of(event: &Event, machine: u64) -> String {
+    project::key_for(&repo_dir(event)).project(machine)
 }
 
 /// The directory whose repository [`project_of`] chose for the event.
@@ -253,7 +256,7 @@ fn repo_dir(event: &Event) -> PathBuf {
     ]
     .into_iter()
     .flatten()
-    .find(|dir| matches!(project::key_for(dir), Key::Remote(_)))
+    .find(|dir| project::key_for(dir) != Key::None)
     .unwrap_or(Path::new(&event.cwd))
     .to_path_buf()
 }
@@ -823,9 +826,13 @@ impl Session<'_> {
                 origin: CAPTURED.into(),
                 project: project.to_string(),
                 session: self.id.clone(),
+                // Redacted before it is cut: half a key is not recognised.
                 title: format!(
                     "Session summary: {}",
-                    summary.goal.chars().take(90).collect::<String>()
+                    crate::redact::redact(&summary.goal)
+                        .chars()
+                        .take(90)
+                        .collect::<String>()
                 ),
                 what: crate::redact::redact(&summary.render()),
                 // The model rewrites the summary it was shown: what the
@@ -1004,6 +1011,7 @@ impl Session<'_> {
         project: &str,
         prompts: &[String],
         final_message: &str,
+        ended: &str,
     ) -> Result<(), Fail> {
         let asked: Vec<&str> = prompts
             .iter()
@@ -1024,22 +1032,20 @@ impl Session<'_> {
         what.push_str(final_message.trim());
         let first = asked.first().copied().unwrap_or(final_message.trim());
         let version = Version {
-            id: record::keyed_id(&[&self.id, project, EXCHANGE, &self.worked_at.to_string()]),
+            id: record::keyed_id(&[&self.id, project, EXCHANGE, ended]),
             hlc: self.next_hlc(&index),
             machine: self.opts.machine,
             kind: EXCHANGE.into(),
             origin: CAPTURED.into(),
             project: project.to_string(),
             session: self.id.clone(),
-            title: crate::redact::redact(
-                &first
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(90)
-                    .collect::<String>(),
-            ),
+            title: crate::redact::redact(first)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(90)
+                .collect(),
             what: crate::redact::redact(&what),
             trust: if self.outside { trust::EXTERNAL } else { "" }.to_string(),
             ..Version::default()
@@ -1068,18 +1074,48 @@ impl Session<'_> {
             }
         };
 
+        let dry_run = self.opts.dry_run;
         self.worked_at = events.iter().map(|e| e.at).max().unwrap_or(0);
-        self.outside = events.iter().any(|e| trust::from_outside(e));
+        // A long turn is taken in parts: what an earlier part read is still
+        // what this one was written from.
+        let outside_note = self
+            .opts
+            .space_dir
+            .join(OUTSIDE_DIR)
+            .join(space::safe_name(&self.id));
+        let mut still_outside = outside_note.exists();
+        self.outside = still_outside || events.iter().any(|e| trust::from_outside(e));
+        for event in &events {
+            still_outside =
+                event.kind != Kind::TurnEnd && (still_outside || trust::from_outside(event));
+        }
+        let note_outside = |outside: bool| {
+            if dry_run {
+            } else if !outside {
+                let _ = fs::remove_file(&outside_note);
+            } else if let Some(dir) = outside_note.parent() {
+                let _ = fs::create_dir_all(dir);
+                let _ = fs::write(&outside_note, "");
+            }
+        };
         let turn_ended = events.iter().any(|e| e.kind == Kind::TurnEnd);
-        // The last turn end that says something: a turn that ended on an API
-        // error or an Esc (`StopFailure`, `Interrupt`) ends with nothing, and
-        // must not hide the message of a turn before it in the same round.
-        let final_message = events
-            .iter()
-            .rev()
-            .find(|e| e.kind == Kind::TurnEnd && !e.output.trim().is_empty())
-            .map(|e| e.output.clone())
-            .unwrap_or_default();
+        // What the turns said at their end, the latest last. A turn that
+        // ended on an API error or an Esc (`StopFailure`, `Interrupt`) ends
+        // with nothing and adds nothing.
+        let mut finals: Vec<&str> = Vec::new();
+        let mut length = 0;
+        for event in events.iter().rev().filter(|e| e.kind == Kind::TurnEnd) {
+            let said = event.output.trim();
+            length += said.chars().count();
+            if !finals.is_empty() && length > MAX_FINALS {
+                break;
+            }
+            if !said.is_empty() {
+                finals.push(said);
+            }
+        }
+        finals.reverse();
+        let final_message = finals.join("\n\n");
         let prompts: Vec<String> = events
             .iter()
             .filter(|e| e.kind == Kind::Prompt)
@@ -1096,12 +1132,21 @@ impl Session<'_> {
         // Changes grouped by project; the project with the most of them is
         // the one the turn was about and gets the prompts and the summary.
         let mut by_project: Vec<(String, Vec<&Event>)> = Vec::new();
-        let mut projects: HashMap<(String, String), String> = HashMap::new();
+        let mut projects: HashMap<(&str, &str, &str), String> = HashMap::new();
+        // The project of each change, for the exchange of its turn.
+        let mut changed: HashMap<&Path, String> = HashMap::new();
         for event in events.iter().filter(|e| e.kind == Kind::Change) {
+            // A change that names no file is placed by its command.
+            let command = if event.target.is_empty() {
+                event.input.as_str()
+            } else {
+                ""
+            };
             let key = projects
-                .entry((event.cwd.clone(), event.target.clone()))
-                .or_insert_with(|| project_of(event))
+                .entry((&event.cwd, &event.target, command))
+                .or_insert_with(|| project_of(event, self.opts.machine))
                 .clone();
+            changed.insert(&event.path, key.clone());
             if !self.branches.contains_key(&key) {
                 let branch = project::branch_for(&repo_dir(event));
                 self.branches.insert(key.clone(), branch);
@@ -1121,7 +1166,10 @@ impl Session<'_> {
             && (!by_project.is_empty() || final_message.chars().count() >= MIN_FINAL_FOR_SUMMARY);
 
         if by_project.is_empty() {
-            let project = events.first().map(project_of).unwrap_or_default();
+            let project = events
+                .first()
+                .map(|e| project_of(e, self.opts.machine))
+                .unwrap_or_default();
             // A turn of words only is usually nothing. But when the user
             // wrote something and this session already has records, the
             // words may be "that did not work": the one message that makes
@@ -1135,9 +1183,8 @@ impl Session<'_> {
             if summary_due || may_correct {
                 self.chunk(&project, &prompts, &touches, &[], &[], &final_message, true)?;
             }
-            if turn_ended {
-                self.exchange(&project, &prompts, &final_message)?;
-            }
+            self.exchanges(&events, &changed, &project)?;
+            note_outside(still_outside);
             done(&other);
             return Ok(());
         }
@@ -1193,10 +1240,54 @@ impl Session<'_> {
                 start = end;
             }
         }
-        if turn_ended {
-            self.exchange(&by_project[last_project].0, &prompts, &final_message)?;
-        }
+        let main = by_project[last_project].0.clone();
+        self.exchanges(&events, &changed, &main)?;
+        note_outside(still_outside);
         done(&other);
+        Ok(())
+    }
+
+    /// The exchange of every turn that ended in these events, each with its
+    /// own prompts and message, under the project most of its changes were
+    /// in (`main` when it made none).
+    fn exchanges(
+        &mut self,
+        events: &[Event],
+        changed: &HashMap<&Path, String>,
+        main: &str,
+    ) -> Result<(), Fail> {
+        let mut names: Vec<String> = Vec::new();
+        for turn in events.split_inclusive(|e| e.kind == Kind::TurnEnd) {
+            let Some(end) = turn.last().filter(|e| e.kind == Kind::TurnEnd) else {
+                break;
+            };
+            let prompts: Vec<String> = turn
+                .iter()
+                .filter(|e| e.kind == Kind::Prompt)
+                .map(|e| e.input.clone())
+                .collect();
+            let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+            for event in turn {
+                if let Some(project) = changed.get(event.path.as_path()) {
+                    *counts.entry(project).or_default() += 1;
+                }
+            }
+            let project = counts
+                .into_iter()
+                .max_by_key(|(_, count)| *count)
+                .map_or(main, |(project, _)| project);
+            // The time names it, so a round that is run again writes the
+            // same record. Two turns that ended in one second are two.
+            let at = turn.iter().map(|e| e.at).max().unwrap_or(0).to_string();
+            let same = names.iter().filter(|name| **name == at).count();
+            names.push(at.clone());
+            let ended = if same == 0 {
+                at
+            } else {
+                format!("{at}-{same}")
+            };
+            self.exchange(project, &prompts, &end.output, &ended)?;
+        }
         Ok(())
     }
 }
@@ -1233,6 +1324,12 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
         for dir in ["state/scratch", "state/codex-work", "state/claude-work"] {
             crate::newfile::sweep(&opts.space_dir.join(dir), LEFTOVER_SECS, |_| false);
         }
+        // Turns that never ended.
+        crate::newfile::sweep(
+            &opts.space_dir.join(OUTSIDE_DIR),
+            7 * ABANDONED_SECS,
+            |_| false,
+        );
         // Half-written log segments and runs of killed writers: never read
         // (only finished names are), but they would pile up for ever.
         let mut dirs = vec![opts.space_dir.join("index/runs")];
@@ -1361,9 +1458,6 @@ const LOCK_FILE: &str = "state/drain.lock";
 /// Rounds one locked drain makes at most, so that a session whose turn ended
 /// while the spool was being read is not left for the next trigger.
 const MAX_ROUNDS: usize = 5;
-/// A lock this old is taken over even if a process with its id is alive:
-/// by then the id belongs to something else.
-const ANCIENT_LOCK_SECS: u64 = 6 * 3600;
 
 /// Runs [`drain`] unless another drain of this space is running. The lock
 /// keeps several processes from calling the model at once and tells a drain
@@ -1404,119 +1498,37 @@ pub fn run_locked(opts: &Options, chain: &Chain) -> io::Result<Option<Report>> {
     result.map(|()| Some(total))
 }
 
-/// A file that says "one process at a time": it holds its maker's process
-/// id and is removed when the holder is dropped. A lock whose maker is gone
-/// is taken over. Drains and sync cycles each have one per space.
+/// One process at a time: an operating system lock on a file that stays
+/// where it is. It ends with its holder, however the holder ended, so there
+/// is no dead lock to recognise and nothing depends on a clock or on a
+/// process id. Drains and sync cycles each have one per space.
 pub struct Lock {
-    path: PathBuf,
+    // Held for its lock, which closing it gives back.
+    _file: fs::File,
 }
 
 impl Lock {
-    /// The lock, or `None` when a live process holds it.
+    /// The lock, or `None` when someone holds it.
     pub fn take(path: &Path) -> io::Result<Option<Lock>> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let me = std::process::id();
-        let mut tries = 0;
-        loop {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-            {
-                Ok(mut file) => {
-                    let _ = writeln!(file, "{me}");
-                    return Ok(Some(Lock {
-                        path: path.to_path_buf(),
-                    }));
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    tries += 1;
-                    if tries > 1 || !abandoned(path) {
-                        return Ok(None);
-                    }
-                    // Taken over by renaming it away: of two processes that
-                    // see the same dead lock only one rename succeeds, and a
-                    // lock just made by the other is never the one removed.
-                    let aside = path.with_extension(format!("dead-{me}"));
-                    if fs::rename(path, &aside).is_err() {
-                        return Ok(None);
-                    }
-                    let _ = fs::remove_file(&aside);
-                }
-                Err(e) => return Err(e),
-            }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(e)) => return Err(e),
         }
+        // Never read here. A version before this one goes by the process id
+        // in the file: with it there, going back to one leaves no lock stuck.
+        let _ = file.set_len(0);
+        let _ = writeln!(file, "{}", std::process::id());
+        Ok(Some(Lock { _file: file }))
     }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        // Only our own lock: after a long sleep another process may hold it.
-        let me = std::process::id().to_string();
-        if fs::read_to_string(&self.path).is_ok_and(|text| text.trim() == me) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-/// Whether the drain that made this lock is gone.
-fn abandoned(lock: &Path) -> bool {
-    let age = fs::metadata(lock)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .map(|age| age.as_secs());
-    // A time in the future, or a lock older than any drain: not a live one.
-    if age.is_none_or(|age| age >= ANCIENT_LOCK_SECS) {
-        return true;
-    }
-    match fs::read_to_string(lock)
-        .ok()
-        .and_then(|t| t.trim().parse().ok())
-    {
-        Some(pid) => !process_alive(pid),
-        // Being written this instant, or not ours to read: leave it.
-        None => false,
-    }
-}
-
-#[cfg(unix)]
-fn process_alive(pid: u32) -> bool {
-    unsafe extern "C" {
-        fn kill(pid: i32, signal: i32) -> i32;
-    }
-    let Ok(pid) = i32::try_from(pid) else {
-        return false;
-    };
-    // Signal 0 checks without sending. "No such process" is the one answer
-    // that means gone; "not permitted" means someone else's live process.
-    const ESRCH: i32 = 3;
-    pid > 0
-        && (unsafe { kill(pid, 0) } == 0
-            || io::Error::last_os_error().raw_os_error() != Some(ESRCH))
-}
-
-#[cfg(windows)]
-fn process_alive(pid: u32) -> bool {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
-        fn WaitForSingleObject(handle: *mut core::ffi::c_void, millis: u32) -> u32;
-        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
-    }
-    const SYNCHRONIZE: u32 = 0x0010_0000;
-    const WAIT_TIMEOUT: u32 = 0x102;
-    let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
-    if handle.is_null() {
-        return false;
-    }
-    // A handle can still be had for a process that has ended; only one that
-    // is not yet signalled is running.
-    let running = unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT;
-    unsafe { CloseHandle(handle) };
-    running
 }
 
 /// Sessions waiting in the spool and sessions parked, for `quipu status`.
@@ -1555,6 +1567,7 @@ pub struct Pending {
 /// The sessions whose events wait in the spool, are held by a drain, or are
 /// parked. Reads at most `limit` event files, newest sessions last.
 pub fn pending(space_dir: &Path, limit: usize) -> Vec<Pending> {
+    let machine = space::read_config(space_dir).map_or(0, |config| config.machine_id);
     let spool = space_dir.join(space::SPOOL_DIR);
     let mut dirs = vec![(spool.clone(), false)];
     for (root, parked) in [(spool, false), (space_dir.join(PARKED_DIR), true)] {
@@ -1592,12 +1605,12 @@ pub fn pending(space_dir: &Path, limit: usize) -> Vec<Pending> {
                     }
                     p.open &= open;
                     if p.project.is_empty() {
-                        p.project = project_of(&event);
+                        p.project = project_of(&event, machine);
                     }
                 }
                 None => out.push(Pending {
                     session: event.session.clone(),
-                    project: project_of(&event),
+                    project: project_of(&event, machine),
                     first_at: event.at,
                     last_at: event.at,
                     ended,
@@ -1947,7 +1960,7 @@ mod tests {
             "cd /d ../there & git add .".to_string(),
         ] {
             assert_eq!(
-                project_of(&event(Kind::Change, &command)),
+                project_of(&event(Kind::Change, &command), 7),
                 "github.com/acme/there",
                 "{command}"
             );
@@ -1965,7 +1978,7 @@ mod tests {
                 Kind::Change
             };
             assert_eq!(
-                project_of(&event(kind, &command)),
+                project_of(&event(kind, &command), 7),
                 "github.com/acme/here",
                 "{command}"
             );
@@ -2316,7 +2329,7 @@ mod tests {
         turn(&space, "s1", 1);
         spool(
             &space,
-            5,
+            0,
             "s1",
             "touch",
             "WebFetch",
@@ -3052,13 +3065,189 @@ mod tests {
     }
 
     #[test]
+    fn every_turn_of_a_round_keeps_its_own_answer() {
+        let space = temp_space();
+        let long = |word: &str| format!("{word} {}", "is what this turn found out. ".repeat(4));
+        for (n, word) in ["FIRST", "SECOND", "THIRD"].into_iter().enumerate() {
+            let at = n * 10;
+            let asked = format!("question {word}");
+            spool(&space, at + 1, "s1", "prompt", "", "", &asked, "");
+            spool(&space, at + 2, "s1", "turn_end", "", "", "", &long(word));
+        }
+        drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        let mut kept: Vec<Version> = Index::open(&space)
+            .unwrap()
+            .by_session("s1")
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == EXCHANGE)
+            .collect();
+        kept.sort_by_key(|r| r.hlc);
+        assert_eq!(kept.len(), 3);
+        for (record, word) in kept.iter().zip(["FIRST", "SECOND", "THIRD"]) {
+            assert_eq!(record.title, format!("question {word}"));
+            assert_eq!(record.what.matches("question").count(), 1);
+            assert!(record.what.contains(&long(word).trim().to_string()));
+        }
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn what_a_long_turn_read_outside_marks_its_later_parts_too() {
+        let space = temp_space();
+        spool(&space, 1, "s1", "prompt", "", "", "fix the build", "");
+        let page = "https://example.test/page";
+        spool(&space, 2, "s1", "touch", "WebFetch", page, "", "");
+        for n in 0..MAX_EVENTS {
+            spool(
+                &space,
+                3 + n,
+                "s1",
+                "event",
+                "Edit",
+                "/nowhere/a.rs",
+                "- a",
+                "",
+            );
+        }
+        let answer = "As the page said, the setup script runs before every build of this project, \
+                      and the cache is cleared after it.";
+        drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        let at = MAX_EVENTS + 5;
+        spool(
+            &space,
+            at,
+            "s1",
+            "event",
+            "Edit",
+            "/nowhere/b.rs",
+            "- c",
+            "",
+        );
+        spool(&space, at + 1, "s1", "turn_end", "", "", "", answer);
+        drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        let exchange = |session: &str| {
+            Index::open(&space)
+                .unwrap()
+                .by_session(session)
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.kind == EXCHANGE)
+                .max_by_key(|r| r.hlc)
+                .unwrap()
+        };
+        assert_eq!(exchange("s1").trust, trust::EXTERNAL);
+
+        // The next turn read nothing.
+        spool(
+            &space,
+            at + 3,
+            "s1",
+            "event",
+            "Edit",
+            "/nowhere/b.rs",
+            "- d",
+            "",
+        );
+        spool(&space, at + 4, "s1", "turn_end", "", "", "", answer);
+        drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        assert_eq!(exchange("s1").trust, "");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_repository_without_a_remote_is_a_project_of_this_machine_only() {
+        let base = crate::newfile::scratch("no-remote");
+        for (name, config) in [
+            ("sketch", "[core]\n"),
+            (
+                "app",
+                "[remote \"origin\"]\n\turl = https://github.com/acme/app.git\n",
+            ),
+        ] {
+            fs::create_dir_all(base.join(name).join(".git")).unwrap();
+            fs::write(base.join(name).join(".git/config"), config).unwrap();
+        }
+        let project = |cwd: &str, target: PathBuf| {
+            let event = capture::Event {
+                kind: Kind::Change,
+                tool: "Edit".into(),
+                cwd: base.join(cwd).to_string_lossy().into_owned(),
+                target: target.to_string_lossy().into_owned(),
+                ..capture::Event::default()
+            };
+            let path = PathBuf::new();
+            project_of(&Event { path, event }, 7)
+        };
+        let sketch = project("sketch", PathBuf::new());
+        assert!(sketch.starts_with("local/0000000000000007/") && sketch.ends_with("/sketch"));
+        assert!(!sketch.contains('\\') && sketch == sketch.to_lowercase());
+        // Its file is its own even when the session is in another repository.
+        assert_eq!(project("app", base.join("sketch/a.rs")), sketch);
+        assert_eq!(
+            project("sketch", base.join("app/a.rs")),
+            "github.com/acme/app"
+        );
+    }
+
+    #[test]
+    fn two_commands_of_one_folder_go_to_the_repositories_they_moved_into() {
+        let base = crate::newfile::scratch("two-repos");
+        for name in ["one", "two"] {
+            fs::create_dir_all(base.join(name).join(".git")).unwrap();
+            fs::write(
+                base.join(name).join(".git/config"),
+                format!("[remote \"origin\"]\n\turl = https://github.com/acme/{name}.git\n"),
+            )
+            .unwrap();
+        }
+        let space = temp_space();
+        for (n, name) in ["one", "two"].into_iter().enumerate() {
+            let command = format!("cd {}; git commit -m x", base.join(name).display());
+            spool(&space, n + 1, "s1", "event", "Bash", "", &command, "");
+        }
+        spool(&space, 3, "s1", "turn_end", "", "", "", "Done.");
+        drain(
+            &opts(&space, false),
+            &chain(&space, vec![Ok(REPLY), Ok(REPLY)]),
+        )
+        .unwrap();
+        let calls = fs::read_to_string(space.join(CALLS_FILE)).unwrap();
+        assert!(calls.contains("github.com/acme/one") && calls.contains("github.com/acme/two"));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_summary_title_carries_no_secret() {
+        let space = temp_space();
+        turn(&space, "s1", 1);
+        let key = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let reply = format!(
+            r#"{{"records":[],"summary":{{"goal":"Rotate the token {key} everywhere","done":["x"]}}}}"#
+        );
+        drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+        let all = titles(&space);
+        assert!(
+            all.iter().any(|t| t.contains("Rotate the token")),
+            "{all:?}"
+        );
+        assert!(all.iter().all(|t| !t.contains("ghp_a1B2")), "{all:?}");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
     fn only_one_drain_runs_at_a_time_and_a_dead_one_is_taken_over_at_once() {
         let space = temp_space();
         turn(&space, "s1", 1);
         let lock = space.join(LOCK_FILE);
-        fs::create_dir_all(lock.parent().unwrap()).unwrap();
-        // Held by a process that is alive: this one.
-        fs::write(&lock, std::process::id().to_string()).unwrap();
+        let held = Lock::take(&lock).unwrap().unwrap();
+        // Neither the clock nor what the file says lets a second one in.
+        fs::File::options()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(86_400))
+            .unwrap();
         assert_eq!(
             run_locked(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap(),
             None
@@ -3068,11 +3257,14 @@ mod tests {
             4,
             "nothing was touched"
         );
-        assert!(lock.exists(), "another drain's lock is left alone");
+        drop(held);
 
-        // Held by a process that no longer exists, with a claim it left
-        // behind: both are taken over without waiting.
-        fs::write(&lock, "4000000000").unwrap();
+        // What a killed process leaves: the file, and a claim. An empty file
+        // is one that died before it wrote its id.
+        for left in ["", "4000000000\n"] {
+            fs::write(&lock, left).unwrap();
+            assert!(Lock::take(&lock).unwrap().is_some(), "{left:?}");
+        }
         let spool_dir = space.join(space::SPOOL_DIR);
         let claim = spool_dir.join(format!("{CLAIM_PREFIX}4000000000-dead-0"));
         fs::create_dir_all(&claim).unwrap();
@@ -3083,7 +3275,32 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(report.records, 3);
-        assert!(!lock.exists(), "the lock is released");
+        assert!(Lock::take(&lock).unwrap().is_some(), "the lock is released");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn many_at_once_and_only_one_has_the_lock() {
+        let space = temp_space();
+        let lock = space.join(LOCK_FILE);
+        for _ in 0..200 {
+            let gate = std::sync::Barrier::new(6);
+            let held = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..6 {
+                    scope.spawn(|| {
+                        gate.wait();
+                        let mine = Lock::take(&lock).unwrap();
+                        if mine.is_some() {
+                            held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        // Kept until everyone has tried.
+                        gate.wait();
+                    });
+                }
+            });
+            assert_eq!(held.into_inner(), 1);
+        }
         fs::remove_dir_all(&space).unwrap();
     }
 }

@@ -20,11 +20,13 @@
 //! must name the machine the pack is filed under, and a version dated more
 //! than a day ahead is set aside, so that a wrong clock cannot win for ever.
 
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::bucket::{self, Bucket, BucketKeys};
+use crate::project::LOCAL;
 use crate::record::{Version, fnv64};
 use crate::seal::{self, KEY_LEN, NONCE_LEN};
 use crate::{drain, log, newfile, space, time};
@@ -39,23 +41,28 @@ pub const SCRATCH_DIR: &str = "state/sync/tmp";
 /// The last cycle that failed: the kind of trouble and what was said.
 const LAST_ERROR: &str = "error";
 const PACK_EXT: &str = "pack";
-/// State files: the cursor into another machine's packs, and when the last
-/// cycle ran.
+/// State files: the packs taken from another machine, those of its packs
+/// that could not be taken yet, and when the last cycle ran.
 const PULLED_PREFIX: &str = "pulled-";
+const REFUSED_PREFIX: &str = "refused-";
 const LAST_CYCLE: &str = "last";
+/// The own segments in the store, each with the packs that hold it; the
+/// highest pack number ever used; since when an own pack has been missing.
+const PUSHED: &str = "pushed";
+const NUMBER: &str = "number";
+const MISSING: &str = "missing";
 const PACK_MAGIC: &str = "quipu-pack 1";
 /// The largest object a store hands back: a pack is a few megabytes.
 pub const MAX_OBJECT: u64 = 64 << 20;
 /// A pack's plain text is cut here; a first sync of a long history is
-/// several packs, none of them too big to hold in memory twice.
+/// several packs, none of them too big to hold in memory twice. Only a
+/// single version larger than this makes a larger pack.
 const PACK_BYTES: usize = 4 * 1024 * 1024;
 /// A version dated further ahead than this is not applied (§6.3).
 const FUTURE_SECS: u64 = 24 * 3600;
 const PAIR_PREFIX: &str = "quipu-pair-1-";
 /// A pairing string that also carries the bucket and its keys.
 const PAIR_STORE_PREFIX: &str = "quipu-pair-2-";
-/// A project that exists on one machine only is never synced (§6.2).
-const LOCAL_PROJECT: &str = "local/";
 
 /// The four things a store must do (§6.1). Names are
 /// `<space>/<machine>/<file>`: lower-case letters, digits, dots and dashes.
@@ -174,7 +181,9 @@ impl Remote for Folder {
                     continue;
                 }
                 let full = format!("{name}{file}");
-                if entry.path().is_dir() {
+                // The entry's own kind: a link to a folder is not followed,
+                // or a few of them in a circle make a listing without end.
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     // Only folders that can still lead to the prefix.
                     let below = format!("{full}/");
                     if below.starts_with(prefix) || prefix.starts_with(&below) {
@@ -480,6 +489,12 @@ impl Header {
     }
 }
 
+/// The clear first line of a pack. It proves nothing until the pack opens.
+fn header_of(bytes: &[u8]) -> Option<Header> {
+    let end = bytes.iter().position(|&b| b == b'\n')?;
+    Header::parse(std::str::from_utf8(&bytes[..=end]).ok()?)
+}
+
 fn pack_name(space_id: &[u8; 16], machine: u64, seq: u64) -> String {
     format!("{}/{machine:016x}/{seq:016x}.{PACK_EXT}", hex(space_id))
 }
@@ -595,98 +610,297 @@ fn write_state(path: &Path, body: &str) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// How long a pull waits on one pack of a machine before going past it: a
-/// pack missing between two that are there (a synced drive still bringing
-/// it), or one that does not open (written half by a writer that died).
-const GAP_WAIT_SECS: u64 = 3600;
-const BROKEN_WAIT_SECS: u64 = 3600;
+/// How long a pack that cannot be taken is tried again every cycle; from
+/// then on it is tried once in this time, for as long as it is listed.
+const RETRY_SECS: u64 = 3600;
+/// An own pack missing from the store this long is sent again.
+const MISSING_WAIT_SECS: u64 = 3600;
 
-/// True once the pull has been stopped at `seq` of a machine for `wait`
-/// seconds. The first stop at a pack is noted with its time.
-fn waited_long(file: &Path, seq: u64, now: u64, wait: u64) -> bool {
-    let since = read_lines(file).ok().and_then(|lines| {
-        let (at, secs) = lines.first()?.split_once(' ')?;
-        (at.parse::<u64>().ok()? == seq).then(|| secs.parse::<u64>().ok())?
-    });
-    match since {
-        Some(since) => now.saturating_sub(since) >= wait,
-        None => {
-            let _ = write_state(file, &format!("{seq} {now}\n"));
-            false
+/// The numbers of the packs taken from one machine. In the file they are
+/// ranges, `1-5 7-9`.
+fn read_taken(file: &Path) -> io::Result<BTreeSet<u64>> {
+    let lines = read_lines(file)?;
+    // A plain number is the cursor an earlier version kept. It had gone
+    // past packs it never took, so it counts as nothing taken: the store is
+    // read once more, and what is in the log already is not taken twice.
+    Ok(lines
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .filter_map(|range| range.split_once('-'))
+        .filter_map(|(from, to)| Some(from.parse::<u64>().ok()?..=to.parse().ok()?))
+        .flatten()
+        .collect())
+}
+
+fn write_taken(file: &Path, taken: &BTreeSet<u64>) -> io::Result<()> {
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    for &seq in taken {
+        match ranges.last_mut() {
+            Some((_, to)) if *to + 1 == seq => *to = seq,
+            _ => ranges.push((seq, seq)),
         }
     }
+    let words: Vec<String> = ranges.iter().map(|(a, b)| format!("{a}-{b}")).collect();
+    write_state(file, &(words.join(" ") + "\n"))
+}
+
+/// The packs of one machine that could not be taken: when each was first
+/// and last tried. Lines of `<seq> <first> <last>`.
+#[derive(Default, Clone, PartialEq)]
+struct Refused(BTreeMap<u64, (u64, u64)>);
+
+impl Refused {
+    fn read(file: &Path) -> Refused {
+        let lines = read_lines(file).unwrap_or_default();
+        Refused(
+            lines
+                .iter()
+                .filter_map(|line| {
+                    let mut words = line.split(' ').map(|word| word.parse::<u64>().ok());
+                    Some((words.next()??, (words.next()??, words.next()??)))
+                })
+                .collect(),
+        )
+    }
+
+    fn write(&self, file: &Path) -> io::Result<()> {
+        if self.0.is_empty() {
+            return match fs::remove_file(file) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        let line = |(seq, (first, last)): (&u64, &(u64, u64))| format!("{seq} {first} {last}\n");
+        write_state(file, &self.0.iter().map(line).collect::<String>())
+    }
+
+    fn due(&self, seq: u64, now: u64) -> bool {
+        self.0.get(&seq).is_none_or(|&(first, last)| {
+            // A last try in the future is a clock that was put right.
+            now < last || now - first.min(now) < RETRY_SECS || now - last >= RETRY_SECS
+        })
+    }
+
+    fn tried(&mut self, seq: u64, now: u64) {
+        self.0.entry(seq).or_insert((now, now)).1 = now;
+    }
+}
+
+/// The own segments in the store and the packs that hold each: lines of
+/// `<segment>\t<seq>,<seq>`. An earlier version wrote the name alone; where
+/// that segment is, is not known, so it is never found missing.
+fn read_pushed(space_dir: &Path) -> io::Result<BTreeMap<String, Vec<u64>>> {
+    Ok(read_lines(&state_file(space_dir, PUSHED))?
+        .iter()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (name, packs) = line.split_once('\t').unwrap_or((line, ""));
+            let packs = packs.split(',').filter_map(|p| p.parse().ok()).collect();
+            (name.to_string(), packs)
+        })
+        .collect())
+}
+
+fn write_pushed(space_dir: &Path, pushed: &BTreeMap<String, Vec<u64>>) -> io::Result<()> {
+    let mut text = String::new();
+    for (name, packs) in pushed {
+        let packs: Vec<String> = packs.iter().map(u64::to_string).collect();
+        text.push_str(&format!("{name}\t{}\n", packs.join(",")));
+    }
+    write_state(&state_file(space_dir, PUSHED), &text)
 }
 
 fn io_text(e: io::Error) -> String {
     e.to_string()
 }
 
-/// Publishes the segments this machine wrote and has not published.
+/// The numbers of one machine's packs in a listing of the store.
+fn listed_packs(names: &[String], keys: &Keys, machine: u64) -> BTreeSet<u64> {
+    let prefix = format!("{}/{machine:016x}/", hex(&keys.space_id));
+    names
+        .iter()
+        .filter(|name| name.starts_with(&prefix))
+        .filter_map(|name| pack_seq(name))
+        .collect()
+}
+
+/// The machines that have a folder in a listing of the store.
+fn listed_machines(names: &[String]) -> BTreeSet<u64> {
+    names
+        .iter()
+        .filter_map(|name| u64::from_str_radix(name.split('/').nth(1)?, 16).ok())
+        .collect()
+}
+
+/// An object of the store. The outer error is trouble with the store, the
+/// inner one what is wrong with this object alone.
+fn fetch(store: &dyn Remote, name: &str) -> io::Result<Result<Vec<u8>, String>> {
+    match store.get(name) {
+        Ok(bytes) => Ok(Ok(bytes)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::InvalidData
+                    | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            Ok(Err(e.to_string()))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the store holds a pack of a newer key, looking at the last pack
+/// of each machine: the space was rotated, and what is gone from the store
+/// was deleted by that, not lost.
+fn key_was_replaced(store: &dyn Remote, names: &[String], keys: &Keys) -> bool {
+    listed_machines(names).into_iter().any(|machine| {
+        listed_packs(names, keys, machine)
+            .last()
+            .and_then(|&seq| store.get(&pack_name(&keys.space_id, machine, seq)).ok())
+            .and_then(|bytes| header_of(&bytes))
+            .is_some_and(|header| header.epoch > keys.epoch)
+    })
+}
+
+/// Seals versions into packs of a bounded size and stores them under one
+/// machine's name, numbered after every pack that name has had.
+struct Packer<'a> {
+    store: &'a dyn Remote,
+    keys: &'a Keys,
+    machine: u64,
+    last: u64,
+    /// Where the highest number used is kept, for this machine's own packs.
+    number_file: Option<PathBuf>,
+    batch: Vec<Version>,
+    bytes: usize,
+    packs: usize,
+    versions: usize,
+}
+
+impl Packer<'_> {
+    /// Adds a version; says the number of the pack that had to be sent
+    /// first to make room for it.
+    fn add(&mut self, version: Version) -> Result<Option<u64>, String> {
+        let size = log::encode(std::slice::from_ref(&version)).len();
+        let sent = if self.bytes + size > PACK_BYTES {
+            self.send()?
+        } else {
+            None
+        };
+        self.bytes += size;
+        self.batch.push(version);
+        Ok(sent)
+    }
+
+    /// Stores what has been added and says under which number.
+    fn send(&mut self) -> Result<Option<u64>, String> {
+        if self.batch.is_empty() {
+            return Ok(None);
+        }
+        loop {
+            self.last += 1;
+            // Kept before it is used: a store that loses its newest pack
+            // must not see the number again, on another pack.
+            if let Some(file) = &self.number_file {
+                write_state(file, &format!("{}\n", self.last)).map_err(io_text)?;
+            }
+            let bytes = pack(self.keys, self.machine, self.last, &self.batch)?;
+            let name = pack_name(&self.keys.space_id, self.machine, self.last);
+            if self.store.put_new(&name, &bytes).map_err(io_text)? {
+                break;
+            }
+        }
+        self.packs += 1;
+        self.versions += self.batch.len();
+        self.batch.clear();
+        self.bytes = 0;
+        Ok(Some(self.last))
+    }
+}
+
+/// Publishes the segments this machine wrote that are not in the store.
+/// `names` is a listing of the store.
 fn push(
     space_dir: &Path,
     store: &dyn Remote,
+    names: &[String],
     keys: &Keys,
     machine: u64,
+    now: u64,
     report: &mut Report,
 ) -> Result<(), String> {
-    let pushed_file = state_file(space_dir, "pushed");
-    let pushed = read_lines(&pushed_file).map_err(io_text)?;
-    // Looked up once per segment of this machine: a set, not the list.
-    let already: std::collections::HashSet<&String> = pushed.iter().collect();
+    let mut pushed = read_pushed(space_dir).map_err(io_text)?;
+    let listed = listed_packs(names, keys, machine);
+
+    // Packs that are gone from the store are sent again from the log. Not
+    // at once: a synced drive may be late with its listing.
+    let missing_file = state_file(space_dir, MISSING);
+    let gone = |packs: &Vec<u64>| packs.iter().any(|seq| !listed.contains(seq));
+    if pushed.values().any(gone) {
+        let since = read_lines(&missing_file)
+            .map_err(io_text)?
+            .first()
+            .and_then(|line| line.trim().parse::<u64>().ok());
+        match since {
+            Some(since) if now.saturating_sub(since) >= MISSING_WAIT_SECS => {
+                if !key_was_replaced(store, names, keys) {
+                    pushed.retain(|_, packs| !gone(packs));
+                }
+                let _ = fs::remove_file(&missing_file);
+            }
+            Some(since) if since <= now => {}
+            _ => write_state(&missing_file, &format!("{now}\n")).map_err(io_text)?,
+        }
+    } else {
+        let _ = fs::remove_file(&missing_file);
+    }
+
     // A compacted segment is new when any original it holds is: pushed
     // whole, its versions already sent change nothing over there.
     let new: Vec<log::Segment> = log::own_listing(space_dir, machine)
         .map_err(io_text)?
         .into_iter()
-        .filter(|segment| segment.originals.iter().any(|o| !already.contains(o)))
+        .filter(|segment| segment.originals.iter().any(|o| !pushed.contains_key(o)))
         .collect();
     if new.is_empty() {
         return Ok(());
     }
 
-    // The next number is one past the highest this machine has in the
-    // store, so a machine whose state was lost does not reuse a number.
-    let prefix = format!("{}/{machine:016x}/", hex(&keys.space_id));
-    let mut seq = store
-        .list(&prefix)
+    let number_file = state_file(space_dir, NUMBER);
+    let used: u64 = read_lines(&number_file)
         .map_err(io_text)?
-        .iter()
-        .filter_map(|name| pack_seq(name))
-        .max()
-        .map_or(1, |highest| highest + 1);
-
-    let mut batch: Vec<Version> = Vec::new();
-    let mut batch_bytes = 0;
-    let mut batch_segments: Vec<String> = Vec::new();
-    let mut done: Vec<String> = Vec::new();
-    let mut send = |batch: &mut Vec<Version>,
-                    segments: &mut Vec<String>,
-                    report: &mut Report|
+        .first()
+        .and_then(|line| line.trim().parse().ok())
+        .unwrap_or(0);
+    let mut packer = Packer {
+        store,
+        keys,
+        machine,
+        last: used.max(listed.last().copied().unwrap_or(0)),
+        number_file: Some(number_file),
+        batch: Vec::new(),
+        bytes: 0,
+        packs: 0,
+        versions: 0,
+    };
+    // Segments with versions not stored yet, each with the packs that hold
+    // the rest of it.
+    let mut open: Vec<(Vec<String>, Vec<u64>)> = Vec::new();
+    // Recorded only after the pack is in the store: a cycle that dies in
+    // between sends these versions again, which changes nothing.
+    let mut stored = |open: &mut Vec<(Vec<String>, Vec<u64>)>,
+                      unfinished: usize,
+                      seq: Option<u64>|
      -> Result<(), String> {
-        if !batch.is_empty() {
-            loop {
-                let bytes = pack(keys, machine, seq, batch)?;
-                let stored = store
-                    .put_new(&pack_name(&keys.space_id, machine, seq), &bytes)
-                    .map_err(io_text)?;
-                seq += 1;
-                if stored {
-                    break;
-                }
-            }
-            report.packs_sent += 1;
-            report.versions_sent += batch.len();
-            batch.clear();
+        for (_, packs) in open.iter_mut() {
+            packs.extend(seq);
         }
-        // Recorded only after the pack is in the store: a cycle that dies
-        // in between sends these versions again, which changes nothing.
-        done.append(segments);
-        write_state(&pushed_file, &{
-            let mut all = pushed.clone();
-            all.extend(done.iter().cloned());
-            all.join("\n") + "\n"
-        })
-        .map_err(io_text)
+        for (originals, packs) in open.drain(..open.len() - unfinished) {
+            pushed.extend(originals.into_iter().map(|name| (name, packs.clone())));
+        }
+        write_pushed(space_dir, &pushed).map_err(io_text)
     };
     for segment in new {
         let versions = match log::read_segment(&segment.path) {
@@ -696,28 +910,42 @@ fn push(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(io_text(e)),
         };
+        let mut begun = false;
         for version in versions {
-            if version.project.starts_with(LOCAL_PROJECT) {
+            if version.project.starts_with(LOCAL) {
                 continue;
             }
-            batch_bytes += version.what.len() + version.title.len() + 512;
-            batch.push(version);
+            if let Some(seq) = packer.add(version)? {
+                // The pack may hold the first part of this segment.
+                stored(&mut open, usize::from(begun), Some(seq))?;
+            }
+            if !begun {
+                open.push((segment.originals.clone(), Vec::new()));
+                begun = true;
+            }
         }
-        batch_segments.extend(segment.originals);
-        if batch_bytes >= PACK_BYTES {
-            send(&mut batch, &mut batch_segments, report)?;
-            batch_bytes = 0;
+        if !begun {
+            // Nothing in it that may leave this machine.
+            open.push((segment.originals, Vec::new()));
         }
     }
-    send(&mut batch, &mut batch_segments, report)
+    let last = packer.send()?;
+    stored(&mut open, 0, last)?;
+    report.packs_sent += packer.packs;
+    report.versions_sent += packer.versions;
+    Ok(())
 }
 
 /// The number in `<space>/<machine>/<seq>.pack`.
 fn pack_seq(name: &str) -> Option<u64> {
     let file = name.rsplit('/').next()?;
+    let digits = file.strip_suffix(&format!(".{PACK_EXT}"))?;
+    if digits.len() != 16 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     // A name near the top of the range is never ours: taking it would make
     // the next number overflow.
-    u64::from_str_radix(file.strip_suffix(&format!(".{PACK_EXT}"))?, 16)
+    u64::from_str_radix(digits, 16)
         .ok()
         .filter(|seq| *seq < 1 << 62)
 }
@@ -730,158 +958,147 @@ pub fn show_progress(on: bool) {
     PROGRESS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Takes the packs of the other machines, each machine's in order.
+/// Takes the packs of the other machines that are listed in `names` and not
+/// taken yet. The order does not matter (§6.3), so a pack that cannot be
+/// taken holds up nothing: it is noted and tried again.
 fn pull(
     space_dir: &Path,
     store: &dyn Remote,
+    names: &[String],
     keys: &Keys,
     machine: u64,
     now: u64,
     report: &mut Report,
 ) -> Result<(), String> {
-    let space = hex(&keys.space_id);
-    let names = store.list(&format!("{space}/")).map_err(io_text)?;
-    note_platforms(space_dir, &names, machine);
-    let mut machines: Vec<u64> = names
-        .iter()
-        .filter_map(|name| u64::from_str_radix(name.split('/').nth(1)?, 16).ok())
-        .filter(|&m| m != machine)
-        .collect();
-    machines.sort_unstable();
-    machines.dedup();
-
+    note_platforms(space_dir, names, machine);
+    // Someone is watching: everything is tried now.
     let talk = PROGRESS.load(std::sync::atomic::Ordering::Relaxed);
-    let mut total = 0usize;
-    let mut first_time = true;
-    if talk {
-        for &other in &machines {
-            let cursor: u64 = read_lines(&state_file(
-                space_dir,
-                &format!("{PULLED_PREFIX}{other:016x}"),
-            ))
-            .ok()
-            .and_then(|lines| lines.first().and_then(|l| l.trim().parse().ok()))
-            .unwrap_or(0);
-            first_time &= cursor == 0;
-            let prefix = format!("{space}/{other:016x}/");
-            total += names
-                .iter()
-                .filter(|n| n.starts_with(&prefix))
-                .filter_map(|n| pack_seq(n))
-                .filter(|&seq| seq > cursor)
-                .count();
-        }
-        if total > 0 {
-            eprintln!(
-                "quipu: {total} pack(s) to take from the store{}",
-                if first_time {
-                    "; the first time this can take a few minutes"
-                } else {
-                    ""
-                }
-            );
-        }
+
+    struct Todo {
+        machine: u64,
+        taken_file: PathBuf,
+        taken: BTreeSet<u64>,
+        refused_file: PathBuf,
+        refused: Refused,
+        seqs: Vec<u64>,
     }
-    let mut taken = 0usize;
-    for other in machines {
-        let cursor_file = state_file(space_dir, &format!("{PULLED_PREFIX}{other:016x}"));
-        let mut cursor: u64 = read_lines(&cursor_file)
-            .map_err(io_text)?
-            .first()
-            .and_then(|line| line.trim().parse().ok())
-            .unwrap_or(0);
-        let prefix = format!("{space}/{other:016x}/");
-        let mut seqs: Vec<u64> = names
-            .iter()
-            .filter(|name| name.starts_with(&prefix))
-            .filter_map(|name| pack_seq(name))
-            .filter(|&seq| seq > cursor)
+    let mut todo: Vec<Todo> = Vec::new();
+    let mut first_time = true;
+    for other in listed_machines(names) {
+        if other == machine {
+            continue;
+        }
+        let listed = listed_packs(names, keys, other);
+        let taken_file = state_file(space_dir, &format!("{PULLED_PREFIX}{other:016x}"));
+        let refused_file = state_file(space_dir, &format!("{REFUSED_PREFIX}{other:016x}"));
+        let mut taken = read_taken(&taken_file).map_err(io_text)?;
+        first_time &= taken.is_empty();
+        // A number that is gone from the store may come back on another
+        // pack, which has not been taken.
+        let before = taken.len();
+        taken.retain(|seq| listed.contains(seq));
+        if taken.len() != before {
+            write_taken(&taken_file, &taken).map_err(io_text)?;
+        }
+        let old = Refused::read(&refused_file);
+        let mut refused = old.clone();
+        refused
+            .0
+            .retain(|seq, _| listed.contains(seq) && !taken.contains(seq));
+        if refused != old {
+            refused.write(&refused_file).map_err(io_text)?;
+        }
+        let seqs = listed
+            .into_iter()
+            .filter(|seq| !taken.contains(seq) && (talk || refused.due(*seq, now)))
             .collect();
-        seqs.sort_unstable();
-        let stuck_file = state_file(space_dir, &format!("stuck-{other:016x}"));
-        // While packs already taken are still listed, no rotation removed
-        // any: a gap right after the cursor is then a late pack too.
-        let kept_old = names
-            .iter()
-            .filter(|name| name.starts_with(&prefix))
-            .filter_map(|name| pack_seq(name))
-            .any(|seq| seq <= cursor);
-        let mut previous: Option<u64> = (cursor > 0 && kept_old).then_some(cursor);
-        for seq in seqs {
-            // A gap before the first pack listed is packs a rotation
-            // removed. A gap between two listed ones is a pack that is not
-            // there yet: going past it would skip it for good, so the pull
-            // waits for it, for a while.
-            if let Some(before) = previous
-                && seq > before + 1
-                && !waited_long(&stuck_file, before + 1, now, GAP_WAIT_SECS)
-            {
-                report.refused.push(format!(
-                    "{}: not in the store yet; waiting for it",
-                    pack_name(&keys.space_id, other, before + 1)
-                ));
-                break;
+        todo.push(Todo {
+            machine: other,
+            taken_file,
+            taken,
+            refused_file,
+            refused,
+            seqs,
+        });
+    }
+    let total: usize = todo.iter().map(|t| t.seqs.len()).sum();
+    if talk && total > 0 {
+        eprintln!(
+            "quipu: {total} pack(s) to take from the store{}",
+            if first_time {
+                "; the first time this can take a few minutes"
+            } else {
+                ""
             }
-            previous = Some(seq);
-            let name = pack_name(&keys.space_id, other, seq);
-            let bytes = store.get(&name).map_err(io_text)?;
-            let versions = match unpack(keys, other, seq, &bytes) {
-                Ok(versions) => versions,
-                Err(why) => {
-                    // Nothing after a pack that cannot be taken is taken
-                    // either: its machine's later packs may build on it.
-                    // But one that stays broken for an hour was left half
-                    // written, or planted, and will never be whole: it is
-                    // gone past.
-                    // Sealed under a newer key (a rotation elsewhere) is not
-                    // broken: it waits, however long, for pairing again.
-                    let newer_key = bytes
-                        .iter()
-                        .position(|&b| b == b'\n')
-                        .and_then(|end| std::str::from_utf8(&bytes[..=end]).ok())
-                        .and_then(Header::parse)
-                        .is_some_and(|header| header.epoch > keys.epoch);
-                    if !newer_key && waited_long(&stuck_file, seq, now, BROKEN_WAIT_SECS) {
-                        report
-                            .refused
-                            .push(format!("{name}: {why}; gone past after an hour"));
-                        cursor = seq;
-                        write_state(&cursor_file, &format!("{cursor}\n")).map_err(io_text)?;
-                        continue;
-                    }
-                    report.refused.push(format!("{name}: {why}"));
+        );
+    }
+
+    let mut done = 0usize;
+    let mut trouble = None;
+    for mut from in todo {
+        if from.seqs.is_empty() {
+            continue;
+        }
+        let mut known = log::identities(space_dir, from.machine).map_err(io_text)?;
+        for &seq in &from.seqs {
+            let name = pack_name(&keys.space_id, from.machine, seq);
+            let opened = match fetch(store, &name) {
+                Ok(got) => got.and_then(|bytes| unpack(keys, from.machine, seq, &bytes)),
+                // The rest of this machine's packs would only fail the same
+                // way.
+                Err(e) => {
+                    trouble.get_or_insert(io_text(e));
                     break;
                 }
             };
+            let versions = match opened {
+                Ok(versions) => versions,
+                Err(why) => {
+                    report.refused.push(format!("{name}: {why}"));
+                    from.refused.tried(seq, now);
+                    from.refused.write(&from.refused_file).map_err(io_text)?;
+                    continue;
+                }
+            };
             let limit = (now + FUTURE_SECS) * 1000;
-            let (kept, ahead): (Vec<Version>, Vec<Version>) =
-                versions.into_iter().partition(|v| v.hlc <= limit);
-            report.set_aside += ahead.len();
-            // Before they enter the log: an edit made over there without
-            // knowledge of one made here is noted, not silently ranked.
-            if let Ok(index) = crate::index::Index::open(space_dir) {
-                report.two_heads +=
-                    crate::heads::note(space_dir, &index, &kept, now).map_err(io_text)?;
-            }
-            if !kept.is_empty()
-                && log::adopt(space_dir, other, &format!("sync-{seq:016x}"), &kept)
-                    .map_err(io_text)?
-            {
+            let (kept, ahead): (Vec<Version>, Vec<Version>) = versions
+                .into_iter()
+                .filter(|v| !known.contains(&(v.id, v.identity())))
+                .partition(|v| v.hlc <= limit);
+            if !kept.is_empty() {
+                // Before they enter the log: an edit made over there without
+                // knowledge of one made here is noted, not silently ranked.
+                if let Ok(index) = crate::index::Index::open(space_dir) {
+                    report.two_heads +=
+                        crate::heads::note(space_dir, &index, &kept, now).map_err(io_text)?;
+                }
+                log::append(space_dir, from.machine, &kept).map_err(io_text)?;
+                known.extend(kept.iter().map(|v| (v.id, v.identity())));
                 report.versions_received += kept.len();
             }
-            report.packs_received += 1;
-            taken += 1;
+            if ahead.is_empty() {
+                report.packs_received += 1;
+                from.taken.insert(seq);
+                write_taken(&from.taken_file, &from.taken).map_err(io_text)?;
+                if from.refused.0.remove(&seq).is_some() {
+                    from.refused.write(&from.refused_file).map_err(io_text)?;
+                }
+            } else {
+                // The rest of the pack is taken when its time has come.
+                report.set_aside += ahead.len();
+                from.refused.tried(seq, now);
+                from.refused.write(&from.refused_file).map_err(io_text)?;
+            }
+            done += 1;
             if talk {
                 eprintln!(
-                    "quipu: pack {taken} of {total} taken ({} versions so far)",
+                    "quipu: pack {done} of {total} taken ({} versions so far)",
                     report.versions_received
                 );
             }
-            cursor = seq;
-            write_state(&cursor_file, &format!("{cursor}\n")).map_err(io_text)?;
         }
     }
-    Ok(())
+    trouble.map_or(Ok(()), Err)
 }
 
 /// One cycle: publish, then take. `Ok(None)` when another cycle of this
@@ -924,11 +1141,23 @@ fn cycle_once(space_dir: &Path) -> Result<Option<Report>, String> {
     };
     let mut report = Report::default();
     let started = time::now_secs();
-    push(space_dir, &*store, &keys, config.machine_id, &mut report)?;
+    let names = store
+        .list(&format!("{}/", hex(&keys.space_id)))
+        .map_err(io_text)?;
+    push(
+        space_dir,
+        &*store,
+        &names,
+        &keys,
+        config.machine_id,
+        started,
+        &mut report,
+    )?;
     announce_platform(space_dir, &*store, &keys, config.machine_id);
     pull(
         space_dir,
         &*store,
+        &names,
         &keys,
         config.machine_id,
         time::now_secs(),
@@ -1065,7 +1294,7 @@ pub fn standing(space_dir: &Path) -> Option<Standing> {
                 let (word, text) = lines.first()?.split_once('\t')?;
                 Some((word.to_string(), text.to_string()))
             }),
-        pushed: read_lines(&state_file(space_dir, "pushed")).map_or(0, |lines| lines.len()),
+        pushed: read_pushed(space_dir).map_or(0, |pushed| pushed.len()),
     })
 }
 
@@ -1075,28 +1304,30 @@ pub struct Rotation {
     pub packs_written: usize,
     pub versions: usize,
     pub old_deleted: usize,
+    /// Packs of an older key that do not open: left where they are.
+    pub left: usize,
 }
 
 /// `quipu rotate`: a new key for the space (§7.3). Everything this machine
-/// holds is written to the store again under the new key, one pack set for
-/// each author so that a pack still holds only its own machine's versions;
-/// then the packs sealed with an older key are deleted; then the new key is
-/// put in place. The other machines are refused until they take the new
-/// pairing string with `quipu pair join`. The new key is kept in a file of
-/// its own until the end, so a rotation that stopped can be run again.
+/// holds and everything the store holds is written to the store again under
+/// the new key, one pack set for each author so that a pack still holds only
+/// its own machine's versions; then the packs of the older key that were
+/// read are deleted; then the new key is put in place. The other machines
+/// are refused until they take the new pairing string with `quipu pair
+/// join`. The new key is kept in a file of its own until the end, so a
+/// rotation that stopped can be run again.
 pub fn rotate(space_dir: &Path) -> Result<Rotation, String> {
-    // What the others published goes in first: after this their packs are
-    // deleted, and what only they hold would be gone.
-    cycle(space_dir)?;
+    const BUSY: &str = "a sync of this space is running; try again in a moment";
+    // What the others published goes in first.
+    cycle(space_dir)?.ok_or(BUSY)?;
+    let _lock = exclusive(space_dir).map_err(io_text)?.ok_or(BUSY)?;
     let config = space::read_config(space_dir)
         .map_err(|e| format!("the space's config cannot be read: {e}"))?;
+    let me = config.machine_id;
     let store = remote(space_dir, &config.sync)?.ok_or("this space has no store")?;
     let old = Keys::load(space_dir)
         .map_err(io_text)?
         .ok_or("this space has no key yet")?;
-    let Some(_lock) = exclusive(space_dir).map_err(io_text)? else {
-        return Err("a sync of this space is running; try again in a moment".into());
-    };
     let next = match Keys::load_file(space_dir, NEXT_KEY_FILE).map_err(io_text)? {
         Some(next) if next.space_id == old.space_id && next.epoch == old.epoch + 1 => next,
         _ => {
@@ -1106,114 +1337,146 @@ pub fn rotate(space_dir: &Path) -> Result<Rotation, String> {
         }
     };
 
-    let space = hex(&old.space_id);
-    let before = store.list(&format!("{space}/")).map_err(io_text)?;
-    let top = |machine: u64| -> u64 {
-        let prefix = format!("{space}/{machine:016x}/");
-        before
-            .iter()
-            .filter(|name| name.starts_with(&prefix))
-            .filter_map(|name| pack_seq(name))
-            .max()
-            .unwrap_or(0)
-    };
-
-    // Every version this machine holds, by the machine that wrote it.
-    let mut by_author: std::collections::BTreeMap<u64, Vec<Version>> = Default::default();
-    let mut seen = std::collections::HashSet::new();
-    let mut all: Vec<Version> = Vec::new();
+    // The versions of the other machines still to be written, by author.
+    // This machine's own are sent by `push`, from its log.
+    let mut held: BTreeMap<u64, Vec<Version>> = BTreeMap::new();
+    let mut seen: HashSet<(u128, (u64, u64))> = HashSet::new();
     log::visit(space_dir, &|_| false, &mut |_, read| {
-        all.extend(log::decode(&read?).0);
+        for version in log::decode(&read?).0 {
+            if seen.insert((version.id, version.identity()))
+                && version.machine != me
+                && !version.project.starts_with(LOCAL)
+            {
+                held.entry(version.machine).or_default().push(version);
+            }
+        }
         Ok(())
     })
     .map_err(io_text)?;
-    {
-        let versions = all;
-        for version in versions {
-            if version.project.starts_with(LOCAL_PROJECT)
-                || !seen.insert((version.id, version.hlc, version.machine))
-            {
-                continue;
-            }
-            by_author.entry(version.machine).or_default().push(version);
-        }
-    }
+    fs::remove_file(state_file(space_dir, PUSHED))
+        .or_else(|e| match e.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        })
+        .map_err(io_text)?;
 
     let mut rotation = Rotation {
         epoch: next.epoch,
         packs_written: 0,
         versions: 0,
         old_deleted: 0,
+        left: 0,
     };
-    for (author, versions) in &by_author {
-        let mut seq = top(*author) + 1;
-        let mut chunk: Vec<Version> = Vec::new();
-        let mut bytes = 0;
-        let mut flush = |chunk: &mut Vec<Version>, seq: &mut u64| -> Result<(), String> {
-            if chunk.is_empty() {
-                return Ok(());
-            }
-            loop {
-                let sealed = pack(&next, *author, *seq, chunk)?;
-                let stored = store
-                    .put_new(&pack_name(&next.space_id, *author, *seq), &sealed)
-                    .map_err(io_text)?;
-                *seq += 1;
-                if stored {
-                    break;
+    let mut read: BTreeSet<String> = BTreeSet::new();
+    let mut unread: BTreeSet<String> = BTreeSet::new();
+    // Twice: another machine may have published while the first round wrote.
+    // Only what was read in one of them is deleted.
+    for _ in 0..2 {
+        let names = store
+            .list(&format!("{}/", hex(&old.space_id)))
+            .map_err(io_text)?;
+        for author in listed_machines(&names) {
+            for seq in listed_packs(&names, &old, author) {
+                let name = pack_name(&old.space_id, author, seq);
+                if read.contains(&name) || unread.contains(&name) {
+                    continue;
                 }
-            }
-            rotation.packs_written += 1;
-            rotation.versions += chunk.len();
-            chunk.clear();
-            Ok(())
-        };
-        for version in versions {
-            bytes += version.what.len() + version.title.len() + 512;
-            chunk.push(version.clone());
-            if bytes >= PACK_BYTES {
-                flush(&mut chunk, &mut seq)?;
-                bytes = 0;
+                let got = fetch(&*store, &name).map_err(io_text)?;
+                if let Ok(bytes) = &got
+                    && header_of(bytes).is_some_and(|header| header.epoch >= next.epoch)
+                {
+                    continue;
+                }
+                let Ok(versions) = got.and_then(|bytes| unpack(&old, author, seq, &bytes)) else {
+                    unread.insert(name);
+                    continue;
+                };
+                let fresh: Vec<Version> = versions
+                    .into_iter()
+                    .filter(|v| seen.insert((v.id, v.identity())))
+                    .collect();
+                if author != me {
+                    held.entry(author).or_default().extend(fresh);
+                } else if !fresh.is_empty() {
+                    // Written here once and lost from the log since.
+                    log::append(space_dir, me, &fresh).map_err(io_text)?;
+                }
+                read.insert(name);
             }
         }
-        flush(&mut chunk, &mut seq)?;
+        for (author, versions) in std::mem::take(&mut held) {
+            let mut packer = Packer {
+                store: &*store,
+                keys: &next,
+                machine: author,
+                last: listed_packs(&names, &next, author)
+                    .last()
+                    .copied()
+                    .unwrap_or(0),
+                number_file: None,
+                batch: Vec::new(),
+                bytes: 0,
+                packs: 0,
+                versions: 0,
+            };
+            for version in versions {
+                packer.add(version)?;
+            }
+            packer.send()?;
+            rotation.packs_written += packer.packs;
+            rotation.versions += packer.versions;
+        }
+        let mut sent = Report::default();
+        push(
+            space_dir,
+            &*store,
+            &names,
+            &next,
+            me,
+            time::now_secs(),
+            &mut sent,
+        )?;
+        rotation.packs_written += sent.packs_sent;
+        rotation.versions += sent.versions_sent;
     }
+    rotation.left = unread.len();
 
-    // Only now what was sealed with an older key goes: its header says which.
-    for name in &before {
-        let Ok(bytes) = store.get(name) else { continue };
-        let older = bytes
-            .iter()
-            .position(|&b| b == b'\n')
-            .and_then(|end| std::str::from_utf8(&bytes[..=end]).ok())
-            .and_then(Header::parse)
-            .is_some_and(|header| header.epoch < next.epoch);
-        if older {
-            store.delete(name).map_err(io_text)?;
-            rotation.old_deleted += 1;
-        }
+    for name in &read {
+        store.delete(name).map_err(io_text)?;
+        rotation.old_deleted += 1;
     }
     // The new key takes its place; the file of the old one is replaced whole.
     fs::rename(space_dir.join(NEXT_KEY_FILE), space_dir.join(KEY_FILE)).map_err(io_text)?;
+    forget_refused(space_dir);
     Ok(rotation)
 }
 
 /// The number of the last pack taken from another machine.
 pub fn pulled(space_dir: &Path, machine: u64) -> Option<u64> {
-    read_lines(&state_file(
-        space_dir,
-        &format!("{PULLED_PREFIX}{machine:016x}"),
-    ))
-    .ok()?
-    .first()?
-    .trim()
-    .parse()
-    .ok()
+    let file = state_file(space_dir, &format!("{PULLED_PREFIX}{machine:016x}"));
+    read_taken(&file).ok()?.last().copied()
+}
+
+/// Forgets which packs could not be taken: under another key they may open.
+fn forget_refused(space_dir: &Path) {
+    for entry in fs::read_dir(space_dir.join(STATE_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(REFUSED_PREFIX)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Holds the space's sync lock, so no cycle runs while a store is changed:
-/// a cycle that was already running would write its old cursors back over
-/// the cleared ones. `None` when a cycle holds it now.
+/// a cycle that was already running would write its old state back over the
+/// cleared one. `None` when a cycle holds it now.
 pub fn exclusive(space_dir: &Path) -> io::Result<Option<drain::Lock>> {
     drain::Lock::take(&space_dir.join(LOCK_FILE))
 }
@@ -1341,13 +1604,19 @@ pub fn pair_join(space_dir: &Path, input: &mut dyn Read) -> Result<(), String> {
     let text = read_pairing_text(input)?;
     let (keys, store) =
         read_pairing(&text).ok_or("this is not a pairing string, or a character of it is wrong")?;
+    // A running cycle would write its old list of sent segments back over
+    // the one cleared here, and nothing would go out under the new key.
+    let _lock = exclusive(space_dir)
+        .map_err(io_text)?
+        .ok_or("a sync of this space is running; try again in a moment")?;
     match Keys::load(space_dir).map_err(io_text)? {
         Some(mine) if mine == keys => {}
         // The same space after `quipu rotate` elsewhere: the key is replaced,
         // and what this machine published is published again under it (the
         // old packs are gone from the store).
         Some(mine) if mine.space_id == keys.space_id && keys.epoch > mine.epoch => {
-            let _ = fs::remove_file(state_file(space_dir, "pushed"));
+            let _ = fs::remove_file(state_file(space_dir, PUSHED));
+            forget_refused(space_dir);
         }
         Some(mine) if mine.space_id == keys.space_id => {
             return Err("this is an older key of the space than the one this machine holds".into());
@@ -1812,49 +2081,249 @@ mod tests {
         assert!(cycle(&b).unwrap().unwrap().refused.is_empty());
     }
 
-    #[test]
-    fn a_late_pack_is_waited_for_and_a_broken_one_is_gone_past_after_an_hour() {
-        let (a, b, store) = pair();
-        for (n, title) in ["one", "two", "three"].into_iter().enumerate() {
-            write(
-                &a,
-                n as u128 + 1,
-                now_ms() + n as u64,
-                "github.com/x/y",
-                title,
-            );
-            cycle(&a).unwrap().unwrap();
-        }
-        let keys = Keys::load(&a).unwrap().unwrap();
-        let path = |seq| store.join(pack_name(&keys.space_id, machine(&a), seq));
-        let aside = store.join("aside");
+    /// Pulls into `dir` as if it were `now`.
+    fn pull_at(dir: &Path, now: u64) -> Report {
+        let config = space::read_config(dir).unwrap();
+        let store = remote(dir, &config.sync).unwrap().unwrap();
+        let keys = Keys::load(dir).unwrap().unwrap();
+        let names = store.list(&format!("{}/", hex(&keys.space_id))).unwrap();
+        let mut report = Report::default();
+        pull(
+            dir,
+            &*store,
+            &names,
+            &keys,
+            config.machine_id,
+            now,
+            &mut report,
+        )
+        .unwrap();
+        report
+    }
 
-        // The second is not there yet: the third waits for it.
-        fs::rename(path(2), &aside).unwrap();
-        let report = cycle(&b).unwrap().unwrap();
-        assert_eq!(report.versions_received, 1, "{:?}", report.refused);
-        assert!(report.refused[0].contains("not in the store yet"));
-        fs::rename(&aside, path(2)).unwrap();
-        assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 2);
+    /// The path of pack `seq` of `dir` in a folder store.
+    fn pack_path(store: &Path, dir: &Path, seq: u64) -> PathBuf {
+        let keys = Keys::load(dir).unwrap().unwrap();
+        store.join(pack_name(&keys.space_id, machine(dir), seq))
+    }
 
-        // A pack that does not open stops the pull, until it has for an hour.
-        write(&a, 4, now_ms() + 10, "github.com/x/y", "four");
-        cycle(&a).unwrap().unwrap();
-        write(&a, 5, now_ms() + 11, "github.com/x/y", "five");
-        cycle(&a).unwrap().unwrap();
-        fs::write(path(4), b"half a pack").unwrap();
-        assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 0);
-        assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 0);
-        let stuck = state_file(&b, &format!("stuck-{:016x}", machine(&a)));
-        write_state(&stuck, "4 0\n").unwrap();
-        let report = cycle(&b).unwrap().unwrap();
-        assert_eq!(report.versions_received, 1);
-        assert!(report.refused[0].contains("gone past"));
-        assert!(titles(&b, "five").contains(&"five".to_string()));
+    fn sorted(dir: &Path, text: &str) -> Vec<String> {
+        let mut found = titles(dir, text);
+        found.sort();
+        found
     }
 
     #[test]
-    fn a_version_from_the_future_is_set_aside_and_the_rest_of_its_pack_is_kept() {
+    fn a_pack_that_cannot_be_taken_holds_up_nothing_and_is_taken_when_it_can() {
+        let (a, b, store) = pair();
+        for n in 1..=5u64 {
+            write(
+                &a,
+                n.into(),
+                now_ms() + n,
+                "github.com/x/y",
+                &format!("note {n}"),
+            );
+            cycle(&a).unwrap().unwrap();
+        }
+        let whole = |seq| fs::read(pack_path(&store, &a, seq)).unwrap();
+        let (one, two, three, four) = (whole(1), whole(2), whole(3), whole(4));
+        // The first is late, the second half written, the third forged to
+        // name a newer key, the fourth far too large.
+        fs::remove_file(pack_path(&store, &a, 1)).unwrap();
+        fs::write(pack_path(&store, &a, 2), &two[..two.len() - 5]).unwrap();
+        let header = header_of(&three).unwrap();
+        let forged = Header {
+            epoch: 999,
+            ..header
+        };
+        fs::write(pack_path(&store, &a, 3), forged.line() + "nothing").unwrap();
+        fs::File::create(pack_path(&store, &a, 4))
+            .unwrap()
+            .set_len(MAX_OBJECT + 1)
+            .unwrap();
+        let now = time::now_secs();
+        let report = pull_at(&b, now);
+        assert_eq!(report.versions_received, 1);
+        assert_eq!(report.refused.len(), 3, "{:?}", report.refused);
+        assert_eq!(sorted(&b, "note"), ["note 5"]);
+
+        // The late one comes and is taken; the others are tried each time.
+        fs::write(pack_path(&store, &a, 1), one).unwrap();
+        let report = pull_at(&b, now + 60);
+        assert_eq!((report.versions_received, report.refused.len()), (1, 3));
+        // After the first hour, once an hour: not in between.
+        assert_eq!(pull_at(&b, now + 4000).refused.len(), 3);
+        assert_eq!(pull_at(&b, now + 4060).refused.len(), 0);
+        // However long it took, what becomes whole is taken.
+        fs::write(pack_path(&store, &a, 2), two).unwrap();
+        fs::write(pack_path(&store, &a, 3), three).unwrap();
+        fs::write(pack_path(&store, &a, 4), four).unwrap();
+        let report = pull_at(&b, now + 90 * 24 * 3600);
+        assert_eq!((report.versions_received, report.refused.len()), (3, 0));
+        assert_eq!(
+            sorted(&b, "note"),
+            ["note 1", "note 2", "note 3", "note 4", "note 5"]
+        );
+        assert_eq!(pull_at(&b, now + 91 * 24 * 3600), Report::default());
+    }
+
+    #[test]
+    fn a_number_used_again_after_the_store_lost_a_pack_is_read_again() {
+        let (a, b, store) = pair();
+        write(&a, 1, now_ms(), "github.com/x/y", "note one");
+        cycle(&a).unwrap();
+        cycle(&b).unwrap();
+        // The store goes back to before the pack; a's state is lost too, so
+        // nothing on a remembers the number.
+        fs::remove_file(pack_path(&store, &a, 1)).unwrap();
+        fs::remove_dir_all(a.join(STATE_DIR)).unwrap();
+        cycle(&b).unwrap();
+        write(&a, 2, now_ms() + 1, "github.com/x/y", "note two");
+        cycle(&a).unwrap();
+        assert!(pack_path(&store, &a, 1).exists(), "the number again");
+        assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 1);
+        assert_eq!(sorted(&b, "note"), ["note one", "note two"]);
+
+        // With its state, a does not use a number twice even when b had no
+        // chance to see the pack gone.
+        fs::remove_file(pack_path(&store, &a, 1)).unwrap();
+        write(&a, 3, now_ms() + 2, "github.com/x/y", "note three");
+        cycle(&a).unwrap();
+        assert!(!pack_path(&store, &a, 1).exists());
+        cycle(&b).unwrap();
+        assert_eq!(sorted(&b, "note"), ["note one", "note three", "note two"]);
+    }
+
+    #[test]
+    fn a_pack_gone_from_the_store_is_sent_again_after_an_hour() {
+        let (a, b, store) = pair();
+        write(&a, 1, now_ms(), "github.com/x/y", "the only copy");
+        write(
+            &a,
+            2,
+            now_ms() + 1,
+            "local/sketches",
+            "kept on this machine",
+        );
+        cycle(&a).unwrap();
+        fs::remove_file(pack_path(&store, &a, 1)).unwrap();
+        assert_eq!(cycle(&a).unwrap().unwrap().packs_sent, 0, "not at once");
+        write_state(&state_file(&a, MISSING), "5\n").unwrap();
+        let report = cycle(&a).unwrap().unwrap();
+        assert_eq!((report.packs_sent, report.versions_sent), (1, 1));
+        cycle(&b).unwrap();
+        assert_eq!(titles(&b, "only copy"), ["the only copy"]);
+        assert!(!state_file(&a, MISSING).exists());
+        assert_eq!(cycle(&a).unwrap().unwrap().packs_sent, 0);
+
+        // After a rotation elsewhere the old packs are gone on purpose:
+        // nothing is sent again under the old key.
+        rotate(&b).unwrap();
+        for _ in 0..2 {
+            write_state(&state_file(&a, MISSING), "5\n").unwrap();
+            assert_eq!(cycle(&a).unwrap().unwrap().packs_sent, 0);
+        }
+    }
+
+    #[test]
+    fn a_change_of_store_loses_nothing_and_takes_nothing_twice() {
+        let (a, b, _store) = pair();
+        write(&a, 1, now_ms(), "github.com/x/y", "note one");
+        cycle(&a).unwrap();
+        cycle(&b).unwrap();
+        // The new store numbers from one again: its first pack is another
+        // than the old store's first.
+        write(&a, 2, now_ms() + 1, "github.com/x/y", "note two");
+        let second = temp("store2");
+        for dir in [&a, &b] {
+            forget_store(dir);
+            space::set_sync(dir, Some(&format!("folder {}", second.display()))).unwrap();
+        }
+        cycle(&a).unwrap();
+        assert!(pack_path(&second, &a, 1).exists());
+        let report = cycle(&b).unwrap().unwrap();
+        assert_eq!((report.versions_received, report.two_heads), (1, 0));
+        assert_eq!(sorted(&b, "note"), ["note one", "note two"]);
+    }
+
+    #[test]
+    fn a_cursor_of_the_version_before_is_read_as_nothing_taken() {
+        let (a, b, _store) = pair();
+        for n in 1..=3u64 {
+            write(
+                &a,
+                n.into(),
+                now_ms() + n,
+                "github.com/x/y",
+                &format!("note {n}"),
+            );
+            cycle(&a).unwrap();
+        }
+        // The old cursor had gone past everything and b has none of it.
+        let file = state_file(&b, &format!("{PULLED_PREFIX}{:016x}", machine(&a)));
+        write_state(&file, "3\n").unwrap();
+        assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 3);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "1-3\n");
+        assert_eq!(pulled(&b, machine(&a)), Some(3));
+        assert_eq!(cycle(&b).unwrap().unwrap(), Report::default());
+
+        // And the old list of sent segments, names alone, still holds.
+        let names: Vec<String> = read_pushed(&a).unwrap().into_keys().collect();
+        write_state(&state_file(&a, PUSHED), &(names.join("\n") + "\n")).unwrap();
+        assert_eq!(cycle(&a).unwrap().unwrap().packs_sent, 0);
+        assert!(!state_file(&a, MISSING).exists());
+    }
+
+    #[test]
+    fn a_long_history_is_several_packs_and_each_segment_knows_all_of_its_own() {
+        let (a, b, store) = pair();
+        // The text sits in fields the size was once not counted by.
+        let versions: Vec<Version> = (1..=5u64)
+            .map(|n| Version {
+                id: n.into(),
+                hlc: now_ms() + n,
+                machine: machine(&a),
+                kind: "config".into(),
+                origin: crate::record::CAPTURED.into(),
+                project: "github.com/x/y".into(),
+                title: format!("note {n}"),
+                what: "Short.".into(),
+                why: "w".repeat(PACK_BYTES * 2 / 5),
+                ..Version::default()
+            })
+            .collect();
+        log::append(&a, machine(&a), &versions).unwrap();
+        write(&a, 6, now_ms() + 6, "github.com/x/y", "note 6");
+        let report = cycle(&a).unwrap().unwrap();
+        assert_eq!((report.packs_sent, report.versions_sent), (3, 6));
+        for seq in 1..=3 {
+            let size = fs::metadata(pack_path(&store, &a, seq)).unwrap().len();
+            assert!(size <= PACK_BYTES as u64 + 1024, "{size}");
+        }
+        let packs: Vec<Vec<u64>> = read_pushed(&a).unwrap().into_values().collect();
+        assert!(packs.contains(&vec![1, 2, 3]) && packs.contains(&vec![3]));
+        assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 6);
+    }
+
+    #[test]
+    fn joining_waits_for_no_cycle_and_changes_nothing_while_one_runs() {
+        let (a, b, _store) = pair();
+        write(&b, 1, now_ms(), "github.com/x/y", "note one");
+        cycle(&b).unwrap();
+        rotate(&a).unwrap();
+        let string = pair_show(&a).unwrap();
+        let running = exclusive(&b).unwrap().unwrap();
+        assert!(pair_join(&b, &mut string.as_bytes()).is_err());
+        assert_eq!(Keys::load(&b).unwrap().unwrap().epoch, 1);
+        assert_eq!(read_pushed(&b).unwrap().len(), 1);
+        drop(running);
+        pair_join(&b, &mut string.as_bytes()).unwrap();
+        assert_eq!(cycle(&b).unwrap().unwrap().versions_sent, 1);
+    }
+
+    #[test]
+    fn a_version_from_the_future_is_set_aside_until_its_time_has_come() {
         let (a, b, _store) = pair();
         write(&a, 1, now_ms(), "github.com/x/y", "written now");
         write(
@@ -1868,6 +2337,43 @@ mod tests {
         let report = cycle(&b).unwrap().unwrap();
         assert_eq!((report.versions_received, report.set_aside), (1, 1));
         assert_eq!(titles(&b, "written"), ["written now"]);
+        let report = pull_at(&b, time::now_secs() + 3 * 24 * 3600);
+        assert_eq!((report.versions_received, report.set_aside), (1, 0));
+        assert_eq!(sorted(&b, "written").len(), 2);
+    }
+
+    #[test]
+    fn a_clock_that_was_behind_for_a_while_costs_nothing() {
+        let (a, b, _store) = pair();
+        write(&a, 1, now_ms(), "github.com/x/y", "note one");
+        cycle(&a).unwrap().unwrap();
+        let report = pull_at(&b, time::now_secs() - 3 * 24 * 3600);
+        assert_eq!((report.versions_received, report.set_aside), (0, 1));
+        assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 1);
+        // The other way round: tried under a clock that was far ahead.
+        write(&a, 2, now_ms() + 1, "github.com/x/y", "note two");
+        cycle(&a).unwrap().unwrap();
+        let mut refused = Refused::default();
+        let ahead = time::now_secs() + 9 * 24 * 3600;
+        refused.0.insert(2, (ahead - 2 * RETRY_SECS, ahead));
+        let file = state_file(&b, &format!("{REFUSED_PREFIX}{:016x}", machine(&a)));
+        refused.write(&file).unwrap();
+        assert_eq!(cycle(&b).unwrap().unwrap().versions_received, 1);
+        assert!(!file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_in_a_folder_store_are_not_followed() {
+        let store = temp("links");
+        let folder = Folder::at(&store);
+        folder.put_new("aa/bb/1.pack", b"x").unwrap();
+        for n in 0..6 {
+            std::os::unix::fs::symlink(&store, store.join(format!("aa/loop{n}"))).unwrap();
+        }
+        let names = folder.list("aa/").unwrap();
+        assert_eq!(names.len(), 7, "the pack, and each link as a name");
+        assert!(folder.get("aa/loop0").is_err());
     }
 
     #[test]
@@ -2057,27 +2563,6 @@ mod tests {
             "{:?}",
             refused.refused
         );
-        // However long it waits, a pack of a newer key is never gone past.
-        for entry in fs::read_dir(b.join(STATE_DIR)).unwrap().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some(machine) = name.strip_prefix("stuck-") {
-                let seq: u64 = fs::read_to_string(entry.path())
-                    .unwrap()
-                    .split(' ')
-                    .next()
-                    .unwrap()
-                    .parse()
-                    .unwrap();
-                write_state(&entry.path(), &format!("{seq} 0\n")).unwrap();
-                assert!(!machine.is_empty());
-            }
-        }
-        let again = cycle(&b).unwrap().unwrap();
-        assert!(
-            again.refused.iter().all(|r| !r.contains("gone past")),
-            "{:?}",
-            again.refused
-        );
         // A string of the old key is not taken again once the new one is.
         let old_string = Keys::load(&b).unwrap().unwrap().pairing();
         let string = pair_show(&a).unwrap();
@@ -2115,6 +2600,52 @@ mod tests {
         // A rotation can be run again; and a stopped one is picked up.
         assert_eq!(rotate(&a).unwrap().epoch, 3);
         assert!(epochs(&store).iter().all(|&e| e == 3));
+    }
+
+    #[test]
+    fn a_rotation_deletes_only_what_it_has_read() {
+        let (a, b, store) = pair();
+        for (n, title) in ["note one", "note two", "note three"].iter().enumerate() {
+            write(
+                &b,
+                n as u128 + 1,
+                now_ms() + n as u64,
+                "github.com/x/y",
+                title,
+            );
+            cycle(&b).unwrap();
+        }
+        // Dated too far ahead to be applied, but not to be kept.
+        write(
+            &b,
+            4,
+            now_ms() + 3 * 24 * 3600 * 1000,
+            "github.com/x/y",
+            "note four",
+        );
+        cycle(&b).unwrap();
+        let broken = pack_path(&store, &b, 2);
+        let bytes = fs::read(&broken).unwrap();
+        fs::write(&broken, &bytes[..bytes.len() - 5]).unwrap();
+
+        let done = rotate(&a).unwrap();
+        assert_eq!((done.versions, done.old_deleted, done.left), (3, 3, 1));
+        assert!(broken.exists(), "what did not open is still there");
+
+        // A new machine finds everything that could be read, in its time.
+        let c = space::init_in(&temp("c"), "personal").unwrap();
+        space::set_sync(&c, Some(&format!("folder {}", store.display()))).unwrap();
+        pair_join(&c, &mut pair_show(&a).unwrap().as_bytes()).unwrap();
+        let report = cycle(&c).unwrap().unwrap();
+        assert_eq!((report.versions_received, report.set_aside), (2, 1));
+        assert_eq!(sorted(&c, "note"), ["note one", "note three"]);
+        pull_at(&c, time::now_secs() + 3 * 24 * 3600);
+        assert_eq!(sorted(&c, "note"), ["note four", "note one", "note three"]);
+
+        // It does not start beside a running sync.
+        let running = exclusive(&a).unwrap().unwrap();
+        assert!(rotate(&a).is_err_and(|why| why.contains("running")));
+        drop(running);
     }
 
     #[test]

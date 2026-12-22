@@ -137,41 +137,52 @@ pub fn visit(
     skip: &dyn Fn(&Segment) -> bool,
     visit: &mut Visitor<'_>,
 ) -> io::Result<()> {
+    const PASSES: usize = 8;
     // Paths already handled, built only in the rare case of a second pass.
     let mut done: Option<std::collections::HashSet<PathBuf>> = None;
-    for _ in 0..8 {
+    for pass in 1..=PASSES {
         // A folder listing is not a snapshot: a compactor that adds its
         // output and removes its inputs while the listing runs can hide
         // both. It moves the generation in between, so a reader that sees
         // the generation move lists again.
         let before = generation(space_dir);
         let mut gone = false;
+        let mut closed: Vec<PathBuf> = Vec::new();
         let listed = listing(space_dir)?;
         for segment in &listed {
             if done.as_ref().is_some_and(|d| d.contains(&segment.path)) || skip(segment) {
                 continue;
             }
             match fs::read(&segment.path) {
-                Err(e) if vanished(&e) => gone = true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => gone = true,
+                Err(e) if refused_for_now(&e) && pass < PASSES => closed.push(segment.path.clone()),
                 read => visit(segment, read)?,
             }
         }
-        if !gone && generation(space_dir) == before {
+        if !gone && closed.is_empty() && generation(space_dir) == before {
             return Ok(());
         }
-        // Segments that vanished are not in `done`, and are not listed
-        // again either; what replaced them is new and is read next pass.
-        done.get_or_insert_with(Default::default)
-            .extend(listed.into_iter().map(|s| s.path));
+        if !closed.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Segments that vanished are not listed again; what replaced them
+        // is new and is read next pass. One that would not open is tried
+        // again, and in the last pass handed over as the error it is.
+        done.get_or_insert_with(Default::default).extend(
+            listed
+                .into_iter()
+                .map(|s| s.path)
+                .filter(|path| !closed.contains(path)),
+        );
     }
     Err(io::Error::other("the log kept changing while it was read"))
 }
 
-/// A segment that is gone, or on its way: on Windows a file another
-/// process has removed but someone still holds open refuses to open.
-fn vanished(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::NotFound
-        || (cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied)
+/// On Windows a file refuses to open both when another process has removed
+/// it but someone still holds it, and when a virus scanner is reading it.
+/// The first is gone at the next listing; the second opens a moment later.
+fn refused_for_now(e: &io::Error) -> bool {
+    cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied
 }
 
 /// Changes each time a compactor is about to remove segments.
@@ -187,16 +198,6 @@ fn next_generation(root: &Path) -> io::Result<()> {
         fs::write(tmp, format!("{:016x}\n", crate::time::random_u64()))
     })?;
     fs::rename(made, root.join(GENERATION))
-}
-
-/// Whether a segment of this name is in the folder, as itself or inside a
-/// compacted one.
-fn holds(dir: &Path, name: &str) -> io::Result<bool> {
-    let file = format!("{name}.{EXT}");
-    if dir.join(&file).exists() {
-        return Ok(true);
-    }
-    Ok(list_dir(dir)?.iter().any(|s| s.originals.contains(&file)))
 }
 
 /// How compaction chooses (docs/DESIGN.md §4.1).
@@ -489,24 +490,24 @@ pub fn decode(bytes: &[u8]) -> (Vec<Version>, bool) {
     parse_segment(bytes)
 }
 
-/// Puts versions that another machine wrote into the log under that
-/// machine and the given name. Writing the same name again changes
-/// nothing, so a pack received twice is one segment. Says whether the
-/// segment is new.
-pub fn adopt(space_dir: &Path, machine: u64, name: &str, versions: &[Version]) -> io::Result<bool> {
-    let dir = space_dir.join(LOG_DIR).join(format!("{machine:016x}"));
-    if holds(&dir, name)? {
-        return Ok(false);
-    }
-    fs::create_dir_all(&dir)?;
-    let body = encode(versions);
-    newfile::create(&dir, name, EXT, |tmp| {
-        let mut file = File::create_new(tmp)?;
-        file.write_all(body.as_bytes())?;
-        file.sync_all()
-    })?;
-    sync_dir(&dir)?;
-    Ok(true)
+/// Which versions of one machine the log holds, each by its record and its
+/// identity. What a pack brings is measured against this, not against the
+/// pack's number: a store can give the same number to another pack.
+pub fn identities(
+    space_dir: &Path,
+    machine: u64,
+) -> io::Result<std::collections::HashSet<(u128, (u64, u64))>> {
+    let folder = format!("{machine:016x}");
+    let mut out = std::collections::HashSet::new();
+    visit(
+        space_dir,
+        &|segment| segment.machine != folder,
+        &mut |_, read| {
+            out.extend(parse_segment(&read?).0.iter().map(|v| (v.id, v.identity())));
+            Ok(())
+        },
+    )?;
+    Ok(out)
 }
 
 /// Every version of one record that the log holds, newest first.

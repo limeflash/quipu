@@ -508,6 +508,15 @@ impl Bucket {
             }
             Err(e) => return Err(e),
         };
+        // Larger than the limit above: something wrong with this one object,
+        // not with the bucket.
+        const TOO_LARGE: i32 = 63;
+        if exit == Some(TOO_LARGE) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the object is too large to be a pack",
+            ));
+        }
         if let Some((trouble, text)) = curl_trouble(exit, &err) {
             return Err(failed(trouble, text));
         }
@@ -575,7 +584,9 @@ impl Remote for Bucket {
             out.extend(
                 xml_values(&xml, "Key")
                     .into_iter()
-                    .filter_map(|key| key.strip_prefix(&self.prefix).map(str::to_string)),
+                    .filter_map(|key| key.strip_prefix(&self.prefix).map(str::to_string))
+                    // Asked for, and checked: names decide what is deleted.
+                    .filter(|name| name.starts_with(prefix)),
             );
             let more = xml_values(&xml, "IsTruncated").first().map(String::as_str) == Some("true");
             token = xml_values(&xml, "NextContinuationToken").into_iter().next();
@@ -683,6 +694,16 @@ fn pack_space(name: &str) -> Option<(&str, &str)> {
         .then_some((space, machine))
 }
 
+/// `<space>/<machine>/about-<os>`, which says no more than its name.
+fn about_space(name: &str) -> bool {
+    let mut parts = name.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(space), Some(machine), Some(file), None)
+            if hex_name(space, 32) && hex_name(machine, 16) && file.starts_with("about-")
+    )
+}
+
 fn classify(names: &[String], space_id: &str) -> Found {
     let mut machines = std::collections::BTreeSet::new();
     let (mut packs, mut others) = (0, 0);
@@ -694,6 +715,10 @@ fn classify(names: &[String], space_id: &str) -> Found {
             .is_some_and(|f| f.starts_with("check-"))
             && name.matches('/').count() == 1
         {
+            continue;
+        }
+        // So is the empty object that names a machine's platform.
+        if about_space(name) {
             continue;
         }
         match pack_space(name) {
