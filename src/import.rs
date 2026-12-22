@@ -365,7 +365,7 @@ fn reproject(
     let _ = index.maintain();
     let mut moved: Vec<Version> = Vec::new();
     let mut counter = 0u64;
-    let base = time::now_ms().max(index.max_hlc().saturating_add(1));
+    let base = index.next_hlc(time::now_ms(), None);
     for o in observations {
         let Some(name) = o.str_at("project") else {
             continue;

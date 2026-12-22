@@ -440,7 +440,20 @@ impl Index {
             .collect())
     }
 
-    /// The highest clock value in the space; a writer continues after it.
+    /// The clock value of a version written now, on top of `base` if it
+    /// replaces one. It comes after everything in the space, except what is
+    /// dated more than a day ahead: that is a clock that was wrong, and what
+    /// continued from it would be dated wrong too and taken by no other
+    /// machine until then (§6.3).
+    pub fn next_hlc(&self, now_ms: u64, base: Option<(u64, u64)>) -> u64 {
+        const AHEAD_MS: u64 = 24 * 3600 * 1000;
+        let seen = Some(self.max_hlc()).filter(|hlc| *hlc <= now_ms.saturating_add(AHEAD_MS));
+        now_ms
+            .max(seen.map_or(0, |hlc| hlc + 1))
+            .max(base.map_or(0, |(hlc, _)| hlc.saturating_add(1)))
+    }
+
+    /// The highest clock value in the space.
     pub fn max_hlc(&self) -> u64 {
         self.runs
             .iter()

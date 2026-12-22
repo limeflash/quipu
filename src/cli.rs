@@ -120,7 +120,7 @@ pub fn add(args: &[String]) -> i32 {
     let version = Version {
         id,
         based_on,
-        hlc: time::now_ms().max(store.max_hlc().saturating_add(1)),
+        hlc: store.next_hlc(time::now_ms(), based_on),
         machine,
         kind: kind.to_lowercase(),
         origin: BY_HAND.to_string(),

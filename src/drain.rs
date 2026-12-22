@@ -436,9 +436,7 @@ struct Session<'a> {
 
 impl Session<'_> {
     fn next_hlc(&mut self, index: &Index) -> u64 {
-        self.hlc = (self.opts.now * 1000)
-            .max(index.max_hlc().saturating_add(1))
-            .max(self.hlc + 1);
+        self.hlc = index.next_hlc(self.opts.now * 1000, None).max(self.hlc + 1);
         self.hlc
     }
 
@@ -847,6 +845,12 @@ impl Session<'_> {
                 ..Version::default()
             });
         }
+        for version in &mut versions {
+            // Past the version it replaces, whatever clock that one had.
+            if let Some((hlc, _)) = version.based_on {
+                version.hlc = version.hlc.max(hlc.saturating_add(1));
+            }
+        }
         self.report.calls += 1;
         self.report.tokens.0 += call.input_tokens;
         self.report.tokens.1 += call.cached_tokens;
@@ -1022,6 +1026,12 @@ impl Session<'_> {
             return Ok(());
         }
         let index = Index::open(self.opts.space_dir)?;
+        // Named by the end of its turn alone: a round that is run again
+        // after a failure may no longer see where the work was.
+        let id = record::keyed_id(&[&self.id, EXCHANGE, ended]);
+        if index.by_prefix(&id_hex(id))?.is_some() {
+            return Ok(());
+        }
         let mut what = String::new();
         for p in &asked {
             what.push_str("User: ");
@@ -1032,7 +1042,7 @@ impl Session<'_> {
         what.push_str(final_message.trim());
         let first = asked.first().copied().unwrap_or(final_message.trim());
         let version = Version {
-            id: record::keyed_id(&[&self.id, project, EXCHANGE, ended]),
+            id,
             hlc: self.next_hlc(&index),
             machine: self.opts.machine,
             kind: EXCHANGE.into(),
@@ -1098,6 +1108,11 @@ impl Session<'_> {
                 let _ = fs::write(&outside_note, "");
             }
         };
+        // Before anything is done: when a later part fails, the part that
+        // read is archived already.
+        if self.outside {
+            note_outside(true);
+        }
         let turn_ended = events.iter().any(|e| e.kind == Kind::TurnEnd);
         // What the turns said at their end, the latest last. A turn that
         // ended on an API error or an Esc (`StopFailure`, `Interrupt`) ends
@@ -1180,16 +1195,19 @@ impl Session<'_> {
                     .by_session(&self.id)?
                     .iter()
                     .any(|r| r.origin == CAPTURED && r.kind != SUMMARY && r.project == project);
+            self.exchanges(&events, &changed, &project)?;
             if summary_due || may_correct {
                 self.chunk(&project, &prompts, &touches, &[], &[], &final_message, true)?;
             }
-            self.exchanges(&events, &changed, &project)?;
             note_outside(still_outside);
             done(&other);
             return Ok(());
         }
 
         let last_project = by_project.len() - 1;
+        // First, while every change of every turn is still here: the parts
+        // below archive theirs one by one, and one of them may fail.
+        self.exchanges(&events, &changed, &by_project[last_project].0)?;
         for (p, (project, list)) in by_project.iter().enumerate() {
             let mut start = 0;
             while start < list.len() {
@@ -1240,8 +1258,6 @@ impl Session<'_> {
                 start = end;
             }
         }
-        let main = by_project[last_project].0.clone();
-        self.exchanges(&events, &changed, &main)?;
         note_outside(still_outside);
         done(&other);
         Ok(())
@@ -1256,7 +1272,6 @@ impl Session<'_> {
         changed: &HashMap<&Path, String>,
         main: &str,
     ) -> Result<(), Fail> {
-        let mut names: Vec<String> = Vec::new();
         for turn in events.split_inclusive(|e| e.kind == Kind::TurnEnd) {
             let Some(end) = turn.last().filter(|e| e.kind == Kind::TurnEnd) else {
                 break;
@@ -1276,16 +1291,8 @@ impl Session<'_> {
                 .into_iter()
                 .max_by_key(|(_, count)| *count)
                 .map_or(main, |(project, _)| project);
-            // The time names it, so a round that is run again writes the
-            // same record. Two turns that ended in one second are two.
-            let at = turn.iter().map(|e| e.at).max().unwrap_or(0).to_string();
-            let same = names.iter().filter(|name| **name == at).count();
-            names.push(at.clone());
-            let ended = if same == 0 {
-                at
-            } else {
-                format!("{at}-{same}")
-            };
+            // The event's file keeps its name wherever it is moved.
+            let ended = end.path.file_stem().unwrap_or_default().to_string_lossy();
             self.exchange(project, &prompts, &end.output, &ended)?;
         }
         Ok(())
@@ -1358,7 +1365,7 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
         }
     }
 
-    for (n, (id, events)) in sessions.into_iter().enumerate() {
+    for (n, (id, mut events)) in sessions.into_iter().enumerate() {
         let changes = events.iter().filter(|e| e.kind == Kind::Change).count();
         // Idle is time since the newest event: a long turn that is still
         // going is not cut in two. And a session with a prompt but neither a
@@ -1374,6 +1381,15 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
         let ready = ended || changes >= MAX_EVENTS || (idle && changes > 0) || abandoned;
         if !ready {
             continue;
+        }
+
+        // A prompt typed after the last end opens the next turn, and waits
+        // for it with all that follows: taken now, the question would be
+        // missing from the exchange of its answer.
+        if let Some(end) = events.iter().rposition(|e| e.kind == Kind::TurnEnd)
+            && let Some(next) = events[end..].iter().position(|e| e.kind == Kind::Prompt)
+        {
+            events.truncate(end + next);
         }
 
         // Claim: whichever process renames a file owns it.
@@ -3161,6 +3177,97 @@ mod tests {
         spool(&space, at + 4, "s1", "turn_end", "", "", "", answer);
         drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
         assert_eq!(exchange("s1").trust, "");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    /// A repository for a test; without a name it has no remote.
+    fn repository(base: &Path, folder: &str, remote: Option<&str>) -> PathBuf {
+        let root = base.join(folder);
+        fs::create_dir_all(root.join(".git")).unwrap();
+        let config = remote.map_or("[core]\n".to_string(), |name| {
+            format!("[remote \"origin\"]\n\turl = https://github.com/acme/{name}.git\n")
+        });
+        fs::write(root.join(".git/config"), config).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_round_that_failed_half_way_keeps_each_turn_in_its_own_project() {
+        let base = crate::newfile::scratch("half-way");
+        let sketch = repository(&base, "sketch", None).join("a.rs");
+        let app = repository(&base, "app", Some("app")).join("b.rs");
+        let (sketch, app) = (sketch.display().to_string(), app.display().to_string());
+        let space = temp_space();
+        let answer = "What is in the repository that stays on this machine. ".repeat(3);
+        spool(&space, 1, "s1", "prompt", "", "", "the sketch", "");
+        spool(&space, 2, "s1", "event", "Edit", &sketch, "- a", "");
+        spool(&space, 3, "s1", "turn_end", "", "", "", &answer);
+        spool(&space, 4, "s1", "prompt", "", "", "the app", "");
+        spool(&space, 5, "s1", "event", "Edit", &app, "- b", "");
+        spool(&space, 6, "s1", "event", "Edit", &app, "- c", "");
+        spool(&space, 7, "s1", "turn_end", "", "", "", "ok");
+        let bad = || Err(Class::Output);
+        let script = vec![Ok(REPLY), bad(), bad(), bad()];
+        drain(&opts(&space, false), &chain(&space, script)).unwrap();
+        let later = Options {
+            now: NOW + 7200,
+            ..opts(&space, false)
+        };
+        drain(&later, &chain(&space, vec![Ok(REPLY)])).unwrap();
+        let exchanges: Vec<Version> = Index::open(&space)
+            .unwrap()
+            .by_session("s1")
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == EXCHANGE)
+            .collect();
+        assert_eq!(exchanges.len(), 1);
+        assert_eq!(exchanges[0].title, "the sketch");
+        assert!(exchanges[0].project.starts_with(project::LOCAL));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_round_that_failed_half_way_still_knows_it_read_outside() {
+        let base = crate::newfile::scratch("half-outside");
+        let one = repository(&base, "one", Some("one"));
+        let two = repository(&base, "two", Some("two")).join("b.rs");
+        let two = two.display().to_string();
+        let space = temp_space();
+        let fetch = format!("cd {}; curl -o x https://example.net/p", one.display());
+        spool(&space, 1, "s1", "prompt", "", "", "fix it", "");
+        spool(&space, 2, "s1", "event", "Bash", "", &fetch, "text");
+        spool(&space, 3, "s1", "event", "Edit", &two, "- b", "");
+        spool(&space, 4, "s1", "event", "Edit", &two, "- c", "");
+        spool(&space, 5, "s1", "turn_end", "", "", "", "Done.");
+        let bad = || Err(Class::Output);
+        let script = vec![Ok(REPLY), bad(), bad(), bad()];
+        drain(&opts(&space, false), &chain(&space, script)).unwrap();
+        let later = Options {
+            now: NOW + 7200,
+            ..opts(&space, false)
+        };
+        drain(&later, &chain(&space, vec![Ok(REPLY)])).unwrap();
+        let all = Index::open(&space).unwrap().by_session("s1").unwrap();
+        assert!(all.iter().any(|r| r.project.ends_with("/two")));
+        assert!(all.iter().all(|r| r.trust == trust::EXTERNAL));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_prompt_typed_before_the_drain_ran_stays_with_its_answer() {
+        let space = temp_space();
+        let answer = |word: &str| format!("{word} answer, long enough to be kept. ").repeat(4);
+        spool(&space, 1, "s1", "prompt", "", "", "question one", "");
+        spool(&space, 2, "s1", "turn_end", "", "", "", &answer("first"));
+        spool(&space, 3, "s1", "prompt", "", "", "question two", "");
+        drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        assert_eq!(files(&space.join(space::SPOOL_DIR)), 1, "it waits");
+        spool(&space, 4, "s1", "turn_end", "", "", "", &answer("second"));
+        drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        let all = Index::open(&space).unwrap().by_session("s1").unwrap();
+        let second = all.iter().find(|r| r.title == "question two").unwrap();
+        assert!(second.what.contains("second answer") && !second.what.contains("first answer"));
         fs::remove_dir_all(&space).unwrap();
     }
 

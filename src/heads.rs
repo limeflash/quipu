@@ -42,6 +42,13 @@ pub fn concurrent(head: &Version, new: &Version) -> bool {
     if head.machine == new.machine && new.hlc < head.hlc {
         return false;
     }
+    // Nor is one from before the version of its machine the head was built on.
+    if head
+        .based_on
+        .is_some_and(|(hlc, machine)| machine == new.machine && new.hlc < hlc)
+    {
+        return false;
+    }
     match new.based_on {
         // Built on something at least as new as the head: the head is
         // behind it, not beside it.
@@ -175,7 +182,7 @@ pub fn restore(space_dir: &Path, id: u128, hlc: Option<u64>) -> Result<Version, 
         return Err("that version is the current one".into());
     }
     let restored = Version {
-        hlc: time::now_ms().max(index.max_hlc().saturating_add(1)),
+        hlc: index.next_hlc(time::now_ms(), Some(head.identity())),
         machine,
         based_on: Some(head.identity()),
         ..wanted.clone()
@@ -205,7 +212,7 @@ pub fn forget(space_dir: &Path, id: u128) -> Result<Version, String> {
         return Err("that record is already forgotten".into());
     }
     let tomb = Version {
-        hlc: time::now_ms().max(index.max_hlc().saturating_add(1)),
+        hlc: index.next_hlc(time::now_ms(), Some(head.identity())),
         machine,
         based_on: Some(head.identity()),
         deleted: true,
@@ -233,8 +240,7 @@ pub fn move_session(
         return Err("the space's config has no machine_id".into());
     }
     let index = Index::open(space_dir).map_err(io_text)?;
-    let mut hlc = time::now_ms().max(index.max_hlc().saturating_add(1));
-    let moved: Vec<Version> = index
+    let heads: Vec<Version> = index
         .by_session(session)
         .map_err(io_text)?
         .into_iter()
@@ -242,8 +248,27 @@ pub fn move_session(
             (head.project.is_empty() || head.project.starts_with(crate::project::LOCAL))
                 && !head.deleted
         })
+        .collect();
+    // Moving them makes them leave this machine: not a second repository's
+    // along with the one that was meant.
+    let mut locals: Vec<&str> = heads
+        .iter()
+        .map(|head| head.project.as_str())
+        .filter(|project| !project.is_empty())
+        .collect();
+    locals.sort_unstable();
+    locals.dedup();
+    if locals.len() > 1 {
+        return Err(format!(
+            "that session worked in several repositories without a remote ({}); name the records to move, as #id",
+            locals.join(", ")
+        ));
+    }
+    let mut hlc = index.next_hlc(time::now_ms(), None);
+    let moved: Vec<Version> = heads
+        .into_iter()
         .map(|head| {
-            hlc += 1;
+            hlc = (hlc + 1).max(head.hlc + 1);
             Version {
                 hlc,
                 machine,
@@ -285,7 +310,7 @@ pub fn move_record(space_dir: &Path, id: &str, project: &str) -> Result<Version,
         ));
     }
     let moved = Version {
-        hlc: time::now_ms().max(index.max_hlc().saturating_add(1)),
+        hlc: index.next_hlc(time::now_ms(), Some(head.identity())),
         machine,
         based_on: Some(head.identity()),
         project: project.to_string(),
