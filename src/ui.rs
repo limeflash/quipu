@@ -8,10 +8,15 @@
 //!
 //! - it listens on the loopback address only;
 //! - a request must name this server in `Host`, so a page that points its own
-//!   name at 127.0.0.1 gets nothing;
+//!   name at 127.0.0.1 gets nothing, and an `Origin` it carries must be this
+//!   server's too;
 //! - a request must carry the key printed at start, kept in a cookie no
-//!   other site's request brings along. Another program on this machine that
-//!   knows the port still does not know the key.
+//!   other site's request brings along. A browser does send it to other ports
+//!   of 127.0.0.1: a known limit, cookies do not tell ports apart.
+//!
+//! The key is not put in the browser's arguments, which other users of the
+//! machine can read: the browser is given a file of the owner's that leads to
+//! the address.
 
 use std::collections::HashMap;
 use std::fs;
@@ -39,6 +44,10 @@ mod store;
 const DEFAULT_PORT: u16 = 4780;
 /// The server stops after this long without a request (UI.md A.1).
 const IDLE_SECS: u64 = 30 * 60;
+/// The start of the name of the file that hands the key to the browser.
+const OPEN_PAGE: &str = "ui-open-";
+/// How long it stays when no browser came for it.
+const OPEN_PAGE_SECS: u64 = 5 * 60;
 /// A request line and its headers; a browser sends well under this.
 const MAX_HEAD: usize = 16 * 1024;
 /// The text a person pastes to see what would be stored of it.
@@ -106,6 +115,8 @@ struct Request {
     query: Vec<(String, String)>,
     host: String,
     cookie: String,
+    /// Sent by a browser with a request of a script and with every POST.
+    origin: Option<String>,
     /// What the head says follows it; only the redaction trial sends any.
     content_length: usize,
     body: String,
@@ -273,7 +284,7 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The request line and the two headers that matter, from a request head.
+/// The request line and the headers that matter, from a request head.
 fn parse_head(head: &str) -> Option<Request> {
     let mut lines = head.split("\r\n");
     let mut first = lines.next()?.split(' ');
@@ -293,6 +304,7 @@ fn parse_head(head: &str) -> Option<Request> {
             .collect(),
         host: String::new(),
         cookie: String::new(),
+        origin: None,
         content_length: 0,
         body: String::new(),
     };
@@ -303,6 +315,7 @@ fn parse_head(head: &str) -> Option<Request> {
         match name.to_ascii_lowercase().as_str() {
             "host" => request.host = value.trim().to_string(),
             "cookie" => request.cookie = value.trim().to_string(),
+            "origin" => request.origin = Some(value.trim().to_string()),
             "content-length" => request.content_length = value.trim().parse().unwrap_or(usize::MAX),
             _ => {}
         }
@@ -357,6 +370,7 @@ fn reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         _ => "Internal Server Error",
     }
 }
@@ -1501,6 +1515,76 @@ impl Server {
         }
     }
 
+    /// Where this server's copy of the key waits for the browser.
+    fn open_page(&self) -> PathBuf {
+        self.dir
+            .join("state")
+            .join(format!("{OPEN_PAGE}{}.html", self.port))
+    }
+
+    /// Writes the file the browser is opened with: the owner's alone, it
+    /// leads to the address with the key.
+    fn write_open_page(&self) -> io::Result<PathBuf> {
+        let page = self.open_page();
+        if let Some(dir) = page.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let body = format!(
+            "<!doctype html><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\">\
+<meta http-equiv=\"refresh\" content=\"0; url=http://127.0.0.1:{}/?key={}&amp;from=file\"><title>Quipu</title>\n",
+            self.port, self.key
+        );
+        crate::newfile::replace_private(&page, &body)?;
+        Ok(page)
+    }
+
+    /// Whether the request names this server and, if a browser says which
+    /// page sent it, that page is this server's.
+    fn addressed_here(&self, request: &Request) -> Result<(), &'static str> {
+        let hosts = [
+            format!("127.0.0.1:{}", self.port),
+            format!("localhost:{}", self.port),
+        ];
+        if !hosts.contains(&request.host) {
+            return Err("this server answers only under its own address");
+        }
+        match &request.origin {
+            Some(origin)
+                if !hosts
+                    .iter()
+                    .any(|host| origin.strip_prefix("http://") == Some(host)) =>
+            {
+                Err("this server answers only its own pages")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn key_in_address(&self, request: &Request) -> bool {
+        request.param("key").is_some_and(|k| same(k, &self.key))
+    }
+
+    fn key_in_cookie(&self, request: &Request) -> bool {
+        request
+            .cookie
+            .split(';')
+            .filter_map(|pair| pair.trim().split_once('='))
+            .any(|(name, value)| name == COOKIE && same(value, &self.key))
+    }
+
+    /// One connection: a request and its answer. Only a request with the key
+    /// counts as use of the server.
+    fn serve(&self, stream: &mut TcpStream, last: &AtomicU64) {
+        if let Some(request) = read_request(stream) {
+            if self.addressed_here(&request).is_ok()
+                && (self.key_in_address(&request) || self.key_in_cookie(&request))
+            {
+                last.store(time::now_secs(), Ordering::Relaxed);
+            }
+            let _ = send(stream, &self.answer(&request));
+        }
+    }
+
     fn answer(&self, request: &Request) -> Response {
         // Nearly everything reads. A body is taken by the redaction trial,
         // which changes nothing, and by the requests about the store, which
@@ -1509,33 +1593,38 @@ impl Server {
         if request.method != "GET" && !posted {
             return Response::text(405, "this request is not answered here");
         }
-        let hosts = [
-            format!("127.0.0.1:{}", self.port),
-            format!("localhost:{}", self.port),
-        ];
-        if !hosts.contains(&request.host) {
-            return Response::text(403, "this server answers only under its own address");
+        if let Err(why) = self.addressed_here(request) {
+            return Response::text(403, why);
         }
         // The address printed at start carries the key once; from then on it
         // lives in a cookie that scripts cannot read and that no request
         // started by another site brings along.
-        if request.param("key").is_some_and(|k| same(k, &self.key)) {
+        if self.key_in_address(request) {
+            let cookie = format!(
+                "Set-Cookie: {COOKIE}={}; Path=/; HttpOnly; SameSite=Strict\r\n",
+                self.key
+            );
+            // Come from the file the browser was opened with: a redirect
+            // would still count as that file's request and leave the cookie
+            // behind, so this page moves on by itself. The file has done its
+            // work.
+            if request.param("from") == Some("file") {
+                let _ = fs::remove_file(self.open_page());
+                return Response {
+                    status: 200,
+                    kind: "text/html; charset=utf-8",
+                    body: b"<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0; url=/\"><title>Quipu</title>".to_vec(),
+                    extra: cookie,
+                };
+            }
             return Response {
                 status: 303,
                 kind: "text/plain; charset=utf-8",
                 body: Vec::new(),
-                extra: format!(
-                    "Location: /\r\nSet-Cookie: {COOKIE}={}; Path=/; HttpOnly; SameSite=Strict\r\n",
-                    self.key
-                ),
+                extra: format!("Location: /\r\n{cookie}"),
             };
         }
-        let allowed = request
-            .cookie
-            .split(';')
-            .filter_map(|pair| pair.trim().split_once('='))
-            .any(|(name, value)| name == COOKIE && same(value, &self.key));
-        if !allowed {
+        if !self.key_in_cookie(request) {
             return Response::text(403, NO_KEY);
         }
         if request.path == "/api" || request.path.starts_with("/api/") {
@@ -1601,22 +1690,28 @@ fn find_assets(named: Option<&str>) -> Option<PathBuf> {
         .find(|dir| dir.join("index.html").is_file())
 }
 
-fn open_in_browser(url: &str) {
+/// Opens a file in the browser. The file, not the address: see the top.
+fn browser_command(page: &Path) -> std::process::Command {
     let mut command = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {
-        let mut cmd = std::process::Command::new("cmd");
-        cmd.args(["/C", "start", ""]);
-        cmd
+        std::process::Command::new("cmd")
     } else {
         std::process::Command::new("xdg-open")
     };
-    let _ = command
-        .arg(url)
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Quoted by hand: `cmd` would cut a path at an `&` that is not.
+        command.raw_arg(format!("/C start \"\" \"{}\"", page.display()));
+    }
+    #[cfg(not(windows))]
+    command.arg(page);
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+        .stderr(std::process::Stdio::null());
+    command
 }
 
 /// `quipu ui --space <name> [--port N] [--assets DIR] [--no-open]`.
@@ -1690,17 +1785,34 @@ pub fn run(args: &[String]) -> i32 {
         server.space,
         IDLE_SECS / 60
     );
+    // What a server that was killed could not take away.
+    crate::newfile::sweep(&server.dir.join("state"), IDLE_SECS, |path| {
+        !path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(OPEN_PAGE))
+    });
     if !args.has("no-open") {
-        open_in_browser(&url);
+        match server.write_open_page() {
+            Ok(page) => {
+                let _ = browser_command(&page).spawn();
+            }
+            Err(e) => eprintln!("quipu ui: open the address above yourself ({e})"),
+        }
     }
 
     let last = Arc::new(AtomicU64::new(time::now_secs()));
     {
         let last = Arc::clone(&last);
+        let page = server.open_page();
         std::thread::spawn(move || {
+            let started = time::now_secs();
             loop {
                 std::thread::sleep(Duration::from_secs(20));
-                if time::now_secs().saturating_sub(last.load(Ordering::Relaxed)) >= IDLE_SECS {
+                let idle = time::now_secs().saturating_sub(last.load(Ordering::Relaxed));
+                if idle >= IDLE_SECS || time::now_secs().saturating_sub(started) >= OPEN_PAGE_SECS {
+                    let _ = fs::remove_file(&page);
+                }
+                if idle >= IDLE_SECS {
                     eprintln!(
                         "quipu ui: not used for {} minutes, stopping",
                         IDLE_SECS / 60
@@ -1730,10 +1842,7 @@ pub fn run(args: &[String]) -> i32 {
             let _slot = Slot(busy);
             let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
             let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
-            if let Some(request) = read_request(&mut stream) {
-                last.store(time::now_secs(), Ordering::Relaxed);
-                let _ = send(&mut stream, &server.answer(&request));
-            }
+            server.serve(&mut stream, &last);
         });
     }
     0
@@ -1832,6 +1941,99 @@ mod tests {
             "{COOKIE}={KEY}; Path=/; HttpOnly; SameSite=Strict"
         )));
         assert_eq!(get(&server, "/api/status").0, 200);
+    }
+
+    #[test]
+    fn a_request_from_another_origin_is_refused_whatever_it_carries() {
+        let server = server(Vec::new());
+        let ask = |method: &str, origin: &str| {
+            let head = format!(
+                "{method} /api/redact HTTP/1.1\r\nHost: 127.0.0.1:4780\r\nCookie: {COOKIE}={KEY}\r\nOrigin: {origin}\r\n\r\n"
+            );
+            server.answer(&parse_head(&head).unwrap()).status
+        };
+        // Another port of this machine is another origin, and gets the cookie.
+        for origin in [
+            "http://127.0.0.1:9000",
+            "http://localhost:9000",
+            "https://127.0.0.1:4780",
+            "http://evil.example",
+            "null",
+            "",
+        ] {
+            assert_eq!(ask("POST", origin), 403, "{origin:?}");
+            assert_eq!(ask("GET", origin), 403, "{origin:?}");
+        }
+        for origin in ["http://127.0.0.1:4780", "http://localhost:4780"] {
+            assert_eq!(ask("POST", origin), 200, "{origin}");
+        }
+    }
+
+    #[test]
+    fn a_stranger_does_not_keep_an_idle_server_running() {
+        let server = server(Vec::new());
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = Server { port, ..server };
+        let last = AtomicU64::new(0);
+        let ask = |head: String| {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client.write_all(head.as_bytes()).unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            server.serve(&mut stream, &last);
+            drop(stream);
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).unwrap();
+            reply
+        };
+        let host = format!("Host: 127.0.0.1:{port}");
+        for head in [
+            format!("GET /api/about HTTP/1.1\r\n{host}\r\n\r\n"),
+            format!("GET /?key=nope HTTP/1.1\r\n{host}\r\n\r\n"),
+            format!(
+                "GET /api/about HTTP/1.1\r\n{host}\r\nCookie: {COOKIE}={KEY}\r\nOrigin: http://127.0.0.1:1\r\n\r\n"
+            ),
+        ] {
+            assert!(ask(head).starts_with("HTTP/1.1 403"));
+            assert_eq!(last.load(Ordering::Relaxed), 0);
+        }
+        let reply = ask(format!(
+            "GET /api/about HTTP/1.1\r\n{host}\r\nCookie: {COOKIE}={KEY}\r\n\r\n"
+        ));
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(last.load(Ordering::Relaxed) > 0);
+    }
+
+    #[test]
+    fn the_key_is_not_in_the_browser_s_arguments_and_the_page_that_holds_it_goes() {
+        let server = server(Vec::new());
+        let page = server.write_open_page().unwrap();
+        assert!(page.starts_with(&server.dir));
+        let written = fs::read_to_string(&page).unwrap();
+        let address = format!("http://127.0.0.1:4780/?key={KEY}&amp;from=file");
+        assert!(written.contains(&address), "{written}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&page).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let command = browser_command(&page);
+        for arg in command.get_args() {
+            assert!(!arg.to_string_lossy().contains(KEY), "{arg:?}");
+        }
+        // The browser arrives: it gets the cookie on a page that moves on by
+        // itself, and the file is gone.
+        let head = format!("GET /?key={KEY}&from=file HTTP/1.1\r\nHost: 127.0.0.1:4780\r\n\r\n");
+        let answer = server.answer(&parse_head(&head).unwrap());
+        assert_eq!(answer.status, 200);
+        assert!(answer.extra.contains("SameSite=Strict"));
+        assert!(
+            String::from_utf8(answer.body)
+                .unwrap()
+                .contains("content=\"0; url=/\"")
+        );
+        assert!(!page.exists());
     }
 
     #[test]

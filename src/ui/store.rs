@@ -359,7 +359,16 @@ impl Server {
             return Ok(obj(answer));
         }
         self.alone(|| {
-            if let Asked::S3 { keys, .. } = &asked {
+            if let Asked::S3 { config, keys } = &asked {
+                // The check ran without holding anything: another request or
+                // program may have put another store in meanwhile.
+                let now = space::read_config(&self.dir)?.sync.parse::<StoreConfig>();
+                if now.ok().as_ref() != Some(config) {
+                    return Err(Problem(
+                        409,
+                        "The store was changed meanwhile: these keys were not kept".into(),
+                    ));
+                }
                 keys.store(&self.dir)?;
             }
             sync::forget_error(&self.dir);
@@ -698,6 +707,49 @@ mod tests {
         );
         assert!(flag(&replaced, "ok"), "{replaced:?}");
         assert_eq!(BucketKeys::load(&a.dir).unwrap().unwrap().tail(), "THER");
+    }
+
+    #[test]
+    fn keys_checked_against_one_bucket_are_not_kept_for_another() {
+        let stub = Stub::start(Mood::Fine);
+        let a = server("ui-store-keys-moved");
+        let fields = format!(
+            ",\"kind\":\"s3\",\"endpoint\":\"{}\",\"bucket\":\"quipu-test\",\"region\":\"\",\"prefix\":\"\",\"access_key\":\"AKIDEXAMPLE\",\"secret\":\"{SECRET}\"",
+            stub.endpoint
+        );
+        assert!(flag(&post(&a, "/api/store/connect", &fields).1, "ok"));
+        // The cycle the connect started is over before the next request.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(loop {
+            match sync::exclusive(&a.dir).unwrap() {
+                Some(lock) => break lock,
+                None => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        });
+        let line = space::read_config(&a.dir).unwrap().sync;
+        // The new keys are checked, then another store is put in while the
+        // change waits its turn.
+        let held = a.changing.lock().unwrap();
+        let seen = stub.heads.lock().unwrap().len();
+        let status = std::thread::scope(|scope| {
+            let asked = scope.spawn(|| {
+                post(
+                    &a,
+                    "/api/store/keys",
+                    ",\"access_key\":\"AKIDOTHER\",\"secret\":\"another/secret\"",
+                )
+                .0
+            });
+            while stub.heads.lock().unwrap().len() == seen {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let moved = line.replace("quipu-test", "quipu-other");
+            space::set_sync(&a.dir, Some(&moved)).unwrap();
+            drop(held);
+            asked.join().unwrap()
+        });
+        assert_eq!(status, 409);
+        assert_eq!(BucketKeys::load(&a.dir).unwrap().unwrap().tail(), "MPLE");
     }
 
     #[test]
