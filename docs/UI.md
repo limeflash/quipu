@@ -205,8 +205,10 @@ Space badge · health dot and status block · attention row with inline action �
 Security of a localhost UI — it reads all of a space's memory and can change settings, so:
 
 - binds to `127.0.0.1` only, on a random port;
-- a random token per launch, handed to the browser in the opened URL and then kept in a cookie; every request without it is refused;
-- `Host` and `Origin` are checked on every request, so another website cannot drive it (DNS rebinding, cross-site requests);
+- a random token per launch, kept in a cookie after the first request; every request without it is refused. The browser is not handed the token in its arguments, which other users of the machine can read: it opens an owner-only file, `state/ui-open-<port>.html`, that leads to the address. The file is removed when the browser arrives, after five minutes, or when the server stops by itself. The address is also printed, to be opened by hand;
+- `Host` is checked on every request, and `Origin` whenever the browser sends one, so another website cannot drive it (DNS rebinding, cross-site requests);
+- only requests that carry the token count against the 30-minute idle stop;
+- known limit: a cookie does not tell ports apart, so the browser also sends it to another server on `127.0.0.1` that the person visits; the program listening there receives the token and can use this UI until it stops;
 - a strict content-security policy: no inline script, no remote sources;
 - secrets typed into the UI (bucket credentials, API keys) go straight to the OS key store and are never sent back to the page.
 
@@ -515,7 +517,7 @@ Built in `src/ui/store.rs`. These are the first requests that change the machine
 | `GET /api/store` | `token`, `space`, `work`, `space_bytes`, `records`, and `store`: `null`, or `kind` (`folder`/`s3`), `path` or `endpoint`/`bucket`/`region`/`prefix`, `access_key_tail` (four characters), `paired`, `other_machines`, `used_bytes` (a folder only), `last_cycle_at`, `pending_packs`, `own_packs`, `error` (`null` or `kind`: `keys`/`gone`/`network`/`other`, and `text`). No request goes to the store for this. |
 | `POST /api/store/check` | Body: `kind: "s3"` with `endpoint`, `bucket`, `region`, `prefix`, `access_key`, `secret`; or `kind: "folder"` with `path`; or `current: true`. Answer: `lines` (`step`, `ok`, `detail`), up to the first that failed; `found` (`empty`/`this`/`other`/`foreign`, `machines`, `packs`); `trouble`. Writes nothing on this machine. |
 | `POST /api/store/connect` | The same body and `anyway` (connect although the store holds files that are not ours). Checks again; only then writes the config line and the bucket's keys, gives the space its key, and starts the first cycle. `ok: false` comes with the check's lines. |
-| `POST /api/store/keys` | `access_key`, `secret`: checked against the bucket first; the old keys stay until the check passes. |
+| `POST /api/store/keys` | `access_key`, `secret`: checked against the bucket first; the old keys stay until the check passes. 409 if the store was changed while the keys were checked; nothing is kept. |
 | `POST /api/store/disconnect` | Removes the config line, the bucket's keys and the sync cursors. Deletes nothing in the store or the memory; the space keeps its key. |
 | `POST /api/pair/show` | `string`: the pairing string, which is the key to the space. Refused without a store. |
 | `GET /api/machines` | `this`, `paired`, `store`, and `machines`: `id`, `this`, `records`, `last_at`, `received_packs`. A machine has no name or operating system in the data. |

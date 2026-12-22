@@ -509,6 +509,7 @@ Not built: acknowledgements and compaction, the server, `local_only` for a named
 ### 7.4 Local data at rest
 
 **Decision:** Quipu does not encrypt its local files; it relies on full-disk encryption and reports its absence. **Reason:** the hook and the session-start block must not touch the key store (a Keychain read per tool call is latency and, on macOS, a possible prompt), and search needs the index in the clear. **Rejected:** encrypting `log/` and `events/` locally — it would protect against exactly the case full-disk encryption already covers. This is the owner's call too (§11.4).
+- **Settings files.** A space's `config` is read, edited and replaced under a lock file (`config.lock`, waited for up to 10 s); the replacement is created owner-only and flushed to disk before it is renamed into place. In an agent's own files Quipu edits only between its block markers and refuses a file whose markers are not in pairs. Numbers in a person's JSON are written back as they were. `uninstall` fails rather than report success over a file it cannot read.
 
 ---
 
@@ -566,7 +567,7 @@ A card is a keyed record: ≤ 40 entries of ≤ 200 chars, each `IDENTITY:` / `A
 
 - Configured per space, in the space's one config file; no default chain. A space with no chain captures and says "not compressing" in its health line.
 - Starting chain for `personal` = the fork's: Ollama Cloud `deepseek-v4.1-flash` → `glm-5.3-flash` → `codex exec` → `claude -p` (lessons.md; engram.md §3.4). **Changed by the owner on 2026-11-23:** the Codex backend is GPT 6.1 Terra at *low* reasoning effort; `gpt-6-luna` at `max`, which the fork used (`runner.go:25-44`), is no longer used. The exact model id is to be confirmed by `quipu probe` when the chain exists. Model names are configuration that expires (lessons.md: 4 days unwritten after a retired tag).
-- Ollama through `curl` to the native chat endpoint with thinking switched off, since the compatible endpoint returned empty content (`ollama.go:52-108`; lessons.md agentmemory row 2). Subscription CLIs run with tools, hooks, MCP and session persistence disabled and a scrubbed environment (`claude.go:45-110`, `codex.go:50-90`).
+- Ollama through `curl` to the native chat endpoint with thinking switched off, since the compatible endpoint returned empty content (`ollama.go:52-108`; lessons.md agentmemory row 2). Subscription CLIs run with tools, hooks, MCP and session persistence disabled and a scrubbed environment (`claude.go:45-110`, `codex.go:50-90`). Codex is first asked, with an empty `CODEX_HOME`, which features it lists and whether `exec` takes `--no-subagents`; only what it knows is switched off (`--disable <name>`, `-c web_search=disabled`), because an unknown name ends the run. Its environment loses other programs' sessions and anything named like a secret; `CODEX_HOME` and `OPENAI_*` stay. Checked on codex-cli 0.179.0 (2026-12-22): no shell and no web search is left; a code-mode model keeps a JavaScript tool with `apply_patch` (writes stopped by the read-only sandbox) and MCP resource tools (no server is configured). A codex that cannot list its features runs with the read-only sandbox alone.
 - OpenCode Go (`backend = opencode <model>`, key `OPENCODE_API_KEY`) through `curl` to `https://opencode.ai/inference/go/openai/v1`: `/chat/completions`, or `/responses` for a line that ends in `api=responses`. Which of the two a model speaks is read from the service's public list (`/inference/go/v1/models`) when the page adds the model; models that speak only the messages or interactions formats are not called. The page does not offer a model the list marks as trained on what it is sent, since a session's text is not ours to give away; its name can still be typed. Each call sends `User-Agent: quipu/<version>` and a fresh `x-opencode-session`, as the service asks of a client; an effort word on the line goes out as the reasoning effort. Without one a model reasons as its provider sets it; `none` switches reasoning off where the model allows it (measured 2026-12-14 on `deepseek-v4.1-flash`: 4 output tokens in 1.2 s against about 60 in 2.2 s), and a model that does not allow it answers HTTP 400. The service describes the plan as meant for coding agents, so whether a memory writer is welcome on it is the owner's call for each space.
 - The compression model and any future embedding source are separate settings (lessons.md agentmemory row 1).
 
@@ -579,6 +580,8 @@ Error classes (engram.md §3.4 table, `chain.go:163-181`):
 | auth | 401/403 | provider blocked 1 h; **reported** |
 | transient | network, 5xx, timeout | 2 min, next backend |
 | output | empty or invalid reply | one repair round; counts toward the batch's attempts (§3.1) |
+
+The text of a failed call is cleaned before it is stored: the keys that call used are cut out, then the redaction rules run over it, and only then is it shortened.
 
 ### 9.3 Accounting and health
 
