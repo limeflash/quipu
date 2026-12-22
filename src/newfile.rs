@@ -63,6 +63,32 @@ pub fn write_private(path: &Path, body: &str) -> io::Result<()> {
     options.open(path)?.write_all(body.as_bytes())
 }
 
+/// Replaces `path` whole, so that no reader sees half of it: a temporary file
+/// beside it, its owner's alone from its first byte and on the disk before the
+/// rename. On any failure the old file stays and nothing is left behind.
+pub fn replace_private(path: &Path, body: &str) -> io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.{:x}.tmp", time::random_u64()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    let written = file
+        .write_all(body.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// Removes the files in `dir` last changed more than `secs` ago: what a
 /// process that was killed could not remove itself.
 pub fn sweep(dir: &Path, secs: u64, keep: impl Fn(&Path) -> bool) {
