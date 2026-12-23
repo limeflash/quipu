@@ -9,7 +9,7 @@
 //! A frame that does not check out ends the reading of that segment and is
 //! reported, never guessed at.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -534,6 +534,24 @@ pub fn history(space_dir: &Path, id: u128) -> io::Result<Vec<Version>> {
         Ok(())
     })?;
     out.sort_by_key(|v| std::cmp::Reverse(v.identity()));
+    Ok(out)
+}
+
+/// Bases by record and version.
+pub type Bases = HashMap<(u128, (u64, u64)), Option<(u64, u64)>>;
+
+/// What each version of the records `ids` was based on, by record, clock and
+/// machine. It reads the log once.
+pub fn bases(space_dir: &Path, ids: &HashSet<u128>) -> io::Result<Bases> {
+    let mut out = Bases::new();
+    visit(space_dir, &|_| false, &mut |_, read| {
+        for version in parse_segment(&read?).0 {
+            if ids.contains(&version.id) {
+                out.insert((version.id, version.identity()), version.based_on);
+            }
+        }
+        Ok(())
+    })?;
     Ok(out)
 }
 

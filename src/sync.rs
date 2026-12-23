@@ -1130,6 +1130,7 @@ fn pull(
 
     let mut done = 0usize;
     let mut trouble = None;
+    let mut noted: HashSet<u128> = HashSet::new();
     for mut from in todo {
         if from.seqs.is_empty() {
             continue;
@@ -1187,8 +1188,9 @@ fn pull(
                 // Before they enter the log: an edit made over there without
                 // knowledge of one made here is noted, not silently ranked.
                 if let Ok(index) = crate::index::Index::open(space_dir) {
-                    report.two_heads +=
-                        crate::heads::note(space_dir, &index, &kept, now).map_err(io_text)?;
+                    noted.extend(
+                        crate::heads::note(space_dir, &index, &kept, now).map_err(io_text)?,
+                    );
                 }
                 log::append(space_dir, from.machine, &kept).map_err(io_text)?;
                 known.extend(kept.iter().map(|v| (v.id, v.identity())));
@@ -1217,6 +1219,15 @@ fn pull(
         }
         write_taken(&from.taken_file, &from.taken).map_err(io_text)?;
         from.refused.write(&from.refused_file).map_err(io_text)?;
+    }
+    // In every cycle, also one that took nothing: the one before may have
+    // been cut short between a pack and this. It reads the log only while a
+    // pair stands. Best effort: what it cannot settle stays shown, and only
+    // what stands after it is counted.
+    if let Ok(index) = crate::index::Index::open(space_dir) {
+        let _ = crate::heads::settle(space_dir, &index, now);
+        let open = crate::heads::open(space_dir, &index).unwrap_or_default();
+        report.two_heads = open.iter().filter(|p| noted.contains(&p.id)).count();
     }
     trouble.map_or(Ok(()), Err)
 }
@@ -2074,6 +2085,82 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_machine_that_joins_later_takes_no_chain_of_corrections_for_two_edits() {
+        // Packs are taken writer by writer, so both orders are tried.
+        for first_is_lower in [true, false] {
+            let (a, b, store) = pair();
+            let c = space::init_in(&temp("c"), "personal").unwrap();
+            let mut config = fs::read_to_string(c.join(space::CONFIG_FILE)).unwrap();
+            config.push_str(&format!("sync = folder {}\n", store.display()));
+            fs::write(c.join(space::CONFIG_FILE), config).unwrap();
+            pair_join(&c, &mut pair_show(&a).unwrap().as_bytes()).unwrap();
+            let (first, second) = if (machine(&a) < machine(&b)) == first_is_lower {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let t = now_ms();
+            write(&first, 1, t, "github.com/x/y", "the port is 5432");
+            cycle(&first).unwrap().unwrap();
+            cycle(&second).unwrap().unwrap();
+            // The other machine corrects it, and then its correction.
+            let mut base = (t, machine(&first));
+            for (hlc, title) in [(t + 1, "the port is 6432"), (t + 2, "the port is 7432")] {
+                let version = Version {
+                    id: 1,
+                    hlc,
+                    machine: machine(&second),
+                    kind: "config".into(),
+                    origin: crate::record::CAPTURED.into(),
+                    project: "github.com/x/y".into(),
+                    title: title.into(),
+                    what: format!("{title}."),
+                    based_on: Some(base),
+                    ..Version::default()
+                };
+                base = version.identity();
+                log::append(&second, version.machine, &[version]).unwrap();
+                cycle(&second).unwrap().unwrap();
+            }
+            let joined = cycle(&c).unwrap().unwrap();
+            assert_eq!((joined.versions_received, joined.two_heads), (3, 0));
+            let index = Index::open(&c).unwrap();
+            assert_eq!(crate::heads::open(&c, &index).unwrap(), []);
+            // A cycle that died before it settled, or a program that could
+            // not: the next one does it, though it takes nothing.
+            let path = c.join("state/two-heads.jsonl");
+            if let Ok(notes) = fs::read_to_string(&path) {
+                let kept: Vec<&str> = notes.lines().filter(|l| !l.contains("known")).collect();
+                fs::write(&path, kept.join("\n") + "\n").unwrap();
+                assert_eq!(crate::heads::open(&c, &index).unwrap().len(), 1);
+                assert_eq!(cycle(&c).unwrap().unwrap().versions_received, 0);
+                assert_eq!(crate::heads::open(&c, &index).unwrap(), []);
+            }
+            // A blind edit made beside all of them is told, and what was
+            // settled is written down once.
+            let version = Version {
+                id: 1,
+                hlc: t + 1,
+                machine: machine(&c),
+                title: "the port is 8432".into(),
+                based_on: Some((t, machine(&first))),
+                ..Version::default()
+            };
+            crate::heads::note(&c, &index, &[version], 1).unwrap();
+            for _ in 0..2 {
+                crate::heads::settle(&c, &index, 1).unwrap();
+                let notes = fs::read_to_string(c.join("state/two-heads.jsonl")).unwrap();
+                assert_eq!(
+                    notes.matches("known").count(),
+                    usize::from(!first_is_lower),
+                    "{notes}"
+                );
+                assert_eq!(crate::heads::open(&c, &index).unwrap().len(), 1);
+            }
+        }
     }
 
     #[test]

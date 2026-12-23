@@ -24,7 +24,8 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --release
+      # The ignored ones are the larger walks, too slow without --release.
+      - run: cargo test --release -- --include-ignored
       - name: No crates in the memory
         shell: bash
         run: |
