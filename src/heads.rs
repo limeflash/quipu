@@ -12,6 +12,7 @@
 //!
 //! The check lives here, around the writes, and never in a prompt.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -71,24 +72,84 @@ pub struct Pair {
     pub noted_at: u64,
 }
 
+/// A version of a record: its clock and machine.
+type Identity = (u64, u64);
+
 fn identity(value: &Value) -> Option<(u64, u64)> {
     let (hlc, machine) = value.as_str()?.split_once('-')?;
     Some((hlc.parse().ok()?, u64::from_str_radix(machine, 16).ok()?))
 }
 
-fn read(space_dir: &Path) -> Vec<Pair> {
-    fs::read_to_string(space_dir.join(NOTES_FILE))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| {
+/// What the notes say of one record.
+#[derive(Default)]
+struct Notes {
+    /// Pairs in the order they were noted, and when.
+    pairs: Vec<[Identity; 2]>,
+    at: Vec<u64>,
+    /// `(earlier, later)`: the later was written with the earlier known,
+    /// which [`settle`] found in the log.
+    known: HashSet<(Identity, Identity)>,
+}
+
+/// The notes by record, and the records in the order they were first noted.
+fn read(space_dir: &Path) -> (Vec<u128>, HashMap<u128, Notes>) {
+    let (mut order, mut notes) = (Vec::new(), HashMap::<u128, Notes>::new());
+    let text = fs::read_to_string(space_dir.join(NOTES_FILE)).unwrap_or_default();
+    for line in text.lines() {
+        let read = || {
             let v = json::parse(line).ok()?;
-            Some(Pair {
-                id: parse_id(v.str_at("id")?)?,
-                versions: [identity(v.get("a")?)?, identity(v.get("b")?)?],
-                noted_at: time::parse_iso_utc(v.str_at("at")?)?,
-            })
-        })
-        .collect()
+            let id = parse_id(v.str_at("id")?)?;
+            let versions = [identity(v.get("a")?)?, identity(v.get("b")?)?];
+            let at = time::parse_iso_utc(v.str_at("at")?)?;
+            Some((id, versions, at, v.get("known").is_some()))
+        };
+        let Some((id, versions, at, known)) = read() else {
+            continue;
+        };
+        let of_record = notes.entry(id).or_insert_with(|| {
+            order.push(id);
+            Notes::default()
+        });
+        if known {
+            of_record.known.insert(versions.into());
+        } else {
+            of_record.pairs.push(versions);
+            of_record.at.push(at);
+        }
+    }
+    (order, notes)
+}
+
+/// Adds lines to the notes: `(record, versions, known)`.
+fn append(space_dir: &Path, lines: &[(u128, [Identity; 2], bool)], now: u64) -> io::Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let name = |(hlc, machine): Identity| Value::Str(format!("{hlc}-{machine:016x}"));
+    let mut text = String::new();
+    for &(id, [a, b], known) in lines {
+        let mut members = vec![
+            ("at".to_string(), Value::Str(time::iso_utc(now))),
+            ("id".to_string(), Value::Str(id_hex(id))),
+            ("a".to_string(), name(a)),
+            ("b".to_string(), name(b)),
+        ];
+        if known {
+            members.push(("known".to_string(), Value::Bool(true)));
+        }
+        text.push_str(&json::to_string(&Value::Obj(members)));
+        text.push('\n');
+    }
+    let path = space_dir.join(NOTES_FILE);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    // One short append; lines from two processes do not mix.
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(text.as_bytes())
 }
 
 /// Whether both versions are the work of one machine that is not `own`:
@@ -100,16 +161,46 @@ fn one_other(versions: &[(u64, u64); 2], own: u64) -> bool {
     versions[0].1 == versions[1].1 && versions[0].1 != own
 }
 
-/// The version of another machine that `from`, an earlier version by the
-/// writer of `new`, was noted beside, and that `new` did not see either.
-/// Without it a second version from over there would settle the pair.
-fn still_beside(pairs: &[Pair], from: (u64, u64), new: &Version) -> Option<(u64, u64)> {
+/// Whether the writer of a version based on `base` had `other` before it:
+/// following the bases back, one is `other`, or a later one by its writer.
+/// `base_of` gives the base of a version in the log, `None` for a version
+/// that is not there; what cannot be followed was not seen.
+fn saw(
+    base: Option<Identity>,
+    other: Identity,
+    base_of: &dyn Fn(Identity) -> Option<Option<Identity>>,
+) -> bool {
+    let mut next = base;
+    while let Some(base) = next {
+        if base.1 == other.1 && base.0 >= other.0 {
+            return true;
+        }
+        next = match base_of(base) {
+            // A version is later than its base; anything else is no chain.
+            Some(Some(earlier)) if earlier.0 < base.0 => Some(earlier),
+            _ => None,
+        };
+    }
+    false
+}
+
+/// The versions of other machines that `from`, an earlier version by the
+/// writer of `new`, was noted beside, and that are not `known` to the writer
+/// of `new` either. Without them a second version from over there would
+/// settle the pair.
+fn still_beside(
+    pairs: &[[Identity; 2]],
+    from: Identity,
+    new: &Version,
+    known: &dyn Fn(Identity) -> bool,
+) -> Vec<Identity> {
     let mut looked = vec![from];
+    let mut out = Vec::new();
     let mut at = 0;
     while let Some(&from) = looked.get(at) {
         at += 1;
-        for pair in pairs.iter().filter(|p| p.id == new.id) {
-            let other = match pair.versions {
+        for pair in pairs {
+            let other = match *pair {
                 [a, b] if a == from => b,
                 [a, b] if b == from => a,
                 _ => continue,
@@ -119,32 +210,105 @@ fn still_beside(pairs: &[Pair], from: (u64, u64), new: &Version) -> Option<(u64,
                 if other.0 < from.0 && !looked.contains(&other) {
                     looked.push(other);
                 }
-            } else if !new
-                .based_on
-                .is_some_and(|(hlc, machine)| machine == other.1 && hlc >= other.0)
-            {
-                // Only a base by `other`'s writer shows that it was seen; a
-                // late one of its own does not.
-                return Some(other);
+            } else if !out.contains(&other) && !known(other) {
+                out.push(other);
             }
+        }
+    }
+    out
+}
+
+/// What `new` is to be noted beside when it meets `head`. `pairs` are those
+/// noted for the record so far; `own` is this machine, if known.
+fn beside(
+    head: &Version,
+    new: &Version,
+    own: Option<u64>,
+    pairs: &dyn Fn() -> Vec<[Identity; 2]>,
+) -> Vec<Identity> {
+    if !concurrent(head, new) {
+        return Vec::new();
+    }
+    let met = head.identity();
+    // Without the config a pair is noted rather than lost.
+    if own.is_some_and(|own| one_other(&[met, new.identity()], own)) {
+        // Only the base itself is asked here: what is between may be in a
+        // pack that has not come yet.
+        return still_beside(&pairs(), met, new, &|other| {
+            saw(new.based_on, other, &|_| None)
+        });
+    }
+    vec![met]
+}
+
+/// The pair to show for a record whose current version is `head`, if one of
+/// `pairs`, those noted for it, still stands: the other version is not
+/// `known` to the writer of the current one.
+fn standing(
+    pairs: &[[Identity; 2]],
+    head: &Version,
+    own: u64,
+    known: &dyn Fn(Identity) -> bool,
+) -> Option<[Identity; 2]> {
+    let current = head.identity();
+    for pair in pairs.iter().filter(|p| p.contains(&current)) {
+        let other = if pair[0] == current { pair[1] } else { pair[0] };
+        if one_other(pair, own) {
+            // Noted by a version of this program that did not know better.
+            if let Some(&found) = still_beside(pairs, other, head, known).first() {
+                return Some([found, current]);
+            }
+        } else if !known(other) {
+            return Some(*pair);
         }
     }
     None
 }
 
+/// [`standing`], as far as the notes alone tell.
+fn standing_by_notes(notes: &Notes, head: &Version, own: u64) -> Option<[Identity; 2]> {
+    standing(&notes.pairs, head, own, &|other| {
+        notes.known.contains(&(other, head.identity())) || saw(head.based_on, other, &|_| None)
+    })
+}
+
+/// The versions noted beside `head` that its writer did know, as the log
+/// tells and the notes do not yet.
+fn found_known(
+    notes: &Notes,
+    head: &Version,
+    own: u64,
+    base_of: &dyn Fn(Identity) -> Option<Option<Identity>>,
+) -> HashSet<Identity> {
+    let found = std::cell::RefCell::new(HashSet::new());
+    standing(&notes.pairs, head, own, &|other| {
+        let known = saw(head.based_on, other, base_of);
+        if known && !notes.known.contains(&(other, head.identity())) {
+            found.borrow_mut().insert(other);
+        }
+        known
+    });
+    found.into_inner()
+}
+
 /// Looks at versions about to enter the log and notes every one that meets
-/// a current version it did not know of. Says how many were noted. Call it
-/// before the versions are written.
-pub fn note(space_dir: &Path, index: &Index, incoming: &[Version], now: u64) -> io::Result<usize> {
-    let mut lines = String::new();
-    let mut noted = 0;
-    // Read when needed; without it a pair is noted rather than lost.
+/// a current version it may not have known of. Says of which records;
+/// [`settle`] and [`open`] say which of them stand. Call it before the
+/// versions are written.
+pub fn note(
+    space_dir: &Path,
+    index: &Index,
+    incoming: &[Version],
+    now: u64,
+) -> io::Result<Vec<u128>> {
+    // Both read only when needed.
     let own = std::cell::LazyCell::new(|| {
         crate::space::read_config(space_dir)
             .ok()
             .map(|c| c.machine_id)
     });
-    let mut pairs: Option<Vec<Pair>> = None;
+    let notes = std::cell::LazyCell::new(|| read(space_dir).1);
+    let mut lines = Vec::new();
     for new in incoming {
         let Some(head) = index.by_prefix(&id_hex(new.id))? else {
             continue;
@@ -152,67 +316,65 @@ pub fn note(space_dir: &Path, index: &Index, incoming: &[Version], now: u64) -> 
         if !concurrent(&head, new) {
             continue;
         }
-        let mut beside = head.identity();
-        if own.is_some_and(|own| one_other(&[beside, new.identity()], own)) {
-            match still_beside(pairs.get_or_insert_with(|| read(space_dir)), beside, new) {
-                Some(other) => beside = other,
-                None => continue,
-            }
+        let pairs = || notes.get(&new.id).map_or(Vec::new(), |n| n.pairs.clone());
+        for other in beside(&head, new, *own, &pairs) {
+            lines.push((new.id, [other, new.identity()], false));
         }
-        let name = |(hlc, machine): (u64, u64)| Value::Str(format!("{hlc}-{machine:016x}"));
-        lines.push_str(&json::to_string(&Value::Obj(vec![
-            ("at".to_string(), Value::Str(time::iso_utc(now))),
-            ("id".to_string(), Value::Str(id_hex(new.id))),
-            ("a".to_string(), name(beside)),
-            ("b".to_string(), name(new.identity())),
-        ])));
-        lines.push('\n');
-        noted += 1;
     }
-    if noted > 0 {
-        let path = space_dir.join(NOTES_FILE);
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        // One short append; lines from two processes do not mix.
-        fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?
-            .write_all(lines.as_bytes())?;
-    }
-    Ok(noted)
+    append(space_dir, &lines, now)?;
+    Ok(lines.iter().map(|line| line.0).collect())
 }
 
-/// The pairs that are still unsettled: the record's current version is one
-/// of the two. A later version written by someone who saw the outcome — a
-/// drain, `quipu restore`, an edit — settles a pair by being there.
-pub fn open(space_dir: &Path, index: &Index) -> io::Result<Vec<Pair>> {
-    let mut out: Vec<Pair> = Vec::new();
-    let pairs = read(space_dir);
-    if pairs.is_empty() {
-        return Ok(out);
+/// Follows the bases of the pairs that stand through the log, and writes
+/// down which of them were no blind edits, so that [`open`] need not read
+/// the log. For the end of a sync cycle: what came last can be the step that
+/// was missing.
+pub fn settle(space_dir: &Path, index: &Index, now: u64) -> io::Result<()> {
+    let open = open(space_dir, index)?;
+    if open.is_empty() {
+        return Ok(());
     }
     let own = crate::space::read_config(space_dir)?.machine_id;
-    for pair in &pairs {
+    let notes = read(space_dir).1;
+    let bases = crate::log::bases(space_dir, &open.iter().map(|p| p.id).collect())?;
+    let mut lines = Vec::new();
+    for pair in &open {
         let Some(head) = index.by_prefix(&id_hex(pair.id))? else {
             continue;
         };
-        let current = head.identity();
-        if !pair.versions.contains(&current) || out.iter().any(|p| p.id == pair.id) {
+        let base_of = |v| bases.get(&(head.id, v)).copied();
+        for other in found_known(&notes[&pair.id], &head, own, &base_of) {
+            lines.push((pair.id, [other, head.identity()], true));
+        }
+    }
+    append(space_dir, &lines, now)
+}
+
+/// The pairs that are still unsettled: the record's current version is one
+/// of the two, and is not known to go back to the other. A later version
+/// written by someone who saw the outcome — a drain, `quipu restore`, an
+/// edit — settles a pair by being there.
+pub fn open(space_dir: &Path, index: &Index) -> io::Result<Vec<Pair>> {
+    let (order, notes) = read(space_dir);
+    if order.is_empty() {
+        return Ok(Vec::new());
+    }
+    let own = crate::space::read_config(space_dir)?.machine_id;
+    let mut out = Vec::new();
+    for id in order {
+        let Some(head) = index.by_prefix(&id_hex(id))? else {
             continue;
-        }
-        let mut pair = pair.clone();
-        // Noted by a version of this program that did not know better.
-        if one_other(&pair.versions, own) {
-            let [a, b] = pair.versions;
-            let before = if a == current { b } else { a };
-            match still_beside(&pairs, before, &head) {
-                Some(other) => pair.versions = [other, current],
-                None => continue,
-            }
-        }
-        out.push(pair);
+        };
+        let (current, notes) = (head.identity(), &notes[&id]);
+        let Some(versions) = standing_by_notes(notes, &head, own) else {
+            continue;
+        };
+        let first = notes.pairs.iter().position(|p| p.contains(&current));
+        out.push(Pair {
+            id,
+            versions,
+            noted_at: first.map_or(0, |i| notes.at[i]),
+        });
     }
     Ok(out)
 }
@@ -443,27 +605,274 @@ mod tests {
 
     #[test]
     fn a_pair_is_carried_over_unless_the_new_version_saw_the_other_one() {
-        let pair = |a: (u64, u64), b: (u64, u64)| Pair {
-            id: 1,
-            versions: [a, b],
-            noted_at: 0,
-        };
         let new = |based_on| version(130, 1, "x", based_on);
-        let pairs = [pair((110, 2), (120, 1))];
-        let beside = |based_on| still_beside(&pairs, (120, 1), &new(based_on));
-        assert_eq!(beside(None), Some((110, 2)));
-        assert_eq!(beside(Some((100, 1))), Some((110, 2)));
+        let pairs = [[(110, 2), (120, 1)]];
+        let beside = |based_on| {
+            let known = |other| saw(based_on, other, &|_| None);
+            still_beside(&pairs, (120, 1), &new(based_on), &known)
+        };
+        assert_eq!(beside(None), [(110, 2)]);
+        assert_eq!(beside(Some((100, 1))), [(110, 2)]);
         // A base later than the other version, but the writer's own.
-        assert_eq!(beside(Some((115, 1))), Some((110, 2)));
-        assert_eq!(beside(Some((110, 2))), None);
-        assert_eq!(beside(Some((112, 2))), None);
+        assert_eq!(beside(Some((115, 1))), [(110, 2)]);
+        assert_eq!(beside(Some((110, 2))), []);
+        assert_eq!(beside(Some((112, 2))), []);
+        // That base goes back to the other version, and the log knows it.
+        let log = |v| (v == (115, 1)).then_some(Some((112, 2)));
+        assert!(saw(Some((115, 1)), (110, 2), &log));
+        // Bases that lead nowhere or in a circle end.
+        assert!(!saw(Some((9, 1)), (1, 2), &|v| Some(Some(v))));
+        assert!(!saw(Some((9, 1)), (1, 2), &|v| Some(Some((17 - v.0, 1)))));
+        // Every version it was beside is carried over, not the first alone.
+        let two = [[(110, 2), (120, 1)], [(111, 3), (120, 1)]];
+        let none = |_| false;
+        assert_eq!(
+            still_beside(&two, (120, 1), &new(None), &none),
+            [(110, 2), (111, 3)]
+        );
         // Many notes about one writer's versions end quickly.
-        let mut many: Vec<Pair> = Vec::new();
+        let mut many: Vec<[Identity; 2]> = Vec::new();
         for a in 0..60 {
-            many.extend((0..a).map(|b| pair((b, 1), (a, 1))));
+            many.extend((0..a).map(|b| [(b, 1), (a, 1)]));
         }
-        assert_eq!(still_beside(&many, (59, 1), &new(None)), None);
-        many.push(pair((5, 2), (0, 1)));
-        assert_eq!(still_beside(&many, (59, 1), &new(None)), Some((5, 2)));
+        assert_eq!(still_beside(&many, (59, 1), &new(None), &none), []);
+        many.push([(5, 2), (0, 1)]);
+        assert_eq!(still_beside(&many, (59, 1), &new(None), &none), [(5, 2)]);
+    }
+
+    #[test]
+    fn what_one_version_knew_settles_nothing_for_the_next() {
+        let notes = Notes {
+            pairs: vec![[(100, 1), (120, 2)], [(100, 1), (130, 3)]],
+            at: vec![0, 0],
+            known: HashSet::from([((100, 1), (120, 2))]),
+        };
+        let shown = |head: &Version| standing_by_notes(&notes, head, 9);
+        assert_eq!(shown(&version(120, 2, "x", Some((110, 2)))), None);
+        // Another machine's version that did not know the first one.
+        let blind = version(130, 3, "y", Some((90, 3)));
+        assert_eq!(shown(&blind), Some([(100, 1), (130, 3)]));
+        // One written on it knew it, before any cycle settles the pair.
+        assert_eq!(shown(&version(130, 3, "y", Some((100, 1)))), None);
+    }
+
+    /// One record on a few machines: every way they can write it, each on
+    /// what it has, and take each other's versions, in any order and any
+    /// grouping into packs. It runs [`beside`] and [`standing`], the
+    /// functions [`note`], [`settle`] and [`open`] are made of.
+    mod every_history {
+        use super::*;
+
+        #[derive(Clone, PartialEq, Eq, Hash, Default)]
+        struct Machine {
+            /// The versions in its log, a bit for each.
+            log: u16,
+            pairs: Vec<[Identity; 2]>,
+            known: Vec<(Identity, Identity)>,
+        }
+
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        struct State {
+            /// Every version written: identity, base, and the ones its
+            /// writer had or that those were made from.
+            versions: Vec<(Identity, Option<Identity>, u16)>,
+            machines: Vec<Machine>,
+        }
+
+        impl State {
+            fn version(&self, i: usize) -> Version {
+                let ((hlc, machine), based_on, _) = self.versions[i];
+                super::version(hlc, machine, &format!("{hlc}-{machine}"), based_on)
+            }
+
+            fn head(&self, log: u16) -> Option<usize> {
+                (0..self.versions.len())
+                    .filter(|i| log >> i & 1 == 1)
+                    .max_by_key(|&i| self.versions[i].0)
+            }
+
+            /// Written by two machines, neither knowing of the other's.
+            fn blind(&self, a: usize, b: usize) -> bool {
+                let (x, y) = (&self.versions[a], &self.versions[b]);
+                x.0.1 != y.0.1 && x.2 >> b & 1 == 0 && y.2 >> a & 1 == 0
+            }
+
+            fn arrive(&mut self, machine: usize, incoming: &[usize]) {
+                let own = machine as u64;
+                if let Some(head) = self.head(self.machines[machine].log) {
+                    let head = self.version(head);
+                    // All of a pack is asked before any of it is noted.
+                    let before = self.machines[machine].pairs.clone();
+                    for &i in incoming {
+                        let new = self.version(i);
+                        for other in beside(&head, &new, Some(own), &|| before.clone()) {
+                            self.machines[machine].pairs.push([other, new.identity()]);
+                        }
+                    }
+                }
+                for i in incoming {
+                    self.machines[machine].log |= 1 << i;
+                }
+            }
+
+            fn notes(&self, machine: usize) -> Notes {
+                let m = &self.machines[machine];
+                Notes {
+                    pairs: m.pairs.clone(),
+                    at: Vec::new(),
+                    known: m.known.iter().copied().collect(),
+                }
+            }
+
+            /// The end of a sync cycle.
+            fn settle(&mut self, machine: usize) {
+                let log = self.machines[machine].log;
+                let Some(head) = self.head(log).map(|i| self.version(i)) else {
+                    return;
+                };
+                let base_of = |v| {
+                    let held = |i: &usize| log >> i & 1 == 1;
+                    let mut found = (0..self.versions.len()).filter(held);
+                    let at = found.find(|&i| self.versions[i].0 == v)?;
+                    Some(self.versions[at].1)
+                };
+                let found = found_known(&self.notes(machine), &head, machine as u64, &base_of);
+                let known = &mut self.machines[machine].known;
+                known.extend(found.into_iter().map(|other| (other, head.identity())));
+                // In one order, so that equal states are met as equal.
+                known.sort_unstable();
+            }
+
+            fn shown(&self, machine: usize) -> Option<[Identity; 2]> {
+                let head = self.version(self.head(self.machines[machine].log)?);
+                standing_by_notes(&self.notes(machine), &head, machine as u64)
+            }
+        }
+
+        struct Search {
+            most: usize,
+            seen: HashSet<State>,
+            settled: usize,
+            told: Vec<String>,
+        }
+
+        impl Search {
+            /// All machines hold every version: what do they say?
+            fn check(&mut self, state: &State) {
+                let all = (1u16 << state.versions.len()) - 1;
+                let Some(head) = state.head(all) else { return };
+                if state.machines.iter().any(|m| m.log != all) {
+                    return;
+                }
+                self.settled += 1;
+                let shown: Vec<_> = (0..state.machines.len())
+                    .filter_map(|m| state.shown(m))
+                    .collect();
+                let versions = 0..state.versions.len();
+                let conflict = versions.clone().any(|a| (0..a).any(|b| state.blind(a, b)));
+                assert!(
+                    conflict || shown.is_empty(),
+                    "no two edits were blind, and {shown:?} is shown: {}",
+                    self.told.join("; ")
+                );
+                assert!(
+                    !shown.is_empty() || !versions.clone().any(|v| state.blind(v, head)),
+                    "no machine tells of two edits: {}",
+                    self.told.join("; ")
+                );
+            }
+
+            fn step(&mut self, next: State, told: String) {
+                if !self.seen.contains(&next) {
+                    self.seen.insert(next.clone());
+                    self.told.push(told);
+                    self.walk(&next);
+                    self.told.pop();
+                }
+            }
+
+            fn walk(&mut self, state: &State) {
+                self.check(state);
+                for machine in 0..state.machines.len() {
+                    let log = state.machines[machine].log;
+                    if state.versions.len() < self.most {
+                        self.write(state, machine, log);
+                    }
+                    for from in (0..state.machines.len()).filter(|&m| m != machine) {
+                        let missing: Vec<usize> = (0..state.versions.len())
+                            .filter(|&i| state.versions[i].0.1 == from as u64 && log >> i & 1 == 0)
+                            .collect();
+                        for pack in 1u32..1 << missing.len() {
+                            let taken: Vec<usize> = (0..missing.len())
+                                .filter(|k| pack >> k & 1 == 1)
+                                .map(|k| missing[k])
+                                .collect();
+                            let mut next = state.clone();
+                            next.arrive(machine, &taken);
+                            next.settle(machine);
+                            let names: Vec<Identity> =
+                                taken.iter().map(|&i| state.versions[i].0).collect();
+                            self.step(next, format!("{machine} takes {names:?}"));
+                        }
+                    }
+                }
+            }
+
+            fn write(&mut self, state: &State, machine: usize, log: u16) {
+                let held = |i: &usize| log >> i & 1 == 1;
+                let all = 0..state.versions.len();
+                let base = state.head(log).map(|i| state.versions[i].0);
+                let known = all
+                    .clone()
+                    .filter(held)
+                    .fold(log, |known, i| known | state.versions[i].2);
+                // Its clock is behind the others', or ahead of them all.
+                let mine = all
+                    .clone()
+                    .filter(held)
+                    .map(|i| state.versions[i].0.0)
+                    .max();
+                let last = all.map(|i| state.versions[i].0.0).max();
+                let mut clocks = vec![mine.unwrap_or(0) + 1, last.unwrap_or(0) + 1];
+                clocks.dedup();
+                for hlc in clocks {
+                    let mut next = state.clone();
+                    next.versions.push(((hlc, machine as u64), base, known));
+                    next.arrive(machine, &[state.versions.len()]);
+                    self.step(next, format!("{machine} writes {hlc} on {base:?}"));
+                }
+            }
+        }
+
+        /// How many histories ended with every machine holding everything.
+        fn histories(machines: usize, versions: usize) -> usize {
+            let mut search = Search {
+                most: versions,
+                seen: HashSet::new(),
+                settled: 0,
+                told: Vec::new(),
+            };
+            search.walk(&State {
+                versions: Vec::new(),
+                machines: vec![Machine::default(); machines],
+            });
+            search.settled
+        }
+
+        #[test]
+        fn every_small_history_tells_of_two_edits_and_only_then() {
+            assert!(histories(2, 4) > 500);
+            assert!(histories(3, 3) > 1_000);
+        }
+
+        /// About a million states: by hand and in CI, with `--release`.
+        #[test]
+        #[ignore = "slow without --release"]
+        fn every_larger_history_tells_of_two_edits_and_only_then() {
+            std::thread::scope(|s| {
+                s.spawn(|| assert!(histories(2, 6) > 50_000));
+                s.spawn(|| assert!(histories(3, 4) > 40_000));
+            });
+        }
     }
 }

@@ -25,7 +25,7 @@ Thanks for looking. Quipu is small on purpose; these rules keep it that way.
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test --release
+cargo test --release -- --include-ignored
 cd ui && trunk build --release
 ```
 
