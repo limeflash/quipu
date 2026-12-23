@@ -231,6 +231,9 @@ struct Seen {
     /// Its moments since the window opened, oldest first, as far as the
     /// tail read shows.
     marks: Vec<(u64, Mark)>,
+    /// A turn failed, and in the whole window the model neither said nor did
+    /// anything: there is nothing to remember, and the hooks may not have run.
+    failed: bool,
 }
 
 impl Seen {
@@ -238,10 +241,13 @@ impl Seen {
         self.marks.iter().filter(|m| m.1 == mark).count()
     }
 
+    /// Too many: the oldest moment no hook fires at goes first, so that a
+    /// busy turn does not push out its own start.
     fn mark(&mut self, at: u64, mark: Mark) {
         self.marks.push((at, mark));
         if self.marks.len() > MAX_MARKS {
-            self.marks.remove(0);
+            let other = self.marks.iter().position(|m| m.1 == Mark::Other);
+            self.marks.remove(other.unwrap_or(0));
         }
     }
 }
@@ -330,6 +336,9 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
             skipped += 1;
             continue;
         };
+        if !captured && seen.failed {
+            continue;
+        }
         counts[at].0 += 1;
         let agent = source.format.agent();
         if !captured {
@@ -763,7 +772,10 @@ fn uuid_like(id: &str) -> bool {
 /// line, its activity in the last ones. A turn starts (`task_started`, or
 /// `user_message` in older versions) where the prompt hook fires and ends
 /// (`task_complete`) where the stop hook does; Codex names its tools
-/// otherwise than its hook, so tool results are only activity.
+/// otherwise than its hook, so tool results are only activity. A turn that
+/// was interrupted or failed runs no stop hook: only its start tells when
+/// its event was written. So the short read is enough only if it shows a
+/// start or a good end, and nothing that failed.
 fn codex_seen(path: &Path, since: u64) -> Option<Seen> {
     let stem = path.file_stem()?.to_str()?;
     let first = head(path, CODEX_HEAD)?;
@@ -773,6 +785,7 @@ fn codex_seen(path: &Path, since: u64) -> Option<Seen> {
         .map(str::to_string)
         .or_else(|| string_field(&first, "id"))?;
     let cwd = string_field(&first, "cwd").unwrap_or_default();
+    let mut found = None;
     for bytes in [TAIL_FIRST, TAIL_LAST] {
         let (text, whole) = tail(path, bytes)?;
         let mut seen = Seen {
@@ -780,6 +793,9 @@ fn codex_seen(path: &Path, since: u64) -> Option<Seen> {
             cwd: cwd.clone(),
             ..Seen::default()
         };
+        let mut answered = false;
+        // Whether the read goes back to the start of the window.
+        let mut all = whole;
         for line in whole_lines(&text, whole) {
             let Ok(entry) = json::parse(line) else {
                 continue;
@@ -791,24 +807,44 @@ fn codex_seen(path: &Path, since: u64) -> Option<Seen> {
                 continue;
             }
             seen.last = seen.last.max(at);
-            let inner = entry.get("payload").and_then(|p| p.str_at("type"));
+            if at < since {
+                all = true;
+                continue;
+            }
+            let payload = entry.get("payload");
+            let inner = payload.and_then(|p| p.str_at("type"));
             let mark = match (entry.str_at("type"), inner) {
                 (Some("event_msg"), Some("task_started" | "user_message")) => Mark::Prompt,
-                (Some("event_msg"), Some("task_complete")) => Mark::End,
+                (Some("event_msg"), Some("task_complete")) => {
+                    let error = payload.and_then(|p| p.get("error"));
+                    if error.is_some_and(|e| *e != Value::Null) {
+                        seen.failed = true;
+                        Mark::Other
+                    } else {
+                        Mark::End
+                    }
+                }
+                (Some("response_item"), Some(kind)) => {
+                    answered |= kind == "reasoning"
+                        || kind.ends_with("_call")
+                        || payload.and_then(|p| p.str_at("role")) == Some("assistant");
+                    Mark::Other
+                }
                 _ => Mark::Other,
             };
-            if at >= since {
-                seen.mark(at, mark);
-            }
+            seen.mark(at, mark);
         }
+        let hooked = seen.count(Mark::Prompt) + seen.count(Mark::End) > 0;
+        let enough = all || (hooked && !seen.failed);
+        seen.failed &= all && !answered && seen.count(Mark::End) == 0;
         if seen.last > 0 {
-            return Some(seen);
+            found = Some(seen);
         }
-        if whole {
-            return None;
+        if enough {
+            break;
         }
     }
-    None
+    found
 }
 
 /// When an event file was written, from its name (the spool names files by
@@ -1089,6 +1125,7 @@ mod tests {
                         (now - 584, Mark::Other),
                         (now - 580, Mark::End),
                     ],
+                    failed: false,
                 }
             );
         }
@@ -1403,6 +1440,162 @@ mod tests {
         let lines = w.check(&no_fences());
         assert!(
             lines.iter().all(|l| !l.contains("have no events")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_codex_session_failed_only_if_nothing_was_answered_in_the_window() {
+        let root = crate::newfile::scratch("coverage-codex-failed");
+        let now = time::now_secs();
+        let since = now - WINDOW_SECS;
+        let (old, new) = (since - 86_400, now - 3600);
+        let start = r#"{"type":"task_started"}"#;
+        let fail = r#"{"type":"task_complete","last_agent_message":null,"error":{"message":"no"}}"#;
+        let good = r#"{"type":"task_complete","last_agent_message":"ok","error":null}"#;
+        let abort = r#"{"type":"turn_aborted"}"#;
+        let think = r#"{"type":"reasoning"}"#;
+        let short = format!(
+            r#"{{"type":"message","role":"user","text":"{}"}}"#,
+            "x".repeat(TAIL_FIRST as usize)
+        );
+        let long = short.replace('x', &"x".repeat((TAIL_LAST / TAIL_FIRST) as usize));
+        let id = "01a27f82-9d87-7580-80df-cf2e6ebf97a5";
+        let path = root.join(format!("rollout-2026-12-16T18-39-56-{id}.jsonl"));
+        for (turns, failed) in [
+            (vec![(new, start), (new, fail)], true),
+            (vec![(new, start), (new, think), (new, fail)], false),
+            (vec![(new, start), (new, good)], false),
+            (
+                vec![(new, start), (new, fail), (new, start), (new, good)],
+                false,
+            ),
+            // A good turn above the short read, and above the long one.
+            (
+                vec![
+                    (new, start),
+                    (new, good),
+                    (new, &short),
+                    (new, start),
+                    (new, fail),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    (new, start),
+                    (new, good),
+                    (new, &long),
+                    (new, start),
+                    (new, fail),
+                ],
+                false,
+            ),
+            // What came before the window says nothing of it.
+            (
+                vec![(old, start), (old, fail), (new, start), (new, abort)],
+                false,
+            ),
+            (
+                vec![
+                    (old, start),
+                    (old, think),
+                    (old, good),
+                    (new, start),
+                    (new, fail),
+                ],
+                true,
+            ),
+        ] {
+            let mut lines = vec![format!(
+                r#"{{"timestamp":"{}","type":"session_meta","payload":{{"id":"{id}","cwd":"/r"}}}}"#,
+                iso(turns[0].0)
+            )];
+            for (at, payload) in &turns {
+                let kind = match payload.contains("reasoning") || payload.contains("role") {
+                    true => "response_item",
+                    false => "event_msg",
+                };
+                lines.push(format!(
+                    r#"{{"timestamp":"{}","type":"{kind}","payload":{payload}}}"#,
+                    iso(*at)
+                ));
+            }
+            fs::write(&path, lines.join("\n")).unwrap();
+            let seen = codex_seen(&path, since).unwrap();
+            let shown: Vec<&str> = turns.iter().map(|t| &t.1[..t.1.len().min(60)]).collect();
+            assert_eq!(seen.failed, failed, "{shown:?}");
+        }
+    }
+
+    /// Codex 0.180 against a model that hangs, fails late or fails at once:
+    /// the prompt hook ran in the first two, the stop hook in none.
+    #[test]
+    fn a_codex_turn_that_was_cut_short_or_failed_is_judged_by_its_start() {
+        let mut w = World::new("coverage-codex-cut");
+        let proj = w.folder("proj");
+        w.sources.push(Source {
+            label: "codex".into(),
+            format: Format::Codex,
+            root: w.root.join("home/.codex/sessions"),
+            hooked: true,
+        });
+        let dir = w.sources[2].root.join("2026/12/16");
+        fs::create_dir_all(&dir).unwrap();
+        let start = w.now - 7200;
+        let failed =
+            r#"{"type":"task_complete","last_agent_message":null,"error":{"message":"timed out"}}"#;
+        let aborted = r#"{"type":"turn_aborted","reason":"interrupted"}"#;
+        let session = |id: &str, middle: &[String], last: &str, end: u64| {
+            let line = |at: u64, kind: &str, payload: &str| {
+                format!(
+                    r#"{{"timestamp":"{}","type":"{kind}","payload":{payload}}}"#,
+                    iso(at)
+                )
+            };
+            let meta = format!(r#"{{"id":"{id}","cwd":{}}}"#, quoted(&proj));
+            // The instructions and the memory: more than the short read.
+            let filler = format!(
+                r#"{{"type":"message","text":"{}"}}"#,
+                "x".repeat(TAIL_FIRST as usize)
+            );
+            let mut lines = vec![
+                line(start, "session_meta", &meta),
+                line(start, "event_msg", r#"{"type":"task_started"}"#),
+                line(start + 1, "response_item", &filler),
+            ];
+            lines.extend(middle.iter().map(|m| line(end, "response_item", m)));
+            lines.push(line(end, "event_msg", last));
+            let name = format!("rollout-2026-12-16T18-39-56-{id}.jsonl");
+            fs::write(dir.join(name), lines.join("\n")).unwrap();
+        };
+        let id = |n: u32| format!("01a27f82-9d87-7580-80df-cf2e6ebf97a{n}");
+        session(&id(1), &[], aborted, start + 14);
+        w.event(&id(1), Kind::Prompt, start + 1);
+        session(&id(2), &[], failed, start + 210);
+        w.event(&id(2), Kind::Prompt, start + 1);
+        // Failed at once: Codex was gone before the hook ran.
+        session(&id(3), &[], failed, start + 1);
+        // More moments than are kept: the start is not the one to go.
+        let output = r#"{"type":"custom_tool_call_output"}"#.to_string();
+        session(&id(4), &vec![output; MAX_MARKS + 1], aborted, start + 300);
+        w.event(&id(4), Kind::Prompt, start + 1);
+        assert_eq!(w.check(&no_fences()), Vec::<String>::new());
+        // Turns that left nothing are still told of: an interrupted one, and
+        // those that failed after the model had said or done something.
+        session(&id(5), &[], aborted, start + 14);
+        for (n, item) in [
+            r#"{"type":"message","role":"assistant"}"#,
+            r#"{"type":"custom_tool_call","name":"exec"}"#,
+        ]
+        .iter()
+        .enumerate()
+        {
+            session(&id(6 + n as u32), &[item.to_string()], failed, start + 14);
+        }
+        let lines = w.check(&no_fences());
+        assert!(
+            lines[0].starts_with("capture: 3 of 6 recent session(s) have no events"),
             "{lines:?}"
         );
     }
