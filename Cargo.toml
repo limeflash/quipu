@@ -1,6 +1,6 @@
 [package]
 name = "quipu"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 rust-version = "1.100"
 description = "Quipu memory: cross-session, cross-machine memory for coding agents"
