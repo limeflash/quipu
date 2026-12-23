@@ -91,12 +91,60 @@ fn read(space_dir: &Path) -> Vec<Pair> {
         .collect()
 }
 
+/// Whether both versions are the work of one machine that is not `own`:
+/// whatever they are, they are no edits on two machines. 0.2.0 noted such a
+/// pair whenever a version arrived after a later one of the same writer, and
+/// its notes stay. Two drains of one machine that raced are that machine's
+/// to report: a drain asks before it appends.
+fn one_other(versions: &[(u64, u64); 2], own: u64) -> bool {
+    versions[0].1 == versions[1].1 && versions[0].1 != own
+}
+
+/// The version of another machine that `from`, an earlier version by the
+/// writer of `new`, was noted beside, and that `new` did not see either.
+/// Without it a second version from over there would settle the pair.
+fn still_beside(pairs: &[Pair], from: (u64, u64), new: &Version) -> Option<(u64, u64)> {
+    let mut looked = vec![from];
+    let mut at = 0;
+    while let Some(&from) = looked.get(at) {
+        at += 1;
+        for pair in pairs.iter().filter(|p| p.id == new.id) {
+            let other = match pair.versions {
+                [a, b] if a == from => b,
+                [a, b] if b == from => a,
+                _ => continue,
+            };
+            if other.1 == new.machine {
+                // Another of that writer's own: what was it beside?
+                if other.0 < from.0 && !looked.contains(&other) {
+                    looked.push(other);
+                }
+            } else if !new
+                .based_on
+                .is_some_and(|(hlc, machine)| machine == other.1 && hlc >= other.0)
+            {
+                // Only a base by `other`'s writer shows that it was seen; a
+                // late one of its own does not.
+                return Some(other);
+            }
+        }
+    }
+    None
+}
+
 /// Looks at versions about to enter the log and notes every one that meets
 /// a current version it did not know of. Says how many were noted. Call it
 /// before the versions are written.
 pub fn note(space_dir: &Path, index: &Index, incoming: &[Version], now: u64) -> io::Result<usize> {
     let mut lines = String::new();
     let mut noted = 0;
+    // Read when needed; without it a pair is noted rather than lost.
+    let own = std::cell::LazyCell::new(|| {
+        crate::space::read_config(space_dir)
+            .ok()
+            .map(|c| c.machine_id)
+    });
+    let mut pairs: Option<Vec<Pair>> = None;
     for new in incoming {
         let Some(head) = index.by_prefix(&id_hex(new.id))? else {
             continue;
@@ -104,11 +152,18 @@ pub fn note(space_dir: &Path, index: &Index, incoming: &[Version], now: u64) -> 
         if !concurrent(&head, new) {
             continue;
         }
+        let mut beside = head.identity();
+        if own.is_some_and(|own| one_other(&[beside, new.identity()], own)) {
+            match still_beside(pairs.get_or_insert_with(|| read(space_dir)), beside, new) {
+                Some(other) => beside = other,
+                None => continue,
+            }
+        }
         let name = |(hlc, machine): (u64, u64)| Value::Str(format!("{hlc}-{machine:016x}"));
         lines.push_str(&json::to_string(&Value::Obj(vec![
             ("at".to_string(), Value::Str(time::iso_utc(now))),
             ("id".to_string(), Value::Str(id_hex(new.id))),
-            ("a".to_string(), name(head.identity())),
+            ("a".to_string(), name(beside)),
             ("b".to_string(), name(new.identity())),
         ])));
         lines.push('\n');
@@ -134,13 +189,30 @@ pub fn note(space_dir: &Path, index: &Index, incoming: &[Version], now: u64) -> 
 /// drain, `quipu restore`, an edit — settles a pair by being there.
 pub fn open(space_dir: &Path, index: &Index) -> io::Result<Vec<Pair>> {
     let mut out: Vec<Pair> = Vec::new();
-    for pair in read(space_dir) {
+    let pairs = read(space_dir);
+    if pairs.is_empty() {
+        return Ok(out);
+    }
+    let own = crate::space::read_config(space_dir)?.machine_id;
+    for pair in &pairs {
         let Some(head) = index.by_prefix(&id_hex(pair.id))? else {
             continue;
         };
-        if pair.versions.contains(&head.identity()) && !out.iter().any(|p| p.id == pair.id) {
-            out.push(pair);
+        let current = head.identity();
+        if !pair.versions.contains(&current) || out.iter().any(|p| p.id == pair.id) {
+            continue;
         }
+        let mut pair = pair.clone();
+        // Noted by a version of this program that did not know better.
+        if one_other(&pair.versions, own) {
+            let [a, b] = pair.versions;
+            let before = if a == current { b } else { a };
+            match still_beside(&pairs, before, &head) {
+                Some(other) => pair.versions = [other, current],
+                None => continue,
+            }
+        }
+        out.push(pair);
     }
     Ok(out)
 }
@@ -367,5 +439,31 @@ mod tests {
         let mut other = version(500, 2, "x", None);
         other.id = 2;
         assert!(!concurrent(&first, &other));
+    }
+
+    #[test]
+    fn a_pair_is_carried_over_unless_the_new_version_saw_the_other_one() {
+        let pair = |a: (u64, u64), b: (u64, u64)| Pair {
+            id: 1,
+            versions: [a, b],
+            noted_at: 0,
+        };
+        let new = |based_on| version(130, 1, "x", based_on);
+        let pairs = [pair((110, 2), (120, 1))];
+        let beside = |based_on| still_beside(&pairs, (120, 1), &new(based_on));
+        assert_eq!(beside(None), Some((110, 2)));
+        assert_eq!(beside(Some((100, 1))), Some((110, 2)));
+        // A base later than the other version, but the writer's own.
+        assert_eq!(beside(Some((115, 1))), Some((110, 2)));
+        assert_eq!(beside(Some((110, 2))), None);
+        assert_eq!(beside(Some((112, 2))), None);
+        // Many notes about one writer's versions end quickly.
+        let mut many: Vec<Pair> = Vec::new();
+        for a in 0..60 {
+            many.extend((0..a).map(|b| pair((b, 1), (a, 1))));
+        }
+        assert_eq!(still_beside(&many, (59, 1), &new(None)), None);
+        many.push(pair((5, 2), (0, 1)));
+        assert_eq!(still_beside(&many, (59, 1), &new(None)), Some((5, 2)));
     }
 }
