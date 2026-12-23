@@ -1430,6 +1430,14 @@ mod tests {
         w.session(0, "lost", &cwd, at, &[]);
         w.session(0, "kept", &cwd, at - 7200, &[]);
         w.captured("kept", at - 7200);
+        // Written in the same second, they would be read in the folder's
+        // order, which is not the same on every system.
+        for (session, changed) in [("lost", at), ("kept", at - 7200)] {
+            let path = w.sources[0].root.join(format!("C--proj/{session}.jsonl"));
+            let changed = std::time::UNIX_EPOCH + std::time::Duration::from_secs(changed);
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_modified(changed).unwrap();
+        }
         for _ in 0..=MAX_EVENT_READS {
             w.event("other", Kind::Touch, at - 30);
         }
