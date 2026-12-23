@@ -2077,6 +2077,113 @@ mod tests {
     }
 
     #[test]
+    fn versions_of_one_machine_that_arrive_apart_are_not_two_edits() {
+        let (a, b, _store) = pair();
+        let t = now_ms();
+        write(&a, 1, t, "github.com/x/y", "the hook hangs");
+        cycle(&a).unwrap().unwrap();
+        cycle(&b).unwrap().unwrap();
+        // Two drains of `a` raced: both built on the first version, and each
+        // travels in a pack of its own.
+        for (hlc, title) in [
+            (t + 10, "the hook hangs once"),
+            (t + 11, "the hook is slow"),
+        ] {
+            let version = Version {
+                id: 1,
+                hlc,
+                machine: machine(&a),
+                kind: "bugfix".into(),
+                origin: crate::record::CAPTURED.into(),
+                project: "github.com/x/y".into(),
+                title: title.into(),
+                what: format!("{title}."),
+                based_on: Some((t, machine(&a))),
+                ..Version::default()
+            };
+            log::append(&a, version.machine, &[version]).unwrap();
+            cycle(&a).unwrap().unwrap();
+            assert_eq!(cycle(&b).unwrap().unwrap().two_heads, 0, "{title}");
+        }
+        assert_eq!(titles(&b, "hook"), ["the hook is slow"]);
+        // A pair that an earlier version of the program noted is not shown.
+        let index = Index::open(&b).unwrap();
+        let name = |hlc: u64, machine: u64| format!("{hlc}-{machine:016x}");
+        let line = |other: u64| {
+            format!(
+                "{{\"at\":\"2026-12-23T10:00:00Z\",\"id\":\"{}\",\"a\":\"{}\",\"b\":\"{}\"}}\n",
+                crate::record::id_hex(1),
+                name(t + 10, other),
+                name(t + 11, machine(&a)),
+            )
+        };
+        let notes = b.join("state/two-heads.jsonl");
+        fs::write(&notes, line(machine(&a))).unwrap();
+        assert!(crate::heads::open(&b, &index).unwrap().is_empty());
+        fs::write(&notes, line(machine(&b))).unwrap();
+        assert_eq!(crate::heads::open(&b, &index).unwrap().len(), 1);
+        // The machine that wrote both still shows its own.
+        fs::write(a.join("state/two-heads.jsonl"), line(machine(&a))).unwrap();
+        let index = Index::open(&a).unwrap();
+        assert_eq!(crate::heads::open(&a, &index).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_second_version_from_over_there_does_not_settle_an_edit_made_here() {
+        let (a, b, _store) = pair();
+        let t = now_ms();
+        write(&a, 1, t, "github.com/x/y", "the port is 5432");
+        cycle(&a).unwrap().unwrap();
+        cycle(&b).unwrap().unwrap();
+        let edit = |dir: &Path, hlc: u64, title: &str, base: (u64, u64)| {
+            let version = Version {
+                id: 1,
+                hlc,
+                machine: machine(dir),
+                kind: "config".into(),
+                origin: crate::record::CAPTURED.into(),
+                project: "github.com/x/y".into(),
+                title: title.into(),
+                what: format!("{title}."),
+                based_on: Some(base),
+                ..Version::default()
+            };
+            log::append(dir, version.machine, &[version]).unwrap();
+        };
+        let first = (t, machine(&a));
+        let open = |dir: &Path| crate::heads::open(dir, &Index::open(dir).unwrap()).unwrap();
+        edit(&b, t + 5, "the port is 7432", first);
+        for (hlc, title) in [(t + 10, "the port is 6432"), (t + 11, "the port is 6433")] {
+            edit(&a, hlc, title, first);
+            cycle(&a).unwrap().unwrap();
+            assert_eq!(cycle(&b).unwrap().unwrap().two_heads, 1, "{title}");
+            let pairs = open(&b);
+            assert_eq!(pairs.len(), 1, "{title}");
+            assert!(pairs[0].versions.contains(&(t + 5, machine(&b))), "{title}");
+            assert!(pairs[0].versions.contains(&(hlc, machine(&a))), "{title}");
+        }
+        // The same out of the notes an earlier version of the program left.
+        let name = |v: (u64, u64)| format!("{}-{:016x}", v.0, v.1);
+        let line = |x: (u64, u64), y: (u64, u64)| {
+            format!(
+                "{{\"at\":\"2026-12-23T10:00:00Z\",\"id\":\"{}\",\"a\":\"{}\",\"b\":\"{}\"}}\n",
+                crate::record::id_hex(1),
+                name(x),
+                name(y),
+            )
+        };
+        let (one, two) = ((t + 10, machine(&a)), (t + 11, machine(&a)));
+        let old = line((t + 5, machine(&b)), one) + &line(one, two);
+        fs::write(b.join("state/two-heads.jsonl"), old).unwrap();
+        assert_eq!(open(&b)[0].versions, [(t + 5, machine(&b)), two]);
+        // One that saw this machine's edit settles it.
+        edit(&a, t + 12, "the port is 7432 again", (t + 5, machine(&b)));
+        cycle(&a).unwrap().unwrap();
+        assert_eq!(cycle(&b).unwrap().unwrap().two_heads, 0);
+        assert!(open(&b).is_empty());
+    }
+
+    #[test]
     fn a_forgotten_record_is_gone_on_both_machines_and_restore_brings_it_back() {
         let (a, b, _store) = pair();
         write(&a, 1, now_ms(), "github.com/x/y", "staging port is 5432");

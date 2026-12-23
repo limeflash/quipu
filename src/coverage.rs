@@ -37,14 +37,17 @@ const WINDOW_SECS: u64 = 7 * 86_400;
 /// Activity this recent may belong to a session that is still running (a
 /// long tool call, a person thinking): it is not called missing yet.
 const GRACE_SECS: u64 = 30 * 60;
-/// Names listed from one folder at most. More than this many event files in
-/// one place means the drain is not running, and status says so instead of
-/// reading them all.
+/// Names listed from one folder at most. More than this many event files
+/// waiting in one place means the drain is not running, and status says so
+/// instead of reading them all.
 const MAX_LISTED: usize = if cfg!(test) { 50 } else { 20_000 };
+/// Names listed from the archive's days of the window, in all. They are done
+/// with, so a busy day is no fault; this only bounds the memory and the time.
+const MAX_ARCHIVED: usize = if cfg!(test) { 200 } else { 200_000 };
 /// Transcripts read, the most recently changed first.
 const MAX_TRANSCRIPTS: usize = 400;
 /// Event files read, in all.
-const MAX_EVENT_READS: usize = 2_000;
+const MAX_EVENT_READS: usize = if cfg!(test) { 100 } else { 2_000 };
 /// Bytes read from the end of a transcript: first, and when those hold
 /// nothing but bookkeeping lines.
 const TAIL_FIRST: u64 = 64 * 1024;
@@ -246,9 +249,14 @@ impl Seen {
 fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec<String> {
     let window = now.saturating_sub(WINDOW_SECS);
     let mut events = Events::list(space_dir, window);
-    if events.overflow {
+    if events.waiting_over {
         return vec![format!(
-            "capture: coverage not checked: over {MAX_LISTED} event files in one folder of the space; is the drain running?"
+            "capture: coverage not checked: over {MAX_LISTED} event files wait in one folder of the space; is the drain running?"
+        )];
+    }
+    if events.archive_over {
+        return vec![format!(
+            "capture: coverage not checked: the archive holds over {MAX_ARCHIVED} event files for the last week"
         )];
     }
     let since = events
@@ -266,6 +274,8 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
 
     // Per source: sessions in scope, and those with no event.
     let mut counts = vec![(0usize, 0usize); sources.len()];
+    // Sessions the reads did not suffice for: not at all, or not in full.
+    let (mut skipped, mut cut) = (0usize, 0usize);
     let mut examples: Vec<(u64, String)> = Vec::new();
     let mut taken: HashSet<String> = HashSet::new();
     let mut fenced: HashMap<String, bool> = HashMap::new();
@@ -317,6 +327,7 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
             hooked
         };
         let Some(captured) = events.found(&seen.session, &tried, None, TRIES_ANY) else {
+            skipped += 1;
             continue;
         };
         counts[at].0 += 1;
@@ -335,8 +346,13 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
             ));
             continue;
         }
+        let unanswered = Cell::new(false);
         let lacks = |events: &mut Events, mark: Mark| {
-            events.found(&seen.session, &seen.marks, Some(mark), TRIES_KIND) == Some(false)
+            let found = events.found(&seen.session, &seen.marks, Some(mark), TRIES_KIND);
+            if found.is_none() {
+                unanswered.set(true);
+            }
+            found == Some(false)
         };
         if seen.count(Mark::Prompt) > 0 && lacks(&mut events, Mark::Prompt) {
             partial.push((agent, "no prompts", seen.session.clone()));
@@ -350,6 +366,7 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
                 partial.push((agent, "no turn ends", seen.session.clone()));
             }
         }
+        cut += usize::from(unanswered.get());
     }
 
     let mut caveat = String::new();
@@ -363,9 +380,10 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
             "; a transcript folder held over {MAX_LISTED} names, only that many were looked at"
         ));
     }
-    if events.reads >= MAX_EVENT_READS {
+    let left_out = skipped + cut;
+    if left_out > 0 {
         caveat.push_str(&format!(
-            "; {MAX_EVENT_READS} event files were read, sessions past them were left out"
+            "; {MAX_EVENT_READS} event files were read, {left_out} session(s) were not checked in full"
         ));
     }
 
@@ -460,6 +478,13 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
                 .join("; ")
         ));
     }
+    // Silence means that every session was checked.
+    if out.is_empty() && left_out > 0 {
+        out.push(format!(
+            "capture: {left_out} of {} recent session(s) not checked in full: {MAX_EVENT_READS} event files were read",
+            total + skipped
+        ));
+    }
     out
 }
 
@@ -479,32 +504,37 @@ fn modified(meta: &fs::Metadata) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The entries of a folder, at most [`MAX_LISTED`]; `over` is set when
+/// The entries of a folder, at most `max`; `over` is set when
 /// there were more.
-fn listed(dir: &Path, over: &Cell<bool>) -> Vec<fs::DirEntry> {
+fn listed(dir: &Path, max: usize, over: &Cell<bool>) -> Vec<fs::DirEntry> {
     let mut entries: Vec<fs::DirEntry> = fs::read_dir(dir)
         .into_iter()
         .flatten()
-        .take(MAX_LISTED + 1)
+        .take(max + 1)
         .flatten()
         .collect();
-    if entries.len() > MAX_LISTED {
+    if entries.len() > max {
         over.set(true);
-        entries.truncate(MAX_LISTED);
+        entries.truncate(max);
     }
     entries
 }
 
 fn subdirs(dir: &Path, over: &Cell<bool>) -> Vec<PathBuf> {
-    listed(dir, over)
+    listed(dir, MAX_LISTED, over)
         .into_iter()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
         .collect()
 }
 
-fn files_with(dir: &Path, ext: &str, over: &Cell<bool>) -> Vec<(PathBuf, fs::DirEntry)> {
-    listed(dir, over)
+fn files_with(
+    dir: &Path,
+    ext: &str,
+    max: usize,
+    over: &Cell<bool>,
+) -> Vec<(PathBuf, fs::DirEntry)> {
+    listed(dir, max, over)
         .into_iter()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| (e.path(), e))
@@ -517,7 +547,7 @@ fn files_with(dir: &Path, ext: &str, over: &Cell<bool>) -> Vec<(PathBuf, fs::Dir
 fn transcripts(sources: &[Source], since: u64, over: &Cell<bool>) -> Vec<(usize, PathBuf, u64)> {
     let mut out = Vec::new();
     let mut add = |at: usize, dir: &Path| {
-        for (path, entry) in files_with(dir, "jsonl", over) {
+        for (path, entry) in files_with(dir, "jsonl", MAX_LISTED, over) {
             // A sub-agent's own file (older Claude Code kept them here).
             if path
                 .file_stem()
@@ -797,8 +827,10 @@ struct Events {
     /// What was read of a file, by its place in `files`: session and kind.
     known: HashMap<usize, Option<(String, String)>>,
     reads: usize,
-    /// A folder held more than [`MAX_LISTED`] names.
-    overflow: bool,
+    /// A folder of events that wait held more than [`MAX_LISTED`] names.
+    waiting_over: bool,
+    /// The archive's days held more than [`MAX_ARCHIVED`] names.
+    archive_over: bool,
     /// When the oldest event kept anywhere was written: sessions before it
     /// predate capture and are not counted as missed.
     began: Option<u64>,
@@ -809,38 +841,58 @@ impl Events {
     /// in the spool, held by a drain, set aside or parked. Names only.
     fn list(space_dir: &Path, since: u64) -> Events {
         let events = space_dir.join(EVENTS_DIR);
-        let overflow = Cell::new(false);
-        let mut days: Vec<PathBuf> = subdirs(&events, &overflow)
+        let (waiting_over, archive_over) = (Cell::new(false), Cell::new(false));
+        let mut days: Vec<PathBuf> = subdirs(&events, &archive_over)
             .into_iter()
             .filter(|d| d.file_name().is_some_and(|n| n.len() == 10))
             .collect();
         days.sort();
         let spool = space_dir.join(space::SPOOL_DIR);
-        let named = |dir: &Path| -> Vec<(u64, PathBuf)> {
-            files_with(dir, "json", &overflow)
+        let named = |dir: &Path, max: usize, over: &Cell<bool>| -> Vec<(u64, PathBuf)> {
+            files_with(dir, "json", max, over)
                 .into_iter()
                 .filter_map(|(p, _)| Some((written_at(&p)?, p)))
                 .collect()
         };
         let began = days
             .first()
-            .and_then(|d| named(d).iter().map(|f| f.0).min())
-            .or_else(|| named(&spool).iter().map(|f| f.0).min());
+            .and_then(|d| {
+                // It may lie before the window: too many names there stop
+                // nothing.
+                let files = named(d, MAX_ARCHIVED, &Cell::new(false));
+                files.iter().map(|f| f.0).min()
+            })
+            .or_else(|| {
+                let files = named(&spool, MAX_LISTED, &waiting_over);
+                files.iter().map(|f| f.0).min()
+            });
         let from = time::iso_utc(since.saturating_sub(86_400))[..10].to_string();
-        let mut dirs = subdirs(&spool, &overflow);
+        let mut dirs = subdirs(&spool, &waiting_over);
         dirs.push(spool);
-        dirs.extend(subdirs(&space_dir.join(PARKED_DIR), &overflow));
-        dirs.extend(days.into_iter().filter(|d| {
+        dirs.extend(subdirs(&space_dir.join(PARKED_DIR), &waiting_over));
+        let mut files: Vec<(u64, PathBuf)> = dirs
+            .iter()
+            .flat_map(|d| named(d, MAX_LISTED, &waiting_over))
+            .collect();
+        let mut room = MAX_ARCHIVED;
+        for day in days.iter().filter(|d| {
             d.file_name()
                 .is_some_and(|n| n.to_string_lossy().as_ref() >= from.as_str())
-        }));
-        let mut files: Vec<(u64, PathBuf)> = dirs.iter().flat_map(|d| named(d)).collect();
+        }) {
+            let found = named(day, room, &archive_over);
+            if archive_over.get() {
+                break;
+            }
+            room -= found.len();
+            files.extend(found);
+        }
         files.sort();
         Events {
             files,
             known: HashMap::new(),
             reads: 0,
-            overflow: overflow.get(),
+            waiting_over: waiting_over.get(),
+            archive_over: archive_over.get(),
             began,
         }
     }
@@ -1365,6 +1417,79 @@ mod tests {
         let lines = w.check(&no_fences());
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("coverage not checked"), "{lines:?}");
+        assert!(lines[0].contains("is the drain running?"), "{lines:?}");
+    }
+
+    #[test]
+    fn sessions_the_reads_did_not_suffice_for_are_said() {
+        let mut w = World::new("coverage-reads-spent");
+        let cwd = w.folder("work");
+        let at = w.now - 3 * 3600;
+        // The newest has no events, and others wrote more at that time than
+        // may be read; the older one is whole.
+        w.session(0, "lost", &cwd, at, &[]);
+        w.session(0, "kept", &cwd, at - 7200, &[]);
+        w.captured("kept", at - 7200);
+        // Written in the same second, they would be read in the folder's
+        // order, which is not the same on every system.
+        for (session, changed) in [("lost", at), ("kept", at - 7200)] {
+            let path = w.sources[0].root.join(format!("C--proj/{session}.jsonl"));
+            let changed = std::time::UNIX_EPOCH + std::time::Duration::from_secs(changed);
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_modified(changed).unwrap();
+        }
+        for _ in 0..=MAX_EVENT_READS {
+            w.event("other", Kind::Touch, at - 30);
+        }
+        let said = format!("not checked in full: {MAX_EVENT_READS} event files were read");
+        let lines = w.check(&no_fences());
+        assert_eq!(
+            lines,
+            [format!("capture: 2 of 2 recent session(s) {said}")],
+            "{lines:?}"
+        );
+        // Captured, but its turn end is not found before the reads run out.
+        w.event("lost", Kind::Prompt, at - 40);
+        let lines = w.check(&no_fences());
+        assert_eq!(
+            lines,
+            [format!("capture: 2 of 2 recent session(s) {said}")],
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_busy_day_in_the_archive_does_not_stop_the_check() {
+        let w = World::new("coverage-busy-day");
+        let cwd = w.folder("work");
+        let at = w.now - 3 * 86_400;
+        w.session(0, "lost", &cwd, at, &[]);
+        let day = w.space.join(EVENTS_DIR).join(&time::iso_utc(at)[..10]);
+        fs::create_dir_all(&day).unwrap();
+        for i in 0..=MAX_LISTED {
+            fs::write(day.join(format!("junk-{i}.tmp")), "").unwrap();
+        }
+        let lines = w.check(&no_fences());
+        assert!(
+            lines.iter().any(|l| l.contains("1 of 1 recent session")),
+            "{lines:?}"
+        );
+        // A crowded day from before the window stops nothing either.
+        let before = w.now - 40 * 86_400;
+        let old = w.space.join(EVENTS_DIR).join(&time::iso_utc(before)[..10]);
+        fs::create_dir_all(&old).unwrap();
+        for i in 0..=MAX_ARCHIVED {
+            let name = format!("{:020}-1-{i:04x}.json", u128::from(before) * 1_000_000_000);
+            fs::write(old.join(name), "").unwrap();
+        }
+        assert_eq!(w.check(&no_fences()), lines);
+        for i in 0..=MAX_ARCHIVED {
+            fs::write(day.join(format!("more-{i}.tmp")), "").unwrap();
+        }
+        let lines = w.check(&no_fences());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("coverage not checked"), "{lines:?}");
+        assert!(!lines[0].contains("drain"), "{lines:?}");
     }
 
     #[test]
