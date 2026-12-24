@@ -524,6 +524,9 @@ pub fn status(args: &[String]) -> i32 {
     for line in closed_lines(&crate::hook::closed(&dir)) {
         println!("{line}");
     }
+    if let Some(line) = crate::telegram::status_line(&dir) {
+        println!("{line}");
+    }
 
     let day = crate::drain::calls_since(&dir, &time::iso_utc(now.saturating_sub(86_400)));
     println!(

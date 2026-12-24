@@ -42,6 +42,7 @@ mod stats;
 mod store;
 mod stress;
 mod sync;
+mod telegram;
 mod time;
 mod trust;
 mod ui;
@@ -178,6 +179,8 @@ fn main() {
         Some("status") => cli::status(&args[1..]),
         Some("setup") => cli::setup(&args[1..]),
         Some("mcp") => mcp::run(&args[1..]),
+        // Started by the program itself, as the drain is.
+        Some("telegram") => telegram::run(&args[1..]),
         Some("sync") => cli::sync(&args[1..]),
         Some("pair") => cli::pair(&args[1..]),
         Some("store") => cli::store(&args[1..]),

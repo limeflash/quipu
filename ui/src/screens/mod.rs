@@ -19,4 +19,5 @@ pub mod sessions;
 pub mod settings;
 pub mod sharing;
 pub mod storage;
+pub mod telegram;
 pub mod user;

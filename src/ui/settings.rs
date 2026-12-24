@@ -369,6 +369,7 @@ mod tests {
     fn server(name: &str, space_name: &str) -> Server {
         let dir = space::init_in(&crate::newfile::scratch(name), space_name).unwrap();
         Server {
+            phone: crate::ui::telegram::stand_in(),
             space: space_name.into(),
             dir,
             key: KEY.into(),

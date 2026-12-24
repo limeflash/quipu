@@ -167,10 +167,19 @@ The owner's requirement (2026-11-23): choose the model, connect subscriptions, a
 
 #### 9a. Security
 
-- Closed sessions first, newest first: what each did last (its id when nothing is recorded of it), why it was closed (with the rule, when known) and when, and a button that opens it again after asking once. The question says that the session reads the memory again, that its further work is recorded with what it remembers from the closed place, and that what it did while closed is not added. The row stays and says that it is open.
-- One that is still being checked has no button: it opens by itself, and the list is asked for again every 5 seconds while there is one.
-- Those an older version closed without a reason are a group of their own under the rest, folded while there is anything above it.
-- What is closed: the folders (`deny_paths`) and the repositories (`deny_remotes`), apart and read only. Repositories are changed in Settings, folders by hand in the space's `config`, whose path is shown.
+- The number of closed sessions, a square for each, and how many there are of each reason: being checked, touched something closed, not checked, reason unknown. The server names the 500 newest and only counts the rest, so the rest are a group of their own ("older, not shown") and not a guess at their reasons.
+- Closed sessions, newest first: what each did last (`Session` and the start of its id when nothing is recorded of it), its project, when it was closed and why, with the rule. A long path keeps its last part in sight; "Show all" gives the whole of it.
+- "Open session" asks once, in the row: the session reads the memory again, its further work is recorded with what it remembers from the closed place, and what it did while closed is not added. The row stays and says that it is open. A failure is said in the row, and the button becomes "Try again".
+- One that is still being checked has no button: it opens by itself, and the list is asked for again every 5 seconds while there is one, and every 30 otherwise.
+- Those an older version closed without a reason are one line under the rest, folded; up to 8 of them are shown at once when there is nothing else.
+- What is closed off: the folders (`deny_paths`) and the repositories (`deny_remotes`) side by side, read only, each with the number of sessions it closed ("of those shown" when the list is cut). Repositories are changed in Settings, folders by hand in the space's `config`: "Edited in the settings file" shows its path.
+- Loading, a page that did not load (with "Try again"), no closed sessions, and nothing closed off each have a state of their own. The layout follows the width of the page's own column: one column up to 640 px.
+- Telegram (DESIGN.md §10.5), under the rest, with requests and failures of its own: when `/api/telegram` does not answer, the card says so and the page works.
+  - Not connected: what it is for, a picture of a message, "Connect". It says that paths, project names and text never go to Telegram, and that whoever holds the unlocked phone can open a closed session.
+  - Three steps, each with "Stop", which disconnects: the bot's key; the code to send to the bot, with its time; who sent it, and "Is this you?". The third comes by itself, so it takes neither the focus to "Yes" nor a click made within 0.6 s of it. The sender's name is a stranger's: shown as text, on one line, 48 characters, without characters that hide or turn text.
+  - The key leaves its field before the answer comes and is not shown again, whatever the answer is. It is in no signal of the page, no address and no storage of the browser.
+  - Connected: the bot, the account, the computer, the last contact, a switch for the messages, the last five decisions from the phone, a test message, and "Disconnect", which asks once. No connection, a bot another computer uses, and a key Telegram no longer accepts are three different texts; for the last two it offers to disconnect.
+  - The state is asked for every 2 seconds during the steps, every 15 once connected, and never without a bot. While it waits for the code, it also says when Telegram cannot be reached. A new decision asks for the closed sessions again.
 
 #### 10. Settings
 

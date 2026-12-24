@@ -487,6 +487,7 @@ mod tests {
     fn server(name: &str) -> Server {
         let root = crate::newfile::scratch(name);
         Server {
+            phone: crate::ui::telegram::stand_in(),
             space: "personal".into(),
             dir: space::init_in(&root, "personal").unwrap(),
             key: KEY.into(),

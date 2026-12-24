@@ -2,31 +2,35 @@
 //! folder or repository, each with a button that gives the memory back, and
 //! below them what is closed. Folders and repositories are only shown here:
 //! repositories are changed in Settings, folders in the space's config file.
+//! Under both is the bot that opens a session from the phone (`telegram.rs`).
 
 use std::time::Duration;
 
 use leptos::prelude::*;
 use serde_json::{Value, json};
 
+use super::telegram::Telegram;
 use crate::api::{self, ClosedSession, ClosedSessions, Failure};
-use crate::app::{Failed, Screen, ctx};
+use crate::app::{Screen, ctx};
 use crate::fmt;
 use crate::i18n::{tf, tn, tr};
 
 /// How often the list is asked for again while a session is being checked,
 /// or while the last answer was a failure.
 const EVERY_MS: u64 = 5_000;
+/// Of those, how many pass between two questions while no check is running.
+const SLOWER: u32 = 6;
 /// Rows of one group shown before "Show more".
 const FIRST: usize = 8;
+/// A longer path is cut in the middle until it is asked for.
+const LONG_PLACE: usize = 40;
+/// Squares drawn for the sessions the answer only counts.
+const MAX_UNLISTED: u64 = 200;
 
-const RED: &str = "#FF6B6B";
-const ORANGE: &str = "#FF8A3D";
-const AMBER: &str = "#F5C518";
-const GREY: &str = "#85868C";
-const GREEN: &str = "#3DDC6E";
-
-const CHIP: &str = "align-self: flex-start; max-width: 100%; box-sizing: border-box; padding: 2px 8px; border-radius: 6px; background: #0E0F11; font-size: 12px; overflow-wrap: anywhere";
-const RULE_LIST: &str = "display: flex; flex-direction: column; max-height: 252px; overflow: auto; border-radius: 10px; background: #0E0F11";
+pub(super) const RED: &str = "#FF6B6B";
+pub(super) const ORANGE: &str = "#FF8A3D";
+pub(super) const GREY: &str = "#85868C";
+pub(super) const GREEN: &str = "#3DDC6E";
 
 /// How a session came to be open again while the page was looking.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,6 +52,15 @@ struct Row {
 impl Row {
     fn known(&self) -> bool {
         self.session.why != "unknown"
+    }
+
+    /// A row is drawn anew only when what it says changes.
+    fn key(&self) -> (String, String, Option<String>) {
+        (
+            self.session.id.clone(),
+            self.session.why.clone(),
+            self.session.closed_at.clone(),
+        )
     }
 }
 
@@ -97,6 +110,8 @@ struct Page {
     turn: StoredValue<u32>,
     /// The header's status: it and the Overview count these sessions too.
     status: RwSignal<Option<Result<api::Status, Failure>>>,
+    /// The row under the pointer: its square in the summary stands out.
+    over: RwSignal<Option<String>>,
 }
 
 impl Page {
@@ -158,6 +173,86 @@ impl Page {
     }
 }
 
+/// What a session is closed for, as the summary groups them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Reason {
+    Checking,
+    Refused,
+    Unfinished,
+    Unknown,
+}
+
+const REASONS: [Reason; 4] = [
+    Reason::Checking,
+    Reason::Refused,
+    Reason::Unfinished,
+    Reason::Unknown,
+];
+
+pub(super) const CHECK_MARK: &str = "M5 12.5l4.5 4.5L19 7";
+pub(super) const ALERT_MARK: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7.5v5.5M12 16.4v.1";
+pub(super) const WARN_MARK: &str = "M12 4L2.8 20h18.4zM12 10v4.5M12 17.4v.1";
+const MORE_MARK: &str = "M5 5h14v14H5z";
+
+impl Reason {
+    fn of(session: &ClosedSession) -> Reason {
+        match session.why.as_str() {
+            "checking" => Reason::Checking,
+            "refused" => Reason::Refused,
+            "unfinished" => Reason::Unfinished,
+            _ => Reason::Unknown,
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Reason::Checking => "M12 3a9 9 0 1 0 9 9",
+            Reason::Refused => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM5.7 5.7l12.6 12.6",
+            Reason::Unfinished => WARN_MARK,
+            Reason::Unknown => {
+                "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.4 9.4a2.7 2.7 0 1 1 3.9 2.4c-.9.5-1.3 1-1.3 1.9M12 16.8v.1"
+            }
+        }
+    }
+
+    fn color(self) -> &'static str {
+        match self {
+            Reason::Checking => "#9A9BA1",
+            Reason::Refused => ORANGE,
+            Reason::Unfinished => "#C9CACE",
+            Reason::Unknown => GREY,
+        }
+    }
+
+    /// The look of its squares in the summary.
+    fn square(self) -> &'static str {
+        match self {
+            Reason::Checking => "box-shadow: inset 0 0 0 1px #C9CACE",
+            Reason::Refused => "background: #FF8A3D",
+            Reason::Unfinished => "background: #C9CACE",
+            Reason::Unknown => "background: #3A3B41",
+        }
+    }
+
+    /// The words after its number in the summary.
+    fn words(self, n: u64) -> String {
+        match self {
+            Reason::Checking => tn("being checked|being checked", n),
+            Reason::Refused => tn("touched something closed|touched something closed", n),
+            Reason::Unfinished => tn("not checked|not checked", n),
+            Reason::Unknown => tn("reason unknown|reason unknown", n),
+        }
+    }
+}
+
+pub(super) fn mark(path: &'static str, size: u32, color: &'static str) -> impl IntoView {
+    view! {
+        <svg width=size height=size viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style=format!("flex: none; color: {color}")>
+            <path d=path/>
+        </svg>
+    }
+}
+
 #[component]
 pub fn Security() -> impl IntoView {
     let page = Page {
@@ -166,11 +261,16 @@ pub fn Security() -> impl IntoView {
         load: RwSignal::new(None),
         turn: StoredValue::new(0),
         status: ctx().status,
+        over: RwSignal::new(None),
     };
+    let heading = NodeRef::<leptos::html::H1>::new();
     page.ask();
+    let ticks = StoredValue::new(0_u32);
     let poll = set_interval_with_handle(
         move || {
-            if page.waiting() {
+            ticks.update_value(|t| *t = t.wrapping_add(1));
+            let loaded = page.load.with_untracked(|l| matches!(l, Some(Ok(()))));
+            if page.waiting() || (loaded && ticks.get_value() % SLOWER == 0) {
                 page.ask();
             }
         },
@@ -182,37 +282,106 @@ pub fn Security() -> impl IntoView {
         }
     });
 
+    let answered = Memo::new(move |before: Option<&bool>| {
+        before == Some(&true) || page.load.with(Option::is_some)
+    });
+
     view! {
-        <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px">
-            <section class="card" style="padding: 20px 20px 8px; display: flex; flex-direction: column">
-                <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px">
-                    <h1 style="margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em">{tr("Security")}</h1>
-                    <span class="t2">{tr("What is closed to this memory, and the sessions that lost it")}</span>
-                </div>
-                <div style="display: flex; flex-direction: column; gap: 2px; padding: 16px 0 12px">
-                    <h2 class="t3 mono" style="margin: 0; font-size: 12px; line-height: 20px; font-weight: 400">{tr("[ CLOSED SESSIONS ]")}</h2>
-                    <span class="t2" style="font-size: 12px">{tr("A closed session cannot read this memory, and its work is not recorded. New sessions work as usual. It is often an accident: an agent looked through many folders at once")}</span>
+        <div class="sx">
+            <section class="card sx-card" aria-busy=move || page.load.with(Option::is_none).to_string()>
+                <div class="sx-hd">
+                    <h1 node_ref=heading tabindex="-1" style="outline: 0; margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em">{tr("Security")}</h1>
+                    <p class="t2" style="margin: 0; max-width: 72ch; text-wrap: pretty">{tr("A closed session does not read the memory and is not recorded. A new session works as usual")}</p>
                 </div>
                 {move || match page.load.get() {
-                    None => view! { <span class="t3" role="status" style="padding: 12px 0; border-top: 1px solid #232428">{tr("Reading")}"…"</span> }.into_any(),
-                    Some(Err(failure)) => view! { <div style="padding-bottom: 12px"><Failed failure=failure/></div> }.into_any(),
+                    None => view! { <Skeleton/> }.into_any(),
+                    Some(Err(failure)) => view! { <NotLoaded page=page failure=failure heading=heading/> }.into_any(),
                     Some(Ok(())) => view! { <Closed page=page/> }.into_any(),
                 }}
             </section>
             <Show when=move || matches!(page.load.get(), Some(Ok(())))>
                 <Rules info=page.info/>
             </Show>
+            // Its own requests and failures. It waits for the first answer only
+            // to not be pushed down by the blocks above it.
+            <Show when=move || answered.get()>
+                <Telegram decided=move |()| page.ask()/>
+            </Show>
         </div>
     }
 }
 
-/// The closed sessions: those with a reason first, and the ones an older
-/// version closed without one under a line of their own, folded while there is
-/// something newer to look at.
+/// Three rows in outline, while the first answer is on its way.
+#[component]
+fn Skeleton() -> impl IntoView {
+    view! {
+        <p role="status" class="sx-unseen">{tr("Loading")}</p>
+        <ul class="sx-list" aria-hidden="true">
+            {["72%", "58%", "66%"].map(|width| view! {
+                <li class="sx-row">
+                    <span class="sx-what" style="gap: 10px">
+                        <span class="sx-sk" style=format!("width: {width}")></span>
+                        <span class="sx-sk" style="width: 40%"></span>
+                    </span>
+                    <span class="sx-what" style="gap: 10px">
+                        <span class="sx-sk" style="width: 50%"></span>
+                        <span class="sx-sk" style="width: 70%"></span>
+                    </span>
+                    <span class="sx-sk" style="width: 112px; height: 32px; border-radius: 8px"></span>
+                </li>
+            })
+            .collect_view()}
+        </ul>
+    }
+}
+
+#[component]
+fn NotLoaded(page: Page, failure: Failure, heading: NodeRef<leptos::html::H1>) -> impl IntoView {
+    let stopped = failure == Failure::NotAnswering;
+    let why = if stopped {
+        tr("Quipu did not answer. Closed sessions stay closed").to_string()
+    } else {
+        failure.sentence()
+    };
+    let space = move || {
+        page.status.with(|s| match s {
+            Some(Ok(s)) => s.space.clone(),
+            _ => "NAME".to_string(),
+        })
+    };
+    view! {
+        <div class="sx-empty" role="alert">
+            <span style="padding-top: 2px">{mark(ALERT_MARK, 16, RED)}</span>
+            <div>
+                <h2>{tr("The page did not load")}</h2>
+                <span class="t2">{why}</span>
+                {stopped.then(|| view! {
+                    <span class="t3" style="font-size: 12px">
+                        {tr("The window closes itself after 30 minutes without use. Capture and search keep working without it. Start it again with ")}
+                        <code dir="ltr">"quipu ui --space " {space}</code>
+                    </span>
+                })}
+                <span style="padding-top: 8px">
+                    <button type="button" class="btn" on:click=move |_| {
+                        if let Some(heading) = heading.get_untracked() {
+                            let _ = heading.focus();
+                        }
+                        page.load.set(None);
+                        page.ask();
+                    }>{tr("Try again")}</button>
+                </span>
+            </div>
+        </div>
+    }
+}
+
+/// The closed sessions: their number and what they are closed for, the ones
+/// with a reason, and the ones an older version closed without one under a
+/// line of their own.
 #[component]
 fn Closed(page: Page) -> impl IntoView {
     let rows = page.rows;
-    let known = Memo::new(move |_| {
+    let fresh = Memo::new(move |_| {
         rows.with(|rows| {
             rows.iter()
                 .filter(|r| r.known())
@@ -220,7 +389,7 @@ fn Closed(page: Page) -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     });
-    let unknown = Memo::new(move |_| {
+    let old = Memo::new(move |_| {
         rows.with(|rows| {
             rows.iter()
                 .filter(|r| !r.known())
@@ -228,100 +397,190 @@ fn Closed(page: Page) -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     });
+    let left = move || old.with(|rows| rows.iter().filter(|r| r.opened.is_none()).count() as u64);
+    // Folded, unless a few of them are all there is.
     let chosen = RwSignal::new(None::<bool>);
     let unfolded = Memo::new(move |_| {
         chosen
             .get()
-            .unwrap_or_else(|| known.with(|rows| rows.is_empty()))
+            .unwrap_or_else(|| fresh.with(Vec::is_empty) && old.with(Vec::len) <= FIRST)
     });
-    let unlisted = Memo::new(move |_| {
-        page.info
-            .with(|i| i.count.saturating_sub(i.sessions.len() as u64))
-    });
-    let left =
-        move || unknown.with(|rows| rows.iter().filter(|r| r.opened.is_none()).count() as u64);
-
-    view! {
-        <Show when=move || rows.with(Vec::is_empty)>
-            <div style="display: flex; align-items: baseline; gap: 12px; padding: 12px 0; border-top: 1px solid #232428">
-                <span style=format!("width: 8px; height: 8px; border-radius: 2px; flex: none; background: {GREEN}") aria-hidden="true"></span>
-                <span style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
-                    <span style="font-weight: 500">{tr("No session is closed")}</span>
-                    <span class="t2">
-                        {move || if page.info.with(|i| i.deny_paths.is_empty() && i.deny_remotes.is_empty()) {
-                            tr("Nothing is closed to this memory, so no session can lose it")
-                        } else {
-                            tr("One that touches a folder or repository from the list below will show here")
-                        }}
-                    </span>
-                </span>
-            </div>
-        </Show>
-        <Group page=page rows=known/>
-        <Show when=move || unknown.with(|rows| !rows.is_empty())>
-            <div aria-hidden="true" style="border-top: 1px solid #232428"></div>
-            <button
-                type="button"
-                class="row"
-                aria-expanded=move || unfolded.get().to_string()
-                on:click=move |_| chosen.set(Some(!unfolded.get_untracked()))
-                style="display: flex; align-items: center; gap: 16px; padding: 12px; margin: 0 -12px; border-radius: 10px; text-align: start"
-            >
-                <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
-                    <span style="font-weight: 500">{move || match left() {
-                        0 => tr("Closed without a saved reason").to_string(),
-                        n => format!("{} · {n}", tr("Closed without a saved reason")),
-                    }}</span>
-                    <span class="t2" style="font-size: 12px">{tr("An older version of Quipu closed them and did not keep the reason: a closed folder or repository, or a check that ran out of time")}</span>
-                </span>
-                <span class="t2" style="flex: none; display: flex; align-items: center; gap: 8px; font-size: 12px">
-                    {move || if unfolded.get() { tr("Hide") } else { tr("Show") }}
-                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style=move || if unfolded.get() { "transform: rotate(180deg)" } else { "" }>
-                        <path d="M2 4l3 3 3-3" stroke="#85868C" fill="none" stroke-width="1.4"/>
-                    </svg>
-                </span>
-            </button>
-            <Show when=move || unfolded.get()>
-                <Group page=page rows=unknown/>
-            </Show>
-        </Show>
-        <Show when=move || { unlisted.get() > 0 }>
-            <span class="t3" style="padding: 12px 0; border-top: 1px solid #232428; font-size: 12px">
-                {move || tn(
-                    "{n} older session is closed too. It shows here once others are opened|{n} older sessions are closed too. They show here as others are opened",
-                    unlisted.get(),
-                )}
-            </span>
-        </Show>
-    }
-}
-
-#[component]
-fn Group(page: Page, rows: Memo<Vec<Row>>) -> impl IntoView {
+    let unlisted = Memo::new(move |_| page.info.with(unlisted));
     let all = RwSignal::new(false);
     let shown = move || {
-        let mut list = rows.get();
+        let mut list = fresh.get();
         if !all.get() {
             list.truncate(FIRST);
         }
         list
     };
-    let more = move || !all.get() && rows.with(Vec::len) > FIRST;
+    let bare = move || {
+        page.info
+            .with(|i| i.deny_paths.is_empty() && i.deny_remotes.is_empty())
+    };
+
     view! {
-        <For
-            each=shown
-            key=|r| (r.session.id.clone(), r.session.why.clone(), r.session.closed_at.clone())
-            let:row
+        <Show
+            when=move || rows.with(|rows| !rows.is_empty())
+            fallback=move || view! {
+                <div class="sx-empty">
+                    <span style="padding-top: 2px">{mark(CHECK_MARK, 16, GREEN)}</span>
+                    <div>
+                        <h2>{tr("No closed sessions")}</h2>
+                        <span class="t2">
+                            {move || if bare() {
+                                tr("Nothing is closed off from the memory, so there is nothing to touch by accident")
+                            } else {
+                                tr("If a session touches something closed, it appears here with the reason")
+                            }}
+                        </span>
+                    </div>
+                </div>
+            }
         >
-            <ClosedRow page=page session=row.session/>
-        </For>
-        <Show when=more>
-            <div style="padding: 4px 0 12px">
-                <button type="button" class="btn" on:click=move |_| all.set(true)>
-                    {tr("Show more")}" · "{move || rows.with(Vec::len).saturating_sub(FIRST)}
+            <Summary page=page unlisted=unlisted/>
+            <ul class="sx-list" aria-label=tr("Closed sessions")>
+                <For each=shown key=Row::key let:row>
+                    <ClosedRow page=page session=row.session/>
+                </For>
+            </ul>
+            <Show when=move || !all.get() && fresh.with(|rows| rows.len() > FIRST)>
+                <div class="sx-rest">
+                    <button type="button" class="btn" on:click=move |_| all.set(true)>
+                        {tr("Show more")}" · "{move || fresh.with(Vec::len).saturating_sub(FIRST)}
+                    </button>
+                </div>
+            </Show>
+            <Show when=move || old.with(|rows| !rows.is_empty())>
+                <button
+                    type="button"
+                    class="sx-old"
+                    aria-expanded=move || unfolded.get().to_string()
+                    on:click=move |_| chosen.set(Some(!unfolded.get_untracked()))
+                >
+                    {mark(Reason::Unknown.icon(), 16, GREY)}
+                    <span class="sx-oldt">
+                        <span style="color: #C9CACE">{move || tn("{n} session closed by an older version|{n} sessions closed by an older version", left())}</span>
+                        <span class="t3">{tr("Reason unknown")}</span>
+                    </span>
+                    <span>{move || if unfolded.get() { tr("Hide") } else { tr("Show") }}</span>
+                    <span class="sx-chev" style=move || if unfolded.get() { "transform: rotate(180deg)" } else { "" }>
+                        {mark("M6 9l6 6 6-6", 14, "currentColor")}
+                    </span>
                 </button>
-            </div>
+                <Show when=move || unfolded.get()>
+                    <ul class="sx-list">
+                        <For each=move || old.get() key=Row::key let:row>
+                            <ClosedRow page=page session=row.session/>
+                        </For>
+                    </ul>
+                </Show>
+            </Show>
+            <Show when=move || { unlisted.get() > 0 }>
+                <p class="sx-rest">
+                    {move || tn(
+                        "The {shown} newest are shown. {n} more is older|The {shown} newest are shown. {n} more are older",
+                        unlisted.get(),
+                    )
+                    .replace("{shown}", &page.info.with(|i| i.sessions.len()).to_string())}
+                </p>
+            </Show>
         </Show>
+    }
+}
+
+/// Closed sessions the answer only counts: it names the newest ones.
+fn unlisted(info: &ClosedSessions) -> u64 {
+    info.count.saturating_sub(info.sessions.len() as u64)
+}
+
+/// How many sessions are closed, a square for each, and the reasons. Those
+/// the answer does not name have a reason nobody here knows, so they are
+/// counted apart.
+#[component]
+fn Summary(page: Page, unlisted: Memo<u64>) -> impl IntoView {
+    let count = Memo::new(move |_| page.info.with(|i| i.count));
+    let legend = move || {
+        let mut out = page.rows.with(|rows| {
+            REASONS
+                .into_iter()
+                .filter_map(|reason| {
+                    let n = rows
+                        .iter()
+                        .filter(|r| r.opened.is_none() && Reason::of(&r.session) == reason)
+                        .count() as u64;
+                    (n > 0).then(|| (reason.icon(), reason.color(), n, reason.words(n)))
+                })
+                .collect::<Vec<_>>()
+        });
+        if unlisted.get() > 0 {
+            out.push((
+                MORE_MARK,
+                GREY,
+                unlisted.get(),
+                tn("older, not shown|older, not shown", unlisted.get()),
+            ));
+        }
+        out.into_iter()
+            .map(|(icon, color, n, words)| {
+                view! {
+                    <span class="sx-lg">
+                        {mark(icon, 14, color)}
+                        <span class="sx-ln">{fmt::count(n)}</span>
+                        {words}
+                    </span>
+                }
+            })
+            .collect_view()
+    };
+    let squares = move || {
+        let mut out = Vec::new();
+        page.rows.with(|rows| {
+            for reason in REASONS {
+                let group = rows.iter().filter(|r| Reason::of(&r.session) == reason);
+                for (at, row) in group.enumerate() {
+                    let look = if row.opened.is_some() {
+                        "background: #3DDC6E"
+                    } else {
+                        reason.square()
+                    };
+                    let gap = if at == 0 && !out.is_empty() {
+                        "; margin-inline-start: 8px"
+                    } else {
+                        ""
+                    };
+                    let id = row.session.id.clone();
+                    let over =
+                        move || page.over.with(|o| o.as_ref() == Some(&id));
+                    out.push(
+                        view! { <span class="sx-sq" class:sx-on=over style=format!("{look}{gap}")></span> }
+                            .into_any(),
+                    );
+                }
+            }
+        });
+        for at in 0..unlisted.get().min(MAX_UNLISTED) {
+            let gap = if at == 0 {
+                "; margin-inline-start: 8px"
+            } else {
+                ""
+            };
+            out.push(
+                view! { <span class="sx-sq" style=format!("box-shadow: inset 0 0 0 1px #3A3B41{gap}")></span> }
+                    .into_any(),
+            );
+        }
+        out
+    };
+    view! {
+        <div class="sx-sum">
+            <div class="sx-sumt">
+                <span class="sx-big">{move || fmt::count(count.get())}</span>
+                <h2 class="t2" style="font-weight: 400">{move || tn("closed session|closed sessions", count.get())}</h2>
+                <span class="sx-leg">{legend}</span>
+            </div>
+            <div class="sx-strip" aria-hidden="true">{squares}</div>
+        </div>
     }
 }
 
@@ -340,7 +599,57 @@ fn rule(text: &str) -> Rule {
     }
 }
 
-/// One session. The button opens a panel under it that says what opening
+/// A path or a pattern. A long one keeps its last part in sight, with a
+/// button that shows all of it.
+#[component]
+fn Place(text: String) -> impl IntoView {
+    let long = text.chars().count() > LONG_PLACE;
+    let end = text.trim_end_matches(['*', '/', '\\']).len();
+    let at = text[..end]
+        .rfind(['/', '\\'])
+        .filter(|_| long)
+        .unwrap_or(text.len());
+    let (head, tail) = (text[..at].to_string(), text[at..].to_string());
+    let whole = RwSignal::new(!long);
+    view! {
+        <span class="sx-rule" class:sx-full=move || whole.get()>
+            <bdi dir="ltr" class="sx-path" title=text>
+                <span class="sx-head">{head}</span>
+                <span class="sx-tail">{tail}</span>
+            </bdi>
+            {long.then(|| view! {
+                <button type="button" class="sx-link" aria-expanded=move || whole.get().to_string() on:click=move |_| whole.update(|w| *w = !*w)>
+                    {move || if whole.get() { tr("Shorten") } else { tr("Show all") }}
+                </button>
+            })}
+        </span>
+    }
+}
+
+/// `closed today at 13:24`, `closed yesterday at 18:07`, `closed on 21 Nov`,
+/// in the viewer's zone.
+fn closed_when(iso: &str) -> String {
+    match fmt::day_of(iso) {
+        _ if fmt::millis(iso).is_none() => String::new(),
+        fmt::Day::Today => tf("closed today at {time}", &[("time", fmt::clock(iso))]),
+        fmt::Day::Yesterday => tf("closed yesterday at {time}", &[("time", fmt::clock(iso))]),
+        fmt::Day::Other => tf(
+            "closed on {date}",
+            &[("date", fmt::date(iso).replace(' ', "\u{a0}"))],
+        ),
+    }
+}
+
+/// `Session 8c1e5a90` for one nothing is recorded of.
+fn unnamed(id: &str) -> String {
+    let short = match id.split_once('-') {
+        Some((first, _)) if id.len() == 36 => first,
+        _ => id,
+    };
+    tf("Session {id}", &[("id", short.to_string())])
+}
+
+/// One session. The button gives way to a panel that says what opening
 /// means; only the button in there opens the session.
 #[component]
 fn ClosedRow(page: Page, session: ClosedSession) -> impl IntoView {
@@ -349,7 +658,8 @@ fn ClosedRow(page: Page, session: ClosedSession) -> impl IntoView {
     let busy = RwSignal::new(false);
     let failed = RwSignal::new(None::<String>);
     let trigger = NodeRef::<leptos::html::Button>::new();
-    let result = NodeRef::<leptos::html::Span>::new();
+    let panel = NodeRef::<leptos::html::Div>::new();
+    let told = NodeRef::<leptos::html::Div>::new();
     let id = StoredValue::new(session.id.clone());
     let opened = Memo::new(move |_| {
         page.rows.with(|rows| {
@@ -360,22 +670,35 @@ fn ClosedRow(page: Page, session: ClosedSession) -> impl IntoView {
             })
         })
     });
-    // The button that had the focus is gone once the session is open: the
-    // line that says so takes it.
-    let done_here = RwSignal::new(false);
-    Effect::new(move |_| {
-        if done_here.get()
-            && let Some(line) = result.get()
-        {
-            let _ = line.focus();
-        }
-    });
+
+    // The focus goes to a thing that is only drawn after this event.
+    let to_trigger = move || {
+        set_timeout(
+            move || {
+                if let Some(Some(button)) = trigger.try_get_untracked() {
+                    let _ = button.focus();
+                }
+            },
+            Duration::ZERO,
+        );
+    };
+    let ask = move |_| {
+        failed.set(None);
+        asking.set(true);
+        // The question itself, not its button: it is read out, and a held
+        // Enter does not answer it.
+        set_timeout(
+            move || {
+                if let Some(Some(panel)) = panel.try_get_untracked() {
+                    let _ = panel.focus();
+                }
+            },
+            Duration::ZERO,
+        );
+    };
     let close = move || {
         asking.set(false);
-        failed.set(None);
-        if let Some(button) = trigger.get_untracked() {
-            let _ = button.focus();
-        }
+        to_trigger();
     };
     let open = move |_| {
         if busy.get_untracked() {
@@ -383,7 +706,11 @@ fn ClosedRow(page: Page, session: ClosedSession) -> impl IntoView {
         }
         let id = id.get_value();
         busy.set(true);
-        failed.set(None);
+        asking.set(false);
+        // The panel goes; the reason stays and will say how it went.
+        if let Some(told) = told.get_untracked() {
+            let _ = told.focus();
+        }
         leptos::task::spawn_local(async move {
             let done = match api::get::<api::StoreInfo>("/api/store").await {
                 Ok(info) => {
@@ -399,163 +726,156 @@ fn ClosedRow(page: Page, session: ClosedSession) -> impl IntoView {
             if busy.try_set(false).is_some() {
                 return;
             }
-            match done {
-                Ok(_) => {
-                    asking.set(false);
-                    done_here.set(true);
-                }
-                Err(failure) => {
-                    failed.set(Some(failure.sentence()));
-                    // It may be open already.
-                    page.ask();
-                }
+            if let Err(failure) = done {
+                failed.set(Some(match failure {
+                    Failure::NotAnswering => tr(
+                        "Could not open it. Quipu did not answer, and the session is still closed",
+                    )
+                    .to_string(),
+                    other => tf("Could not open it: {why}", &[("why", other.sentence())]),
+                }));
+                to_trigger();
+                // It may be open already.
+                page.ask();
             }
         });
     };
 
+    let reason = Reason::of(&session);
     let rule = session.rule.as_deref().map(rule);
-    let why = session.why.clone();
-    let (mark, color, label) = match (why.as_str(), &rule) {
-        ("refused", Some(Rule::Folder(_))) => ("×", RED, tr("Touched a closed folder")),
-        ("refused", Some(Rule::Repository(_))) => ("×", RED, tr("Touched a closed repository")),
-        ("refused", _) => ("×", RED, tr("Touched something closed")),
-        ("checking", _) => ("○", AMBER, tr("Being checked")),
-        ("unfinished", _) => ("!", ORANGE, tr("Could not be checked")),
-        _ => ("?", GREY, tr("Reason not known")),
+    let label = match (reason, &rule) {
+        (Reason::Refused, Some(Rule::Folder(_))) => tr("Touched a closed folder"),
+        (Reason::Refused, Some(Rule::Repository(_))) => tr("Touched a closed repository"),
+        (Reason::Refused, _) => tr("Touched something closed"),
+        (Reason::Checking, _) => tr("Still being checked"),
+        (Reason::Unfinished, _) => tr("Could not be checked"),
+        (Reason::Unknown, _) => tr("Reason unknown"),
     };
-    let recorded = match &rule {
-        Some(Rule::Folder(_)) => tr(
-            "What it does from now on is recorded, including what it remembers from the closed folder",
-        ),
-        Some(Rule::Repository(_)) => tr(
-            "What it does from now on is recorded, including what it remembers from the closed repository",
-        ),
-        _ => tr(
-            "What it does from now on is recorded, including what it may remember from a closed folder or repository",
-        ),
-    };
-    let detail = match why.as_str() {
-        "checking" => Some(tr("It opens by itself if it touched nothing closed")),
-        "unfinished" => Some(tr(
+    let detail = match reason {
+        Reason::Refused => None,
+        Reason::Checking => Some(tr("It opens by itself if it touched nothing closed")),
+        Reason::Unfinished => Some(tr(
             "The check of one of its commands did not finish, so it stays closed until you open it",
         )),
-        _ => None,
+        Reason::Unknown => Some(tr("Closed by an older version")),
     };
-    let checking = why == "checking";
-    let place = rule.map(|r| match r {
+    let meaning = match &rule {
+        Some(Rule::Folder(_)) => tr(
+            "The session will read the memory again, and its further work will be recorded, including what it remembers from the closed folder",
+        ),
+        Some(Rule::Repository(_)) => tr(
+            "The session will read the memory again, and its further work will be recorded, including what it remembers from the closed repository",
+        ),
+        _ => tr(
+            "The session will read the memory again, and its further work will be recorded, including anything it remembers from a closed place",
+        ),
+    };
+    let place = StoredValue::new(rule.map(|r| match r {
         Rule::Folder(text) | Rule::Repository(text) | Rule::Other(text) => text,
-    });
-    // How long ago, and the time itself; a long time ago is only a date.
-    let when = session.closed_at.as_deref().map(|at| {
-        let (ago, time) = (fmt::ago(at), fmt::date_time(at));
-        let text = if ago == fmt::date(at) {
-            time
-        } else {
-            format!("{ago} · {time}")
-        };
-        // Broken only between the two, not inside a date.
-        text.replace(' ', "\u{a0}").replace("\u{a0}·\u{a0}", " · ")
-    });
+    }));
+    let said = move |how: Opened| match (how, reason) {
+        (Opened::Here, _) => tr("What was done while it was closed will not reach the memory"),
+        (Opened::Elsewhere, Reason::Checking) => tr("The check is done"),
+        (Opened::Elsewhere, _) => tr("It reads the memory again, and its work is recorded"),
+    };
+    let label_color = if reason == Reason::Unknown {
+        "color: #9A9BA1"
+    } else {
+        "color: #C9CACE"
+    };
+
+    let when = session.closed_at.as_deref().map(closed_when);
+    let exact = session.closed_at.as_deref().map(fmt::date_time);
     let project = session
         .project
         .filter(|p| !p.is_empty())
         .map(|p| fmt::project(&p));
     let named = session.title.filter(|t| !t.trim().is_empty());
-    let has_name = named.is_some();
-    let name = named.clone().unwrap_or_else(|| session.id.clone());
-    let button_name = tf("Open again: {name}", &[("name", name)]);
+    let whole = named.clone();
+    let name = StoredValue::new(named.clone().unwrap_or_else(|| unnamed(&session.id)));
+    let can_open = move || opened.get().is_none() && !asking.get() && !busy.get();
+    let enter = move |_| page.over.set(Some(id.get_value()));
 
     view! {
-        <div
-            style="display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: 0 12px; padding: 12px 0; border-top: 1px solid #232428"
-            on:keydown=move |ev| {
-                if ev.key() == "Escape" && asking.get_untracked() && !busy.get_untracked() {
-                    ev.stop_propagation();
-                    close();
-                }
-            }
-        >
-            <span class="mono" aria-hidden="true" style=move || format!("text-align: center; color: {}", if opened.get().is_some() { GREEN } else { color })>
-                {move || if opened.get().is_some() { "●" } else { mark }}
-            </span>
-            <div style="min-width: 0; display: flex; flex-direction: column">
-                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px">
-                    <div style="flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 4px">
-                        {match named {
-                            Some(title) => view! {
-                                <button type="button" class="nm" title=tr("Show what is recorded of it") on:click=move |_| shared.session.set(Some(id.get_value())) style="align-self: flex-start; max-width: 100%; text-align: start; font-weight: 500">
-                                    <span dir="auto" style="min-width: 0; overflow-wrap: anywhere">{title}</span>
-                                </button>
-                            }.into_any(),
-                            None => view! { <bdi class="mono" dir="ltr" style="align-self: flex-start; max-width: 100%; font-size: 12px; overflow-wrap: anywhere">{session.id.clone()}</bdi> }.into_any(),
-                        }}
-                        <span class="t2">
-                            <span style=move || format!("color: {}", if opened.get().is_some() { "#9A9BA1" } else { color })>
-                                {move || if checking && opened.get().is_some() { tr("The check is done") } else { label }}
-                            </span>
-                            {when.map(|when| format!(" · {when}"))}
-                        </span>
-                        {place.map(|place| view! { <bdi class="mono t2" dir="ltr" style=CHIP>{place}</bdi> })}
-                        {move || detail.filter(|_| opened.get().is_none()).map(|detail| view! { <span class="t2" style="font-size: 12px">{detail}</span> })}
-                        {has_name.then(|| view! {
-                            <span class="t3" style="font-size: 12px; overflow-wrap: anywhere">
-                                {project.map(|p| view! { <bdi>{p}</bdi>" · " })}
-                                <bdi class="mono" dir="ltr">{session.id.clone()}</bdi>
-                            </span>
-                        })}
-                    </div>
-                    <Show when=move || !checking && opened.get().is_none()>
-                        <button
-                            type="button"
-                            class="btn"
-                            node_ref=trigger
-                            aria-label={
-                                let name = button_name.clone();
-                                move || (!asking.get()).then(|| name.clone())
-                            }
-                            aria-expanded=move || asking.get().to_string()
-                            disabled=move || busy.get()
-                            on:click=move |_| if asking.get_untracked() { close() } else { asking.set(true) }
-                        >
-                            {move || if asking.get() { tr("Cancel") } else { tr("Open again") }}
+        <li class="sx-row" on:mouseenter=enter on:mouseleave=move |_| page.over.set(None)>
+            <div class="sx-what">
+                {match named {
+                    Some(title) => view! {
+                        <button type="button" class="nm sx-title" title=whole on:click=move |_| shared.session.set(Some(id.get_value()))>
+                            <span dir="auto">{title}</span>
                         </button>
+                    }.into_any(),
+                    None => view! { <span class="sx-title" title=session.id.clone()><bdi>{name.get_value()}</bdi></span> }.into_any(),
+                }}
+                <span class="sx-meta">
+                    {project.map(|p| view! { <bdi>{p}</bdi><span aria-hidden="true">"·"</span> })}
+                    {when.map(|when| view! { <span title=exact>{when}</span> })}
+                </span>
+            </div>
+            <div class="sx-why">
+                <span class:sx-spin=move || reason == Reason::Checking && opened.get().is_none() style="display: flex; padding: 2px 0">
+                    {move || if opened.get().is_some() { mark(CHECK_MARK, 16, GREEN) } else { mark(reason.icon(), 16, reason.color()) }}
+                </span>
+                <div class="sx-whyt" node_ref=told tabindex="-1" aria-live="polite">
+                    {move || match opened.get() {
+                        Some(how) => view! {
+                            <span>{tr("Open again")}</span>
+                            <span class="sx-note">{said(how)}</span>
+                        }.into_any(),
+                        None => view! {
+                            <span style=label_color>{label}</span>
+                            {place.get_value().map(|text| view! { <Place text=text/> })}
+                            {detail.map(|detail| view! { <span class="sx-note">{detail}</span> })}
+                        }.into_any(),
+                    }}
+                </div>
+            </div>
+            {(reason != Reason::Checking).then(|| view! {
+                <div class="sx-act" hidden=move || !can_open() && !busy.get()>
+                    <button
+                        type="button"
+                        class="btn"
+                        node_ref=trigger
+                        hidden=move || !can_open()
+                        aria-label=move || {
+                            let what = if failed.with(Option::is_some) { tr("Try again") } else { tr("Open session") };
+                            format!("{what}: {}", name.get_value())
+                        }
+                        on:click=ask
+                    >
+                        {move || if failed.with(Option::is_some) { tr("Try again") } else { tr("Open session") }}
+                    </button>
+                    <Show when=move || busy.get()>
+                        <span class="sx-busy" role="status"><span class="sx-ring" aria-hidden="true"></span>{tr("Opening…")}</span>
                     </Show>
                 </div>
-                <Show when=move || opened.get().is_some()>
-                    <span node_ref=result role="status" tabindex="-1" style="margin-top: 10px; padding: 10px 14px; border-radius: 10px; background: #0E0F11; outline: 0">
-                        {move || if opened.get() == Some(Opened::Here) {
-                            tr("Opened. It reads this memory again, and its work is recorded from now on. What it did while closed was not added")
-                        } else {
-                            tr("Open again. It reads this memory, and its work is recorded")
-                        }}
+            })}
+            <Show when=move || asking.get() && opened.get().is_none()>
+                <div
+                    class="sx-panel"
+                    role="group"
+                    aria-label=tr("Open session")
+                    tabindex="-1"
+                    node_ref=panel
+                    on:keydown=move |ev| {
+                        if ev.key() == "Escape" {
+                            ev.stop_propagation();
+                            close();
+                        }
+                    }
+                >
+                    <p class="sx-ptext">
+                        <b>{tr("Open it?")}</b>" "{meaning}
+                        <span class="sx-note" style="display: block">{tr("What was done while it was closed will not reach the memory")}</span>
+                    </p>
+                    <span class="sx-pbtns">
+                        <button type="button" class="btn sx-main" on:click=open>{tr("Open")}</button>
+                        <button type="button" class="btn" on:click=move |_| close()>{tr("Cancel")}</button>
                     </span>
-                </Show>
-                <Show when=move || asking.get() && opened.get().is_none()>
-                    <div role="group" aria-label=tr("Open this session again?") style="display: flex; flex-direction: column; gap: 10px; margin-top: 12px; padding: 14px; border-radius: 10px; background: #0E0F11">
-                        <span>{tr("Open this session again?")}</span>
-                        <span style="display: flex; flex-direction: column; gap: 4px">
-                            {[tr("It can read this memory again"), recorded, tr("What it did while closed is not added")]
-                                .into_iter()
-                                .map(|line| view! {
-                                    <span class="t2" style="display: grid; grid-template-columns: 16px minmax(0, 1fr); font-size: 12px">
-                                        <span class="t3 mono" aria-hidden="true">"●"</span>
-                                        <span>{line}</span>
-                                    </span>
-                                })
-                                .collect_view()}
-                        </span>
-                        {move || failed.get().map(|why| view! { <span role="alert" style=format!("font-size: 12px; color: {RED}")>{why}</span> })}
-                        <div style="display: flex; flex-wrap: wrap; gap: 8px">
-                            // Not `disabled`, which would drop the focus from it.
-                            <button type="button" class="btn" aria-disabled=move || busy.get().to_string() on:click=open style=move || format!("background: #F2F2F3; color: #0E0F11{}", if busy.get() { "; opacity: .5; cursor: default" } else { "" })>
-                                {move || if busy.get() { tr("Opening…") } else { tr("Open again") }}
-                            </button>
-                            <button type="button" class="btn" disabled=move || busy.get() on:click=move |_| close()>{tr("Cancel")}</button>
-                        </div>
-                    </div>
-                </Show>
-            </div>
-        </div>
+                </div>
+            </Show>
+            {move || failed.get().filter(|_| opened.get().is_none()).map(|why| view! { <p class="sx-fail" role="alert">{why}</p> })}
+        </li>
     }
 }
 
@@ -565,7 +885,8 @@ fn Rules(info: RwSignal<ClosedSessions>) -> impl IntoView {
     let shared = ctx();
     let paths = Memo::new(move |_| info.with(|i| i.deny_paths.clone()));
     let remotes = Memo::new(move |_| info.with(|i| i.deny_remotes.clone()));
-    // Only names the file to edit; without it the sentence is enough.
+    // Which file that is, for the one who asks.
+    let named = RwSignal::new(false);
     let about = LocalResource::new(|| async { api::get::<api::About>("/api/about").await });
     let config = move || {
         about.get().and_then(Result::ok).map(|about| {
@@ -578,46 +899,72 @@ fn Rules(info: RwSignal<ClosedSessions>) -> impl IntoView {
         })
     };
     view! {
-        <section class="card" style="padding: 0 20px 20px; display: flex; flex-direction: column; gap: 20px">
-            <div style="display: flex; flex-direction: column; gap: 2px; padding-top: 16px">
-                <h2 class="t3 mono" style="margin: 0; font-size: 12px; line-height: 20px; font-weight: 400">{tr("[ WHAT IS CLOSED ]")}</h2>
-                <span class="t2" style="font-size: 12px">{tr("Nothing from these folders and repositories gets into this memory. A session that touches one is closed")}</span>
-            </div>
-            <div style="display: flex; flex-direction: column; gap: 8px">
-                <h3 style="margin: 0; font-size: 13px; line-height: 20px; font-weight: 500">{tr("Folders")}</h3>
-                <RuleList rules=paths none="No folder is closed"/>
-                <span class="t3" style="font-size: 12px; overflow-wrap: anywhere">
-                    {tr("Folders are changed only by hand, in the deny_paths lines of this space’s config file")}
-                    {move || config().map(|path| view! { <bdi class="mono t2" dir="ltr" style="display: block; width: fit-content; max-width: 100%">{path}</bdi> })}
-                </span>
-            </div>
-            <div style="display: flex; flex-direction: column; gap: 8px">
-                <div style="display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px">
-                    <h3 style="margin: 0; font-size: 13px; line-height: 20px; font-weight: 500">{tr("Repositories")}</h3>
-                    <button type="button" class="t2" on:click=move |_| shared.go(Screen::Settings) style="font-size: 12px">{tr("Change in Settings →")}</button>
+        <section class="card sx-card">
+            <h2 class="sx-h2">{tr("Closed off from the memory")}</h2>
+            <div class="sx-two">
+                <div class="sx-col">
+                    <div class="sx-chd">
+                        <h3 class="t2">{tr("Folders")}</h3>
+                        <button type="button" class="sx-where" aria-expanded=move || named.get().to_string() on:click=move |_| named.update(|n| *n = !*n)>
+                            {tr("Edited in the settings file")}
+                        </button>
+                    </div>
+                    {move || named.get().then(config).flatten().map(|path| view! {
+                        <bdi dir="ltr" class="sx-file mono">{path}</bdi>
+                    })}
+                    <RuleList info=info rules=paths key="deny_paths" none="No folder is closed"/>
                 </div>
-                <RuleList rules=remotes none="No repository is closed"/>
+                <div class="sx-col">
+                    <div class="sx-chd">
+                        <h3 class="t2">{tr("Repositories")}</h3>
+                        <button type="button" class="sx-link" on:click=move |_| shared.go(Screen::Settings)>{tr("Change in Settings →")}</button>
+                    </div>
+                    <RuleList info=info rules=remotes key="deny_remotes" none="No repository is closed"/>
+                </div>
             </div>
         </section>
     }
 }
 
+/// The rules of one kind, each with the number of sessions it closed.
 #[component]
-fn RuleList(rules: Memo<Vec<String>>, none: &'static str) -> impl IntoView {
+fn RuleList(
+    info: RwSignal<ClosedSessions>,
+    rules: Memo<Vec<String>>,
+    key: &'static str,
+    none: &'static str,
+) -> impl IntoView {
+    let count = move |rule: &str| {
+        info.with(|i| {
+            let mark = format!("{key} = {rule}");
+            let n = i
+                .sessions
+                .iter()
+                .filter(|s| s.rule.as_deref() == Some(mark.as_str()))
+                .count() as u64;
+            if n == 0 {
+                None
+            } else if unlisted(i) > 0 {
+                Some(tf("{n} of those shown", &[("n", n.to_string())]))
+            } else {
+                Some(tn("{n} session|{n} sessions", n))
+            }
+        })
+    };
     view! {
         <Show
             when=move || rules.with(|r| !r.is_empty())
-            fallback=move || view! { <span class="t2" style="padding: 10px 14px; border-radius: 10px; background: #0E0F11">{tr(none)}</span> }
+            fallback=move || view! { <span class="t3">{tr(none)}</span> }
         >
-            <ul style=format!("{RULE_LIST}; margin: 0; padding: 0; list-style: none")>
-                {move || rules.get().into_iter().enumerate().map(|(at, rule)| view! {
-                    <li style=format!("display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px;{}", if at > 0 { " border-top: 1px solid #1E1F23" } else { "" })>
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#85868C" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" style="flex: none; margin-top: 3px">
-                            <circle cx="12" cy="12" r="9"/>
-                            <path d="M5.6 5.6l12.8 12.8"/>
-                        </svg>
-                        <bdi class="mono" dir="ltr" style="min-width: 0; font-size: 12px; overflow-wrap: anywhere">{rule}</bdi>
-                    </li>
+            <ul>
+                {move || rules.get().into_iter().map(|rule| {
+                    let text = rule.clone();
+                    view! {
+                        <li class="sx-k">
+                            <Place text=text/>
+                            <span class="sx-kn">{move || count(&rule)}</span>
+                        </li>
+                    }
                 }).collect_view()}
             </ul>
         </Show>
