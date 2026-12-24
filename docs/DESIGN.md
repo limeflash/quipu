@@ -647,6 +647,29 @@ No hook ever returns a blocking decision, and a failing hook exits 0 silently (C
 
 Last, and thin: a status surface that reads `quipu status --json` (records today, last sync, parked batches, unhealthy backends). It adds no logic of its own. Not part of the first version.
 
+### 10.5 Telegram: opening a closed session from a phone (2026-12-24)
+
+The owner asked for it: a session closed by accident (§1.2) stays closed until they are back at the computer. A bot of their own tells them and lets them open that one session. It can do nothing else: no record, search or setting is reachable through it.
+
+**What is trusted.** Telegram reads what a bot sends and receives; there is no end-to-end encryption with bots. So a message holds the computer's name, the time, the first 8 characters of the session's id and the kind of reason, never a path, a rule, a project or text of the work. Whoever holds the owner's unlocked phone can open a closed session; that is said on the page.
+
+**The process.** `quipu telegram --space <name>`, one per space by an operating system lock (`state/telegram/lock`), started detached by a hook that closed a session, by `quipu context`, and by `quipu ui`; it ends when no bot is connected. It asks Telegram (`getUpdates`, a request held open for 50 s) through the system `curl`, so nothing listens and no port is opened. A hook never waits for it or for the network: it writes `state/telegram/queue/<mark>` and starts the process. Not reachable: tried again after 5 s, doubling up to 5 minutes.
+
+**The key** is in `telegram.json` of the space, its owner's alone, like the model keys (§7.3). It goes to `curl` in a config on stdin, never as an argument, is cut out of every error, and no answer of the page's API, `mem_*` or `status` holds it. An agent that runs as the owner could read the file, as it could any other of theirs. With it the agent can write as the bot, but not press a button as the owner: who pressed comes from Telegram.
+
+**Connecting.**
+1. The page sends the key; `getMe` checks it. A bot with a webhook, or whose short description has the mark of another Quipu (`Quipu <8 hex of a random number>`), is refused as used: two computers asking for one bot's messages would take each other's answers.
+2. The page shows a code: 6 characters of an alphabet without look-alikes, from the system's generator, for 10 minutes and one use. The bot takes it in a private chat only; 20 wrong ones end it.
+3. The page shows who sent it, and the owner says that it was they. Only then is the numeric account id kept, and it alone is compared later: names and usernames can change hands.
+
+**What a message may do.** Any update whose sender is not that id, or whose chat is not the private one with them, is dropped without an answer. A button carries a random 64-bit number and one letter. The number stands for one closing: the session, the time of its mark, the message. It is spent by the first decision and dies after 12 hours. "Open" asks once more; "Yes" opens only if the mark is still the one the message was about, by the same `hook::reopen` as the page. A session opened and closed again since needs its own message. There is no "open all".
+
+**What is told.** Sessions closed for good and checks that were never finished; not one whose own folder is refused (it was started there on purpose), and not marks older than the connection. Closings within 20 s of each other go in one message, 10 at most, with a button each. `/status`, `/pause` (8 hours) and `/help` are the only commands. Language: the owner's in Telegram, if the page has it, else English.
+
+**Kept:** the last 50 decisions (session, opened or kept, when) in `state/telegram/decisions`. Disconnecting deletes the key, the account and the open questions, and takes the mark off the bot.
+
+**Rejected:** a web address Telegram would call (a port or a server of ours); a key in the login Keychain (§7.3); deciding for any session by id typed in the chat, or reading records there (a stolen phone would then be a stolen memory).
+
 ---
 
 ## 11. Decisions the owner has to make
