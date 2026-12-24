@@ -445,6 +445,15 @@ pub const TABLE: &[(&str, &str)] = &[
     ("closed yesterday at {time}", "昨日 {time} に閉じられました"),
     ("closed on {date}", "{date} に閉じられました"),
     ("Session {id}", "セッション {id}"),
+    ("Started by a program", "プログラムが開始"),
+    (
+        "{n} session started by a program|{n} sessions started by programs",
+        "プログラムが開始したセッション {n} 件",
+    ),
+    (
+        "Nobody asked anything in them, so they can stay closed",
+        "誰も質問していないため、閉じたままで問題ありません",
+    ),
     (
         "Could not open it. Quipu did not answer, and the session is still closed",
         "開けませんでした。Quipu が応答せず、セッションは閉じたままです",

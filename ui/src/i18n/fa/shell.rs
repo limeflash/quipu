@@ -376,6 +376,15 @@ pub const TABLE: &[(&str, &str)] = &[
     ("closed yesterday at {time}", "دیروز {time} بسته شد"),
     ("closed on {date}", "{date} بسته شد"),
     ("Session {id}", "نشست {id}"),
+    ("Started by a program", "آغازشده توسط یک برنامه"),
+    (
+        "{n} session started by a program|{n} sessions started by programs",
+        "{n} نشست را برنامه‌ها آغاز کرده‌اند",
+    ),
+    (
+        "Nobody asked anything in them, so they can stay closed",
+        "کسی در آن‌ها چیزی نپرسیده است، می‌توانند بسته بمانند",
+    ),
     (
         "Could not open it. Quipu did not answer, and the session is still closed",
         "باز نشد. Quipu پاسخ نداد و نشست بسته مانده است",

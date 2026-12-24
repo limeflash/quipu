@@ -461,6 +461,15 @@ pub const TABLE: &[(&str, &str)] = &[
     ("closed yesterday at {time}", "закрыта вчера в {time}"),
     ("closed on {date}", "закрыта {date}"),
     ("Session {id}", "Сессия {id}"),
+    ("Started by a program", "Запущена программой"),
+    (
+        "{n} session started by a program|{n} sessions started by programs",
+        "{n} сессия запущена программой|{n} сессии запущены программами|{n} сессий запущено программами",
+    ),
+    (
+        "Nobody asked anything in them, so they can stay closed",
+        "В них никто ничего не спрашивал, можно оставить закрытыми",
+    ),
     (
         "Could not open it. Quipu did not answer, and the session is still closed",
         "Не удалось открыть. Quipu не ответил, сессия осталась закрытой",

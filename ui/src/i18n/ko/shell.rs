@@ -352,6 +352,15 @@ pub const TABLE: &[(&str, &str)] = &[
     ("closed yesterday at {time}", "어제 {time}에 닫힘"),
     ("closed on {date}", "{date}에 닫힘"),
     ("Session {id}", "세션 {id}"),
+    ("Started by a program", "프로그램이 시작함"),
+    (
+        "{n} session started by a program|{n} sessions started by programs",
+        "프로그램이 시작한 세션 {n}개",
+    ),
+    (
+        "Nobody asked anything in them, so they can stay closed",
+        "아무도 질문하지 않았으므로 닫힌 채로 두어도 됩니다",
+    ),
     (
         "Could not open it. Quipu did not answer, and the session is still closed",
         "열지 못했습니다. Quipu가 응답하지 않았고 세션은 아직 닫혀 있습니다",
