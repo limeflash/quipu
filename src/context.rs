@@ -342,7 +342,7 @@ fn block_for(space_dir: &Path, name: &str, payload: &Value) -> Option<String> {
     let config = space::read_config(space_dir).ok()?;
     let session = payload.str_at("session_id").unwrap_or("");
     if project::fenced(cwd, &config.deny_remotes, &config.deny_paths)
-        || crate::hook::session_denied(space_dir, session, &config)
+        || crate::hook::session_closed(space_dir, session, &config)
     {
         return None;
     }

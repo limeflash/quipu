@@ -1693,12 +1693,25 @@ pub fn start_own_command(name: &str, space: &str) {
     if std::env::var_os(space::NO_AUTODRAIN_ENV).is_some() {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(mut command) = own_command(&[name, "--space", space, "--quiet"]) else {
         return;
     };
-    let mut command = std::process::Command::new(exe);
+    // Reaped from a thread of its own: a long-running server (the MCP one
+    // starts a drain every minute) would otherwise keep every finished one
+    // as a zombie until it exits. A short-lived caller simply exits first.
+    if let Ok(mut child) = command.spawn() {
+        let _ = std::thread::Builder::new()
+            .name("reap".into())
+            .spawn(move || child.wait());
+    }
+}
+
+/// This program with `args`, set to run on after the caller has ended, with
+/// no input, output or console of the caller's.
+pub fn own_command(args: &[&str]) -> Option<std::process::Command> {
+    let mut command = std::process::Command::new(std::env::current_exe().ok()?);
     command
-        .args([name, "--space", space, "--quiet"])
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -1718,14 +1731,7 @@ pub fn start_own_command(name: &str, space: &str) {
         // and the drain is not tied to the agent's console.
         command.creation_flags(0x0800_0000 | 0x0000_0200);
     }
-    // Reaped from a thread of its own: a long-running server (the MCP one
-    // starts a drain every minute) would otherwise keep every finished one
-    // as a zombie until it exits. A short-lived caller simply exits first.
-    if let Ok(mut child) = command.spawn() {
-        let _ = std::thread::Builder::new()
-            .name("reap".into())
-            .spawn(move || child.wait());
-    }
+    Some(command)
 }
 
 /// Marks this process's standard handles as not inheritable.

@@ -113,6 +113,7 @@ Also:
 
 - **History, not overwrites.** Records are versioned: `quipu history` lists every version, `quipu restore` brings one back, `quipu forget` takes a record out of every answer on every machine.
 - **Work and personal apart by construction.** A *space* is its own directory, key, store and model chain. A process opens exactly one, and every command takes `--space` with no default. Deny lists (`deny_remotes`, `deny_paths`) drop events from repositories that must not be there, before disk.
+- **Closed sessions.** A session that names a refused folder or repository is closed: it gets nothing from the memory and is not recorded, whatever it does next. `quipu status` lists closed sessions with the time and the rule. A call that could not be checked in time closes its session only until a process of its own has checked it, seconds as a rule. A new session has the memory at once; to open a closed one, its owner presses *Open session* on the Security page, or runs `quipu reopen --space <name> <session>` in a terminal.
 - **Zero crates in the memory.** Storage, index, full-text search, JSON, the MCP server and the HTTP server behind the page are written here on `std`. HTTPS goes through the system `curl`.
 - **No cryptography written here.** Encryption and key storage are the OS's: CommonCrypto and the Keychain on macOS, BCrypt (CNG) and DPAPI on Windows, called through `extern`.
 - **macOS and Windows are both first-class.** A test that passes on only one of them is a bug.

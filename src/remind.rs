@@ -260,7 +260,7 @@ fn remind_for(dir: &Path, config: &space::Config, payload: &Value) -> Option<Str
     let cwd = Path::new(payload.str_at("cwd")?);
     let session = payload.str_at("session_id").unwrap_or("");
     if project::fenced(cwd, &config.deny_remotes, &config.deny_paths)
-        || crate::hook::session_denied(dir, session, config)
+        || crate::hook::session_closed(dir, session, config)
     {
         return None;
     }
