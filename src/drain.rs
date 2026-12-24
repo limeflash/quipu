@@ -288,7 +288,8 @@ fn command_dir(command: &str, cwd: &Path) -> Option<PathBuf> {
             }
         }
     }
-    let dir = PathBuf::from(found.filter(|d| !d.is_empty() && d != "-" && d != "~")?);
+    let dir = found.filter(|d| !d.is_empty() && d != "-" && d != "~")?;
+    let dir = PathBuf::from(project::from_bash(&dir).unwrap_or(dir));
     Some(if dir.is_absolute() {
         dir
     } else {
@@ -1988,6 +1989,17 @@ mod tests {
             // cmd's form; a slash so that the case holds on every OS.
             "cd /d ../there & git add .".to_string(),
         ] {
+            assert_eq!(
+                project_of(&event(Kind::Change, &command), 7),
+                "github.com/acme/there",
+                "{command}"
+            );
+        }
+        // Git Bash writes `C:\there` as `/c/there`.
+        if cfg!(windows) {
+            let path = there.to_string_lossy();
+            let path = path.replacen(':', "", 1).replace('\\', "/");
+            let command = format!("cd /{path} && git commit -m x");
             assert_eq!(
                 project_of(&event(Kind::Change, &command), 7),
                 "github.com/acme/there",

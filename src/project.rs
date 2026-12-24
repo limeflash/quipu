@@ -295,6 +295,23 @@ pub fn normalize_remote(url: &str) -> Option<String> {
     Some(format!("{authority}/{path}").to_lowercase())
 }
 
+/// A path as Git Bash, Cygwin or WSL writes it on Windows (`/c/x`,
+/// `/cygdrive/c/x`, `/mnt/c/x`), the way Windows does: `c:/x`. `None` for any
+/// other, and on a system where `/c/x` is what it says.
+pub fn from_bash(path: &str) -> Option<String> {
+    cfg!(windows).then(|| drive_path(path)).flatten()
+}
+
+fn drive_path(path: &str) -> Option<String> {
+    let rest = ["/cygdrive/", "/mnt/", "/"]
+        .iter()
+        .find_map(|root| path.strip_prefix(root))?;
+    let drive = rest.chars().next().filter(char::is_ascii_alphabetic)?;
+    let rest = &rest[1..];
+    (rest.is_empty() || rest.starts_with(['/', '\\']))
+        .then(|| format!("{drive}:/{}", rest.trim_start_matches(['/', '\\'])))
+}
+
 /// Whether `dir` is refused by the space, by its repository's remotes or by
 /// the folder it is in.
 pub fn fenced(dir: &Path, remotes: &[String], paths: &[String]) -> bool {
@@ -420,6 +437,33 @@ pub fn matches(pattern: &str, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drive_is_read_in_every_shells_spelling() {
+        for (word, path) in [
+            ("/c/code/acme", "c:/code/acme"),
+            ("/G/code/*/", "G:/code/*/"),
+            ("/cygdrive/c/code", "c:/code"),
+            ("/mnt/c/code", "c:/code"),
+            ("/c", "c:/"),
+            ("/c/", "c:/"),
+        ] {
+            assert_eq!(drive_path(word).as_deref(), Some(path), "{word}");
+        }
+        for word in [
+            "",
+            "/",
+            "/usr/bin",
+            "/mnt/data",
+            "//c/share",
+            "c/code",
+            "C:/code",
+            "/o:n",
+            "/é/x",
+        ] {
+            assert_eq!(drive_path(word), None, "{word}");
+        }
+    }
 
     #[test]
     fn remotes_normalize_to_one_key() {
