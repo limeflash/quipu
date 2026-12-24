@@ -75,7 +75,7 @@ const BOOT_SCRIPT: &str = "boot.js";
 const REDACT_PATH: &str = "/api/redact";
 const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
-const CLOSED_SHOWN: usize = 50;
+const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
 const POSTED: [&str; 21] = [
     REOPEN_PATH,

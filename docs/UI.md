@@ -167,10 +167,13 @@ The owner's requirement (2026-11-23): choose the model, connect subscriptions, a
 
 #### 9a. Security
 
-- Closed sessions first, newest first: what each did last (its id when nothing is recorded of it), why it was closed (with the rule, when known) and when, and a button that opens it again after asking once. The question says that the session reads the memory again, that its further work is recorded with what it remembers from the closed place, and that what it did while closed is not added. The row stays and says that it is open.
+- The number of closed sessions, a square for each, and how many there are of each reason: being checked, touched something closed, not checked, reason unknown. The server names the 50 newest and only counts the rest, so the rest are a group of their own ("older, not shown") and not a guess at their reasons.
+- Closed sessions, newest first: what each did last (`Session` and the start of its id when nothing is recorded of it), its project, when it was closed and why, with the rule. A long path keeps its last part in sight; "Show all" gives the whole of it.
+- "Open session" asks once, in the row: the session reads the memory again, its further work is recorded with what it remembers from the closed place, and what it did while closed is not added. The row stays and says that it is open. A failure is said in the row, and the button becomes "Try again".
 - One that is still being checked has no button: it opens by itself, and the list is asked for again every 5 seconds while there is one.
-- Those an older version closed without a reason are a group of their own under the rest, folded while there is anything above it.
-- What is closed: the folders (`deny_paths`) and the repositories (`deny_remotes`), apart and read only. Repositories are changed in Settings, folders by hand in the space's `config`, whose path is shown.
+- Those an older version closed without a reason are one line under the rest, folded; up to 8 of them are shown at once when there is nothing else.
+- What is closed off: the folders (`deny_paths`) and the repositories (`deny_remotes`) side by side, read only, each with the number of sessions it closed ("of those shown" when the list is cut). Repositories are changed in Settings, folders by hand in the space's `config`: "Edited in the settings file" shows its path.
+- Loading, a page that did not load (with "Try again"), no closed sessions, and nothing closed off each have a state of their own. The layout follows the width of the page's own column: one column up to 640 px.
 
 #### 10. Settings
 
