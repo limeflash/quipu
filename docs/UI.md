@@ -174,6 +174,12 @@ The owner's requirement (2026-11-23): choose the model, connect subscriptions, a
 - Those an older version closed without a reason are one line under the rest, folded; up to 8 of them are shown at once when there is nothing else.
 - What is closed off: the folders (`deny_paths`) and the repositories (`deny_remotes`) side by side, read only, each with the number of sessions it closed ("of those shown" when the list is cut). Repositories are changed in Settings, folders by hand in the space's `config`: "Edited in the settings file" shows its path.
 - Loading, a page that did not load (with "Try again"), no closed sessions, and nothing closed off each have a state of their own. The layout follows the width of the page's own column: one column up to 640 px.
+- Telegram (DESIGN.md §10.5), under the rest, with requests and failures of its own: when `/api/telegram` does not answer, the card says so and the page works.
+  - Not connected: what it is for, a picture of a message, "Connect". It says that paths, project names and text never go to Telegram, and that whoever holds the unlocked phone can open a closed session.
+  - Three steps, each with "Stop", which disconnects: the bot's key; the code to send to the bot, with its time; who sent it, and "Is this you?". The third comes by itself, so it takes neither the focus to "Yes" nor a click made within 0.6 s of it. The sender's name is a stranger's: shown as text, on one line, 48 characters, without characters that hide or turn text.
+  - The key leaves its field before the answer comes and is not shown again, whatever the answer is. It is in no signal of the page, no address and no storage of the browser.
+  - Connected: the bot, the account, the computer, the last contact, a switch for the messages, the last five decisions from the phone, a test message, and "Disconnect", which asks once. No connection, a bot another computer uses, and a key Telegram no longer accepts are three different texts; for the last two it offers to disconnect.
+  - The state is asked for every 2 seconds during the steps, every 15 once connected, and never without a bot. While it waits for the code, it also says when Telegram cannot be reached. A new decision asks for the closed sessions again.
 
 #### 10. Settings
 

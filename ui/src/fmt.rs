@@ -86,6 +86,33 @@ pub fn date(iso: &str) -> String {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Day {
+    Today,
+    Yesterday,
+    Other,
+}
+
+/// Which day a time is on, in the viewer's zone.
+pub fn day_of(iso: &str) -> Day {
+    let Some(ms) = millis(iso) else {
+        return Day::Other;
+    };
+    let day = |d: &js_sys::Date| (d.get_full_year(), d.get_month(), d.get_date());
+    let then = day(&js_sys::Date::new(&ms.into()));
+    // From noon, so that a day of 23 or 25 hours is still one day.
+    let noon = js_sys::Date::new_0();
+    noon.set_hours(12);
+    let before = js_sys::Date::new(&(noon.get_time() - 86_400_000.0).into());
+    if then == day(&noon) {
+        Day::Today
+    } else if then == day(&before) {
+        Day::Yesterday
+    } else {
+        Day::Other
+    }
+}
+
 /// Whether a record's last day (`YYYY-MM-DD`) is before the viewer's today.
 pub fn ended(until: &str) -> bool {
     let d = js_sys::Date::new_0();

@@ -2,12 +2,14 @@
 //! folder or repository, each with a button that gives the memory back, and
 //! below them what is closed. Folders and repositories are only shown here:
 //! repositories are changed in Settings, folders in the space's config file.
+//! Under both is the bot that opens a session from the phone (`telegram.rs`).
 
 use std::time::Duration;
 
 use leptos::prelude::*;
 use serde_json::{Value, json};
 
+use super::telegram::Telegram;
 use crate::api::{self, ClosedSession, ClosedSessions, Failure};
 use crate::app::{Screen, ctx};
 use crate::fmt;
@@ -23,10 +25,10 @@ const LONG_PLACE: usize = 40;
 /// Squares drawn for the sessions the answer only counts.
 const MAX_UNLISTED: u64 = 200;
 
-const RED: &str = "#FF6B6B";
-const ORANGE: &str = "#FF8A3D";
-const GREY: &str = "#85868C";
-const GREEN: &str = "#3DDC6E";
+pub(super) const RED: &str = "#FF6B6B";
+pub(super) const ORANGE: &str = "#FF8A3D";
+pub(super) const GREY: &str = "#85868C";
+pub(super) const GREEN: &str = "#3DDC6E";
 
 /// How a session came to be open again while the page was looking.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -185,8 +187,9 @@ const REASONS: [Reason; 4] = [
     Reason::Unknown,
 ];
 
-const CHECK_MARK: &str = "M5 12.5l4.5 4.5L19 7";
-const ALERT_MARK: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7.5v5.5M12 16.4v.1";
+pub(super) const CHECK_MARK: &str = "M5 12.5l4.5 4.5L19 7";
+pub(super) const ALERT_MARK: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7.5v5.5M12 16.4v.1";
+pub(super) const WARN_MARK: &str = "M12 4L2.8 20h18.4zM12 10v4.5M12 17.4v.1";
 const MORE_MARK: &str = "M5 5h14v14H5z";
 
 impl Reason {
@@ -203,7 +206,7 @@ impl Reason {
         match self {
             Reason::Checking => "M12 3a9 9 0 1 0 9 9",
             Reason::Refused => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM5.7 5.7l12.6 12.6",
-            Reason::Unfinished => "M12 4L2.8 20h18.4zM12 10v4.5M12 17.4v.1",
+            Reason::Unfinished => WARN_MARK,
             Reason::Unknown => {
                 "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.4 9.4a2.7 2.7 0 1 1 3.9 2.4c-.9.5-1.3 1-1.3 1.9M12 16.8v.1"
             }
@@ -240,7 +243,7 @@ impl Reason {
     }
 }
 
-fn mark(path: &'static str, size: u32, color: &'static str) -> impl IntoView {
+pub(super) fn mark(path: &'static str, size: u32, color: &'static str) -> impl IntoView {
     view! {
         <svg width=size height=size viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style=format!("flex: none; color: {color}")>
             <path d=path/>
@@ -274,6 +277,10 @@ pub fn Security() -> impl IntoView {
         }
     });
 
+    let answered = Memo::new(move |before: Option<&bool>| {
+        before == Some(&true) || page.load.with(Option::is_some)
+    });
+
     view! {
         <div class="sx">
             <section class="card sx-card" aria-busy=move || page.load.with(Option::is_none).to_string()>
@@ -289,6 +296,11 @@ pub fn Security() -> impl IntoView {
             </section>
             <Show when=move || matches!(page.load.get(), Some(Ok(())))>
                 <Rules info=page.info/>
+            </Show>
+            // Its own requests and failures. It waits for the first answer only
+            // to not be pushed down by the blocks above it.
+            <Show when=move || answered.get()>
+                <Telegram decided=move |()| page.ask()/>
             </Show>
         </div>
     }
@@ -612,23 +624,14 @@ fn Place(text: String) -> impl IntoView {
 /// `closed today at 13:24`, `closed yesterday at 18:07`, `closed on 21 Nov`,
 /// in the viewer's zone.
 fn closed_when(iso: &str) -> String {
-    let Some(ms) = fmt::millis(iso) else {
-        return String::new();
-    };
-    let day = |d: &js_sys::Date| (d.get_full_year(), d.get_month(), d.get_date());
-    let then = day(&js_sys::Date::new(&ms.into()));
-    let noon = js_sys::Date::new_0();
-    noon.set_hours(12);
-    let before = js_sys::Date::new(&(noon.get_time() - 86_400_000.0).into());
-    if then == day(&noon) {
-        tf("closed today at {time}", &[("time", fmt::clock(iso))])
-    } else if then == day(&before) {
-        tf("closed yesterday at {time}", &[("time", fmt::clock(iso))])
-    } else {
-        tf(
+    match fmt::day_of(iso) {
+        _ if fmt::millis(iso).is_none() => String::new(),
+        fmt::Day::Today => tf("closed today at {time}", &[("time", fmt::clock(iso))]),
+        fmt::Day::Yesterday => tf("closed yesterday at {time}", &[("time", fmt::clock(iso))]),
+        fmt::Day::Other => tf(
             "closed on {date}",
             &[("date", fmt::date(iso).replace(' ', "\u{a0}"))],
-        )
+        ),
     }
 }
 

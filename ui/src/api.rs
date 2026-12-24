@@ -499,6 +499,46 @@ pub struct ClosedSession {
     pub title: Option<String>,
 }
 
+/// `/api/telegram`: the bot that tells of closed sessions.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Telegram {
+    /// `off`, `code` (waiting for it), `confirm` (who sent it?) or `on`.
+    pub state: String,
+    /// The bot's username, without the `@`.
+    pub bot: Option<String>,
+    pub code: Option<String>,
+    /// Seconds the code still works for.
+    pub left: Option<u64>,
+    pub expired: bool,
+    /// Who sent the code, and later the owner's account.
+    pub from: Option<TelegramPerson>,
+    pub machine: String,
+    pub last_seen: Option<String>,
+    /// `network`, `used` or `key`.
+    pub trouble: Option<String>,
+    pub notify: bool,
+    /// Newest first, five at most.
+    pub decisions: Vec<TelegramDecision>,
+}
+
+/// As they call themselves: not to be trusted, only shown.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TelegramPerson {
+    pub name: Option<String>,
+    pub username: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TelegramDecision {
+    /// The start of its id.
+    pub session: String,
+    pub opened: bool,
+    pub at: String,
+}
+
 /// `/api/about`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
