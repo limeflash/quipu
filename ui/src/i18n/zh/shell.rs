@@ -445,6 +445,15 @@ pub const TABLE: &[(&str, &str)] = &[
     ("closed yesterday at {time}", "昨天 {time} 关闭"),
     ("closed on {date}", "{date} 关闭"),
     ("Session {id}", "会话 {id}"),
+    ("Started by a program", "由程序启动"),
+    (
+        "{n} session started by a program|{n} sessions started by programs",
+        "{n} 个会话由程序启动",
+    ),
+    (
+        "Nobody asked anything in them, so they can stay closed",
+        "其中没有人提问，可以保持关闭",
+    ),
     (
         "Could not open it. Quipu did not answer, and the session is still closed",
         "未能打开。Quipu 没有响应，会话仍处于关闭状态",

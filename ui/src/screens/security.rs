@@ -54,6 +54,12 @@ impl Row {
         self.session.why != "unknown"
     }
 
+    /// A program's own session, whatever closed it: there is nothing to
+    /// decide about it.
+    fn program(&self) -> bool {
+        self.session.automatic && self.session.why != "checking"
+    }
+
     /// A row is drawn anew only when what it says changes.
     fn key(&self) -> (String, String, Option<String>) {
         (
@@ -384,27 +390,25 @@ fn Closed(page: Page) -> impl IntoView {
     let fresh = Memo::new(move |_| {
         rows.with(|rows| {
             rows.iter()
-                .filter(|r| r.known())
+                .filter(|r| r.known() && !r.program())
                 .cloned()
                 .collect::<Vec<_>>()
         })
     });
-    let old = Memo::new(move |_| {
-        rows.with(|rows| {
-            rows.iter()
-                .filter(|r| !r.known())
-                .cloned()
-                .collect::<Vec<_>>()
+    let some = move |wanted: fn(&Row) -> bool| {
+        Memo::new(move |_| {
+            rows.with(|rows| {
+                rows.iter()
+                    .filter(|r| wanted(r))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
         })
-    });
-    let left = move || old.with(|rows| rows.iter().filter(|r| r.opened.is_none()).count() as u64);
-    // Folded, unless a few of them are all there is.
-    let chosen = RwSignal::new(None::<bool>);
-    let unfolded = Memo::new(move |_| {
-        chosen
-            .get()
-            .unwrap_or_else(|| fresh.with(Vec::is_empty) && old.with(Vec::len) <= FIRST)
-    });
+    };
+    let old = some(|r| !r.known() && !r.program());
+    // Apart, so that a person's few are not lost among a program's many.
+    let programs = some(Row::program);
+    let alone = Memo::new(move |_| fresh.with(Vec::is_empty));
     let unlisted = Memo::new(move |_| page.info.with(unlisted));
     let all = RwSignal::new(false);
     let shown = move || {
@@ -451,31 +455,12 @@ fn Closed(page: Page) -> impl IntoView {
                     </button>
                 </div>
             </Show>
-            <Show when=move || old.with(|rows| !rows.is_empty())>
-                <button
-                    type="button"
-                    class="sx-old"
-                    aria-expanded=move || unfolded.get().to_string()
-                    on:click=move |_| chosen.set(Some(!unfolded.get_untracked()))
-                >
-                    {mark(Reason::Unknown.icon(), 16, GREY)}
-                    <span class="sx-oldt">
-                        <span style="color: #C9CACE">{move || tn("{n} session closed by an older version|{n} sessions closed by an older version", left())}</span>
-                        <span class="t3">{tr("Reason unknown")}</span>
-                    </span>
-                    <span>{move || if unfolded.get() { tr("Hide") } else { tr("Show") }}</span>
-                    <span class="sx-chev" style=move || if unfolded.get() { "transform: rotate(180deg)" } else { "" }>
-                        {mark("M6 9l6 6 6-6", 14, "currentColor")}
-                    </span>
-                </button>
-                <Show when=move || unfolded.get()>
-                    <ul class="sx-list">
-                        <For each=move || old.get() key=Row::key let:row>
-                            <ClosedRow page=page session=row.session/>
-                        </For>
-                    </ul>
-                </Show>
-            </Show>
+            <Folded page=page rows=old alone=alone
+                line="{n} session closed by an older version|{n} sessions closed by an older version"
+                note="Reason unknown"/>
+            <Folded page=page rows=programs alone=alone
+                line="{n} session started by a program|{n} sessions started by programs"
+                note="Nobody asked anything in them, so they can stay closed"/>
             <Show when=move || { unlisted.get() > 0 }>
                 <p class="sx-rest">
                     {move || tn(
@@ -484,6 +469,53 @@ fn Closed(page: Page) -> impl IntoView {
                     )
                     .replace("{shown}", &page.info.with(|i| i.sessions.len()).to_string())}
                 </p>
+            </Show>
+        </Show>
+    }
+}
+
+/// Sessions there is little to say of, under one line. Folded, unless a few
+/// of them are all there is.
+#[component]
+fn Folded(
+    page: Page,
+    rows: Memo<Vec<Row>>,
+    /// No session with a reason is above.
+    alone: Memo<bool>,
+    line: &'static str,
+    note: &'static str,
+) -> impl IntoView {
+    let left = move || rows.with(|rows| rows.iter().filter(|r| r.opened.is_none()).count() as u64);
+    let chosen = RwSignal::new(None::<bool>);
+    let unfolded = Memo::new(move |_| {
+        chosen
+            .get()
+            .unwrap_or_else(|| alone.get() && rows.with(Vec::len) <= FIRST)
+    });
+    view! {
+        <Show when=move || rows.with(|rows| !rows.is_empty())>
+            <button
+                type="button"
+                class="sx-old"
+                aria-expanded=move || unfolded.get().to_string()
+                on:click=move |_| chosen.set(Some(!unfolded.get_untracked()))
+            >
+                {mark(Reason::Unknown.icon(), 16, GREY)}
+                <span class="sx-oldt">
+                    <span style="color: #C9CACE">{move || tn(line, left())}</span>
+                    <span class="t3">{tr(note)}</span>
+                </span>
+                <span>{move || if unfolded.get() { tr("Hide") } else { tr("Show") }}</span>
+                <span class="sx-chev" style=move || if unfolded.get() { "transform: rotate(180deg)" } else { "" }>
+                    {mark("M6 9l6 6 6-6", 14, "currentColor")}
+                </span>
+            </button>
+            <Show when=move || unfolded.get()>
+                <ul class="sx-list">
+                    <For each=move || rows.get() key=Row::key let:row>
+                        <ClosedRow page=page session=row.session/>
+                    </For>
+                </ul>
             </Show>
         </Show>
     }
@@ -640,13 +672,29 @@ fn closed_when(iso: &str) -> String {
     }
 }
 
-/// `Session 8c1e5a90` for one nothing is recorded of.
-fn unnamed(id: &str) -> String {
-    let short = match id.split_once('-') {
+/// The start of an id, as the messages of the bot have it.
+fn short(id: &str) -> &str {
+    match id.split_once('-') {
         Some((first, _)) if id.len() == 36 => first,
         _ => id,
-    };
-    tf("Session {id}", &[("id", short.to_string())])
+    }
+}
+
+/// What a session is told by: the name its agent shows, what the memory has
+/// of it, the first prompt, and only then its number.
+fn told_by(session: &ClosedSession) -> String {
+    [&session.name, &session.title, &session.prompt]
+        .into_iter()
+        .flatten()
+        .find(|t| !t.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| {
+            if session.automatic {
+                tr("Started by a program").to_string()
+            } else {
+                tf("Session {id}", &[("id", short(&session.id).to_string())])
+            }
+        })
 }
 
 /// One session. The button gives way to a panel that says what opening
@@ -786,30 +834,49 @@ fn ClosedRow(page: Page, session: ClosedSession) -> impl IntoView {
 
     let when = session.closed_at.as_deref().map(closed_when);
     let exact = session.closed_at.as_deref().map(fmt::date_time);
+    let name = StoredValue::new(told_by(&session));
+    let number = short(&session.id).to_string();
+    // Its number is not said twice.
+    let number = (!name.with_value(|n| n.contains(&number))).then_some(number);
+    let agent = match session.agent.as_deref() {
+        Some("claude") => Some("Claude Code"),
+        Some("codex") => Some("Codex"),
+        _ => None,
+    };
+    let folder = session.folder.clone().unwrap_or_default();
     let project = session
         .project
         .filter(|p| !p.is_empty())
-        .map(|p| fmt::project(&p));
-    let named = session.title.filter(|t| !t.trim().is_empty());
-    let whole = named.clone();
-    let name = StoredValue::new(named.clone().unwrap_or_else(|| unnamed(&session.id)));
+        .map(|p| fmt::project(&p))
+        .or_else(|| {
+            let last = folder
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next();
+            last.filter(|l| !l.is_empty()).map(str::to_string)
+        });
+    // The memory has something of it to show.
+    let recorded = session.title.is_some_and(|t| !t.trim().is_empty());
     let can_open = move || opened.get().is_none() && !asking.get() && !busy.get();
     let enter = move |_| page.over.set(Some(id.get_value()));
 
     view! {
         <li class="sx-row" on:mouseenter=enter on:mouseleave=move |_| page.over.set(None)>
             <div class="sx-what">
-                {match named {
-                    Some(title) => view! {
-                        <button type="button" class="nm sx-title" title=whole on:click=move |_| shared.session.set(Some(id.get_value()))>
-                            <span dir="auto">{title}</span>
+                {if recorded {
+                    view! {
+                        <button type="button" class="nm sx-title" title=name.get_value() on:click=move |_| shared.session.set(Some(id.get_value()))>
+                            <span dir="auto">{name.get_value()}</span>
                         </button>
-                    }.into_any(),
-                    None => view! { <span class="sx-title" title=session.id.clone()><bdi>{name.get_value()}</bdi></span> }.into_any(),
+                    }.into_any()
+                } else {
+                    view! { <span class="sx-title" title=name.get_value()><bdi>{name.get_value()}</bdi></span> }.into_any()
                 }}
                 <span class="sx-meta">
-                    {project.map(|p| view! { <bdi>{p}</bdi><span aria-hidden="true">"·"</span> })}
+                    {agent.map(|a| view! { <bdi>{a}</bdi><span aria-hidden="true">"·"</span> })}
+                    {project.map(|p| view! { <bdi title=folder>{p}</bdi><span aria-hidden="true">"·"</span> })}
                     {when.map(|when| view! { <span title=exact>{when}</span> })}
+                    {number.map(|n| view! { <span aria-hidden="true">"·"</span><bdi class="mono" title=session.id.clone()>{n}</bdi> })}
                 </span>
             </div>
             <div class="sx-why">

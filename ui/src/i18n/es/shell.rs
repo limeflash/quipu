@@ -400,6 +400,15 @@ pub const TABLE: &[(&str, &str)] = &[
     ("closed yesterday at {time}", "cerrada ayer a las {time}"),
     ("closed on {date}", "cerrada el {date}"),
     ("Session {id}", "Sesión {id}"),
+    ("Started by a program", "Iniciada por un programa"),
+    (
+        "{n} session started by a program|{n} sessions started by programs",
+        "{n} sesión iniciada por un programa|{n} sesiones iniciadas por programas",
+    ),
+    (
+        "Nobody asked anything in them, so they can stay closed",
+        "Nadie preguntó nada en ellas, pueden seguir cerradas",
+    ),
     (
         "Could not open it. Quipu did not answer, and the session is still closed",
         "No se pudo abrir. Quipu no respondió y la sesión sigue cerrada",

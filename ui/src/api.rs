@@ -497,6 +497,14 @@ pub struct ClosedSession {
     /// Of the last record the memory has of it.
     pub project: Option<String>,
     pub title: Option<String>,
+    /// From the agent's own transcript, when it is still there: `claude` or
+    /// `codex`, the folder, its name there and the first prompt.
+    pub agent: Option<String>,
+    pub folder: Option<String>,
+    pub name: Option<String>,
+    pub prompt: Option<String>,
+    /// Nobody asked anything in it: a program started it.
+    pub automatic: bool,
 }
 
 /// `/api/telegram`: the bot that tells of closed sessions.

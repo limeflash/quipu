@@ -1067,6 +1067,9 @@ impl Server {
         let config = space::read_config(&self.dir)?;
         let rules = |list: &[String]| Value::Arr(list.iter().map(|r| s(r)).collect());
         let index = self.index()?;
+        let ids = closed.iter().take(CLOSED_SHOWN);
+        let ids = ids.map(|c| c.session.as_str()).collect();
+        let origins = crate::coverage::origins(&self.agents.home, &self.space, &ids);
         let mut sessions = Vec::new();
         for c in closed.iter().take(CLOSED_SHOWN) {
             let records = index.by_session(&c.session)?;
@@ -1080,8 +1083,18 @@ impl Server {
                 Why::Checking => ("checking", None),
                 Why::Unfinished => ("unfinished", None),
             };
+            let origin = origins.get(&c.session);
+            let text = |t: Option<&String>| t.map_or(Value::Null, |t| s(t));
             sessions.push(obj(vec![
                 ("id", s(&c.session)),
+                ("agent", origin.map_or(Value::Null, |o| s(o.agent))),
+                ("folder", text(origin.and_then(|o| o.folder.as_ref()))),
+                ("name", text(origin.and_then(|o| o.name.as_ref()))),
+                ("prompt", text(origin.and_then(|o| o.prompt.as_ref()))),
+                (
+                    "automatic",
+                    Value::Bool(origin.is_some_and(|o| o.automatic)),
+                ),
                 ("closed_at", at(c.at)),
                 ("why", s(why)),
                 ("rule", rule.map_or(Value::Null, |r| s(r))),
@@ -2251,9 +2264,17 @@ mod tests {
         let mark = format!("at = 2026-01-02T03:04:05Z\nrule = {rule}\n");
         fs::write(denied.join("s-1"), mark).unwrap();
         fs::write(denied.join("s-2"), "").unwrap();
+        let projects = server.agents.home.join(".claude/projects/acme");
+        fs::create_dir_all(&projects).unwrap();
+        let line = r#"{"type":"user","cwd":"/code/acme","message":{"role":"user","content":"fix the port"}}"#;
+        fs::write(projects.join("s-2.jsonl"), line).unwrap();
         let listed = || get(&server, "/api/closed").1;
         let list = listed();
         assert_eq!(list.num_at("count"), Some(2));
+        let two = &list.get("sessions").unwrap().as_array().unwrap()[0];
+        assert_eq!(two.str_at("prompt"), Some("fix the port"));
+        assert_eq!(two.str_at("folder"), Some("/code/acme"));
+        assert_eq!(two.str_at("agent"), Some("claude"));
         let one = list.get("sessions").unwrap().as_array().unwrap()[1].clone();
         assert_eq!(one.str_at("id"), Some("s-1"));
         assert_eq!(one.str_at("rule"), Some(rule));
