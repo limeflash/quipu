@@ -73,8 +73,12 @@ const ASSETS_ENV: &str = "QUIPU_UI_DIR";
 const BOOT_SCRIPT: &str = "boot.js";
 
 const REDACT_PATH: &str = "/api/redact";
+const REOPEN_PATH: &str = "/api/sessions/reopen";
+/// Closed sessions sent to the page; the rest are counted.
+const CLOSED_SHOWN: usize = 50;
 /// The requests that are sent with POST.
-const POSTED: [&str; 20] = [
+const POSTED: [&str; 21] = [
+    REOPEN_PATH,
     "/api/records/forget",
     "/api/records/move",
     "/api/records/restore",
@@ -592,6 +596,19 @@ impl Server {
             );
         }
 
+        let unfinished = crate::hook::closed(&self.dir)
+            .iter()
+            .filter(|c| c.why == crate::hook::Why::Unfinished)
+            .count();
+        if unfinished > 0 {
+            problem(
+                format!(
+                    "{unfinished} session(s) are closed because a call could not be checked. They are listed in Security."
+                ),
+                Some("security"),
+            );
+        }
+
         let store = match self.index() {
             Ok(index) => {
                 let live = Self::live(&index)?;
@@ -1032,6 +1049,61 @@ impl Server {
         ]))
     }
 
+    /// `GET /api/closed`: what the space refuses, and the sessions the fence
+    /// has closed for it, newest first,
+    /// each with its reason and the last thing the memory has of it.
+    fn closed(&self) -> Answer {
+        use crate::hook::Why;
+        let closed = crate::hook::closed(&self.dir);
+        let config = space::read_config(&self.dir)?;
+        let rules = |list: &[String]| Value::Arr(list.iter().map(|r| s(r)).collect());
+        let index = self.index()?;
+        let mut sessions = Vec::new();
+        for c in closed.iter().take(CLOSED_SHOWN) {
+            let records = index.by_session(&c.session)?;
+            let last = records
+                .iter()
+                .filter(|r| !r.deleted)
+                .max_by_key(|r| (r.kind == SUMMARY, r.hlc));
+            let (why, rule) = match &c.why {
+                Why::Refused(rule) => ("refused", Some(rule)),
+                Why::Unknown => ("unknown", None),
+                Why::Checking => ("checking", None),
+                Why::Unfinished => ("unfinished", None),
+            };
+            sessions.push(obj(vec![
+                ("id", s(&c.session)),
+                ("closed_at", at(c.at)),
+                ("why", s(why)),
+                ("rule", rule.map_or(Value::Null, |r| s(r))),
+                ("project", last.map_or(Value::Null, |r| s(&r.project))),
+                ("title", last.map_or(Value::Null, |r| s(&r.title))),
+            ]));
+        }
+        Ok(obj(vec![
+            ("deny_paths", rules(&config.deny_paths)),
+            ("deny_remotes", rules(&config.deny_remotes)),
+            ("count", n(closed.len())),
+            ("sessions", Value::Arr(sessions)),
+        ]))
+    }
+
+    /// `POST /api/sessions/reopen`: `id` (the full id). Takes the fence's
+    /// marks off one session, as the owner's word.
+    fn session_reopen(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let id = body.str_at("id").unwrap_or("");
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        if !crate::hook::closed(&self.dir)
+            .iter()
+            .any(|c| c.session == id)
+        {
+            return Err(Problem(404, "this session is not closed".into()));
+        }
+        crate::hook::reopen(&self.dir, id)?;
+        Ok(obj(vec![("ok", Value::Bool(true))]))
+    }
+
     /// What the settings screens state as fact.
     fn about(&self) -> Answer {
         let config = space::read_config(&self.dir)?;
@@ -1446,7 +1518,9 @@ impl Server {
             ["records", id] => self.record(id),
             ["records", id, "history"] => self.history(id),
             ["sessions"] => self.sessions(request),
+            ["sessions", "reopen"] => self.session_reopen(request),
             ["sessions", id] => self.one_session(id),
+            ["closed"] => self.closed(),
             ["user"] => self.user(),
             ["models", "keys"] => self.models_keys(),
             ["models", "available"] => self.models_available(),
@@ -2071,6 +2145,46 @@ mod tests {
         );
         assert_eq!(get(&server, "/api/records?limit=0").0, 400);
         assert_eq!(get(&server, "/api/records?before=yesterday").0, 400);
+    }
+
+    #[test]
+    fn the_page_lists_closed_sessions_and_opens_one() {
+        let server = server(vec![record(1, 100, "config", "github.com/a/b", "the port")]);
+        let config = server.dir.join(space::CONFIG_FILE);
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(
+            &config,
+            format!("{text}\ndeny_remotes = github.com/acme/*\n"),
+        )
+        .unwrap();
+        let denied = server.dir.join(crate::hook::DENIED_DIR);
+        fs::create_dir_all(&denied).unwrap();
+        let rule = "deny_remotes = github.com/acme/*";
+        let mark = format!("at = 2026-01-02T03:04:05Z\nrule = {rule}\n");
+        fs::write(denied.join("s-1"), mark).unwrap();
+        fs::write(denied.join("s-2"), "").unwrap();
+        let listed = || get(&server, "/api/closed").1;
+        let list = listed();
+        assert_eq!(list.num_at("count"), Some(2));
+        let one = list.get("sessions").unwrap().as_array().unwrap()[1].clone();
+        assert_eq!(one.str_at("id"), Some("s-1"));
+        assert_eq!(one.str_at("rule"), Some(rule));
+        assert_eq!(one.str_at("title"), Some("the port"));
+        let open = |body: String| {
+            let head = format!(
+                "POST {REOPEN_PATH} HTTP/1.1\r\nHost: 127.0.0.1:4780\r\nCookie: {COOKIE}={KEY}\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let mut request = parse_head(&head).unwrap();
+            request.body = body;
+            server.answer(&request).status
+        };
+        assert_ne!(open("{\"id\":\"s-1\"}".into()), 200, "needs the token");
+        let with_token = |id: &str| format!("{{\"token\":\"{TOKEN}\",\"id\":\"{id}\"}}");
+        assert_eq!(open(with_token("s-9")), 404);
+        assert_eq!(listed().num_at("count"), Some(2));
+        assert_eq!(open(with_token("s-1")), 200);
+        assert_eq!(listed().num_at("count"), Some(1));
     }
 
     #[test]

@@ -371,11 +371,14 @@ impl Server {
     }
 
     /// Asked at every call: the hook marks a session while it runs.
-    fn session_refused(&self) -> bool {
-        !self.session.is_empty()
-            && space::read_config(&self.space_dir).map_or(true, |config| {
-                crate::hook::session_denied(&self.space_dir, &self.session, &config)
-            })
+    fn session_state(&self) -> crate::hook::State {
+        use crate::hook::State;
+        if self.session.is_empty() {
+            return State::Open;
+        }
+        space::read_config(&self.space_dir).map_or(State::Refused, |config| {
+            crate::hook::session_state(&self.space_dir, &self.session, &config)
+        })
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<String, String> {
@@ -386,14 +389,35 @@ impl Server {
                 self.space
             ));
         }
-        if self.session_refused() {
-            return Err(format!(
-                "the {} memory is not available to this session any more: something in it named \
-                 a folder or repository the space refuses (deny_paths, deny_remotes), if only by \
-                 a pattern such as `code/*`, or could not be checked in time. The folder it runs \
-                 in is not the cause: a new session there has the memory",
-                self.space
-            ));
+        match self.session_state() {
+            crate::hook::State::Open => {}
+            crate::hook::State::Refused => {
+                return Err(format!(
+                    "the {} memory is not available to this session any more, and the session is \
+                     not recorded: something in it named a folder or repository the space refuses \
+                     (deny_paths, deny_remotes), if only by a pattern such as `code/*`. The folder \
+                     it runs in is not the cause: a new session there has the memory. Tell the \
+                     person; `quipu status` shows when it was closed and by which rule",
+                    self.space
+                ));
+            }
+            crate::hook::State::Unchecked { at } if crate::hook::still_checking(at) => {
+                return Err(format!(
+                    "the {} memory is closed to this session for now: a call it made is still \
+                     being checked against the folders the space refuses. Nothing is wrong yet; it \
+                     opens by itself if the call is clean. Go on with the work and ask again later",
+                    self.space
+                ));
+            }
+            crate::hook::State::Unchecked { .. } => {
+                return Err(format!(
+                    "the {} memory is closed to this session, and the session is not recorded: a \
+                     call it made could not be checked against the folders the space refuses (the \
+                     check was ended or the disk did not answer). A new session has the memory. \
+                     Tell the person; `quipu status` shows the session",
+                    self.space
+                ));
+            }
         }
         match name {
             "mem_search" => self.search(args),
@@ -741,7 +765,20 @@ mod tests {
         std::fs::create_dir_all(&denied).unwrap();
         std::fs::write(denied.join("sess-9"), "").unwrap();
         let (text, failed) = call(&s, "mem_search", r#"{"query":"hook"}"#);
-        assert!(failed && text.contains("to this session"), "{text}");
+        assert!(failed && text.contains("any more"), "{text}");
+        // An event not judged yet closes it for now; one never judged says so.
+        std::fs::remove_file(denied.join("sess-9")).unwrap();
+        let unchecked = s.space_dir.join("state/unchecked");
+        std::fs::create_dir_all(&unchecked).unwrap();
+        for (at, says) in [(crate::time::now_secs(), "for now"), (1000, "not recorded")] {
+            let mark = unchecked.join(format!("sess-9.{at}-a"));
+            std::fs::write(&mark, "").unwrap();
+            let (text, failed) = call(&s, "mem_search", r#"{"query":"hook"}"#);
+            assert!(failed && text.contains(says), "{text}");
+            assert!(!text.contains("reopen"), "{text}");
+            std::fs::remove_file(mark).unwrap();
+        }
+        assert!(!call(&s, "mem_projects", "{}").1);
         // Where the folder itself is refused, that is what is said.
         s.refused = true;
         let (text, failed) = call(&s, "mem_status", "{}");

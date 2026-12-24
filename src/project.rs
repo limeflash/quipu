@@ -116,16 +116,30 @@ pub fn branch_for(dir: &Path) -> String {
     if is_default { String::new() } else { branch }
 }
 
-/// Whether `dir` is in a repository that `deny` refuses. Symlinks are
-/// resolved first, so a link into a repository is that repository.
+/// Whether `dir` is in a repository that `deny` refuses.
 pub fn refused(dir: &Path, deny: &[String]) -> bool {
+    remote_rule(dir, deny).is_some()
+}
+
+/// The pattern of `deny` that refuses the repository `dir` is in. Symlinks
+/// are resolved first, so a link into a repository is that repository.
+pub fn remote_rule<'a>(dir: &Path, deny: &'a [String]) -> Option<&'a str> {
     if deny.is_empty() {
-        return false;
+        return None;
     }
     let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let hit = |key: &str| deny.iter().any(|pattern| matches(pattern, key));
-    match key_for(&dir) {
-        Key::Remote(key) if hit(&key) => true,
+    let hit = |key: &str| {
+        deny.iter()
+            .find(|pattern| matches(pattern, key))
+            .map(String::as_str)
+    };
+    let key = key_for(&dir);
+    if let Key::Remote(key) = &key
+        && let Some(rule) = hit(key)
+    {
+        return Some(rule);
+    }
+    match key {
         // Every remote counts, not only `origin`: a work repository whose
         // remote is called `upstream` is still a work repository.
         Key::Remote(_) | Key::Local(_) => dir
@@ -133,13 +147,13 @@ pub fn refused(dir: &Path, deny: &[String]) -> bool {
             .take(MAX_DEPTH)
             .find_map(git_common_dir)
             .and_then(|common| fs::read_to_string(common.join("config")).ok())
-            .is_some_and(|config| {
+            .and_then(|config| {
                 remote_urls(&config)
                     .iter()
                     .filter_map(|url| normalize_remote(url))
-                    .any(|key| hit(&key))
+                    .find_map(|key| hit(&key))
             }),
-        Key::None => false,
+        Key::None => None,
     }
 }
 
@@ -354,30 +368,66 @@ fn path_parts(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether `dir` is inside a folder `deny` names. A pattern is a folder
-/// (`~/` for the home folder), and any of its parts may hold `*`:
-/// `C:\Users\me\code\acme*` refuses every folder starting so there.
-pub fn path_refused(dir: &Path, deny: &[String]) -> bool {
-    if deny.is_empty() {
-        return false;
-    }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    let here = path_parts(dir);
-    deny.iter().any(|pattern| {
-        let pattern = pattern.trim();
-        let written = match (
-            pattern.strip_prefix("~/").or(pattern.strip_prefix("~\\")),
-            &home,
-        ) {
-            (Some(rest), Some(home)) => home.join(rest),
-            _ => PathBuf::from(pattern),
-        };
-        // A relative pattern would be read against wherever the hook runs.
-        if pattern.is_empty() || !written.is_absolute() {
-            return false;
+/// A pattern of `deny_paths` as a path, `~/` written out. `None` for a
+/// relative one: it would be read against wherever the hook runs.
+fn rule_path(pattern: &str) -> Option<PathBuf> {
+    let pattern = pattern.trim();
+    let home = pattern
+        .strip_prefix("~/")
+        .or(pattern.strip_prefix("~\\"))
+        .zip(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")));
+    let written = match home {
+        Some((rest, home)) => PathBuf::from(home).join(rest),
+        None => PathBuf::from(pattern),
+    };
+    written.is_absolute().then_some(written)
+}
+
+/// Whether `path` is on another machine (`\\\\host\\share`). Only Windows
+/// writes one so; elsewhere `//a/b` is a folder of this disk.
+pub fn on_network(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(path.components().next(), Some(Component::Prefix(p))
+        if matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)))
+}
+
+/// Whether every folder `deny` names is known to be on this machine's own
+/// disks. A drive letter may stand for a network folder, so each is resolved;
+/// one that cannot be (its drive is away) is not known.
+pub fn rules_are_local(deny: &[String]) -> bool {
+    deny.iter().filter_map(|p| rule_path(p)).all(|rule| {
+        let mut fixed = PathBuf::new();
+        for part in rule.components() {
+            if part.as_os_str().to_string_lossy().contains('*') {
+                break;
+            }
+            fixed.push(part);
         }
+        !on_network(&fixed)
+            && fixed
+                .ancestors()
+                .find_map(|dir| fs::canonicalize(dir).ok())
+                .is_some_and(|real| !on_network(&real))
+    })
+}
+
+/// Whether `dir` is inside a folder `deny` names.
+pub fn path_refused(dir: &Path, deny: &[String]) -> bool {
+    path_rule(dir, deny).is_some()
+}
+
+/// The pattern of `deny` that names a folder `dir` is inside. A pattern is a
+/// folder (`~/` for the home folder), and any of its parts may hold `*`:
+/// `C:\Users\me\code\acme*` refuses every folder starting so there.
+pub fn path_rule<'a>(dir: &Path, deny: &'a [String]) -> Option<&'a str> {
+    if deny.is_empty() {
+        return None;
+    }
+    let here = path_parts(dir);
+    let hit = deny.iter().find(|pattern| {
+        let Some(written) = rule_path(pattern) else {
+            return false;
+        };
         let want = if pattern.contains('*') {
             path_parts_plain(&written)
         } else {
@@ -386,7 +436,8 @@ pub fn path_refused(dir: &Path, deny: &[String]) -> bool {
         !want.is_empty()
             && want.len() <= here.len()
             && want.iter().zip(&here).all(|(w, h)| matches(w, h))
-    })
+    });
+    hit.map(|pattern| pattern.trim())
 }
 
 /// The parts of a pattern with `*`, which cannot be resolved on disk: only
@@ -437,6 +488,25 @@ pub fn matches(pattern: &str, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No disk is asked about another machine while no rule is on one: Windows
+    /// looks for a machine that is not there for seconds.
+    #[test]
+    #[cfg(windows)]
+    fn a_folder_of_another_machine_is_told_by_its_name() {
+        for path in [r"\\host\share\x", "//host/share", r"\\?\UNC\host\share"] {
+            assert!(on_network(Path::new(path)), "{path}");
+        }
+        for path in [r"C:\code", r"\\?\C:\code", "/code", "code"] {
+            assert!(!on_network(Path::new(path)), "{path}");
+        }
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        let local = |rule: &str| rules_are_local(&[here.clone(), rule.to_string()]);
+        assert!(local(r"C:\code\acme*") && local("~/acme") && local("relative"));
+        assert!(!local(r"\\host\share\acme"));
+        let away = ('D'..='Z').find(|d| !Path::new(&format!("{d}:\\")).exists());
+        assert!(away.is_none_or(|d| !local(&format!("{d}:\\acme"))));
+    }
 
     #[test]
     fn a_drive_is_read_in_every_shells_spelling() {

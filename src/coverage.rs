@@ -308,15 +308,8 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
             project::path_refused(dir, &fences.private)
                 || project::fenced(dir, &fences.deny_remotes, &fences.deny_paths)
         });
-        // A session the hook refused part-way, by a path it touched.
-        let marked = space_dir
-            .join(crate::hook::DENIED_DIR)
-            .join(match space::safe_name(&seen.session) {
-                n if n.is_empty() => "unnamed".to_string(),
-                n => n,
-            })
-            .exists();
-        if refused || marked {
+        // A session the hook closed part-way, by a path it touched.
+        if refused || crate::hook::is_marked(space_dir, &seen.session) {
             continue;
         }
         // Hooks fire at prompts, tool results and turn ends; other moments

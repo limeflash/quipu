@@ -327,4 +327,99 @@ pub const TABLE: &[(&str, &str)] = &[
         "Open {name}",
         "باز کردن {name}",
     ),
+    // Security
+    ("Security", "امنیت"),
+    (
+        "What is closed to this memory, and the sessions that lost it",
+        "آنچه به روی این حافظه بسته است و نشست‌هایی که حافظه را از دست داده‌اند",
+    ),
+    ("[ CLOSED SESSIONS ]", "[ نشست‌های بسته ]"),
+    (
+        "A closed session cannot read this memory, and its work is not recorded. New sessions work as usual. It is often an accident: an agent looked through many folders at once",
+        "نشست بسته نمی‌تواند این حافظه را بخواند و کارش ثبت نمی‌شود. نشست‌های تازه مثل همیشه کار می‌کنند. بیشتر وقت‌ها اتفاقی است: عامل پوشه‌های زیادی را یک‌جا دیده است",
+    ),
+    ("No session is closed", "هیچ نشستی بسته نیست"),
+    (
+        "Nothing is closed to this memory, so no session can lose it",
+        "چیزی به روی این حافظه بسته نیست، پس هیچ نشستی آن را از دست نمی‌دهد",
+    ),
+    (
+        "One that touches a folder or repository from the list below will show here",
+        "نشستی که به پوشه یا مخزنی از فهرست پایین دست بزند اینجا نشان داده می‌شود",
+    ),
+    (
+        "Closed without a saved reason",
+        "بسته‌شده بدون دلیل ذخیره‌شده",
+    ),
+    (
+        "An older version of Quipu closed them and did not keep the reason: a closed folder or repository, or a check that ran out of time",
+        "نسخهٔ قدیمی Quipu آن‌ها را بست و دلیل را نگه نداشت: پوشه یا مخزنی بسته، یا بررسی‌ای که وقتش تمام شد",
+    ),
+    (
+        "{n} older session is closed too. It shows here once others are opened|{n} older sessions are closed too. They show here as others are opened",
+        "{n} نشست قدیمی‌تر هم بسته است. با باز کردن نشست‌های دیگر اینجا نشان داده می‌شود",
+    ),
+    ("Touched a closed folder", "به پوشه‌ای بسته دست زد"),
+    ("Touched a closed repository", "به مخزنی بسته دست زد"),
+    ("Touched something closed", "به چیزی بسته دست زد"),
+    ("Being checked", "در حال بررسی"),
+    ("The check is done", "بررسی تمام شد"),
+    ("Could not be checked", "بررسی نشد"),
+    ("Reason not known", "دلیل نامعلوم"),
+    (
+        "It opens by itself if it touched nothing closed",
+        "اگر به چیز بسته‌ای دست نزده باشد خودش باز می‌شود",
+    ),
+    (
+        "The check of one of its commands did not finish, so it stays closed until you open it",
+        "بررسی یکی از فرمان‌هایش تمام نشد، پس تا وقتی بازش نکنید بسته می‌ماند",
+    ),
+    ("Show what is recorded of it", "نمایش آنچه از آن ثبت شده"),
+    ("Open again", "دوباره باز کن"),
+    ("Open again: {name}", "دوباره باز کن: {name}"),
+    ("Open this session again?", "این نشست دوباره باز شود؟"),
+    (
+        "It can read this memory again",
+        "دوباره می‌تواند این حافظه را بخواند",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed folder",
+        "کارهایش از این پس ثبت می‌شود، از جمله آنچه از پوشهٔ بسته به یاد دارد",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed repository",
+        "کارهایش از این پس ثبت می‌شود، از جمله آنچه از مخزن بسته به یاد دارد",
+    ),
+    (
+        "What it does from now on is recorded, including what it may remember from a closed folder or repository",
+        "کارهایش از این پس ثبت می‌شود، از جمله آنچه شاید از پوشه یا مخزنی بسته به یاد داشته باشد",
+    ),
+    (
+        "What it did while closed is not added",
+        "کارهای زمان بسته بودن اضافه نمی‌شود",
+    ),
+    ("Opening…", "در حال باز شدن…"),
+    (
+        "Opened. It reads this memory again, and its work is recorded from now on. What it did while closed was not added",
+        "باز شد. دوباره این حافظه را می‌خواند و کارش از این پس ثبت می‌شود. کارهای زمان بسته بودن اضافه نشد",
+    ),
+    (
+        "Open again. It reads this memory, and its work is recorded",
+        "دوباره باز است. این حافظه را می‌خواند و کارش ثبت می‌شود",
+    ),
+    ("[ WHAT IS CLOSED ]", "[ آنچه بسته است ]"),
+    (
+        "Nothing from these folders and repositories gets into this memory. A session that touches one is closed",
+        "هیچ چیز از این پوشه‌ها و مخزن‌ها وارد این حافظه نمی‌شود. نشستی که به یکی از آن‌ها دست بزند بسته می‌شود",
+    ),
+    ("Folders", "پوشه‌ها"),
+    ("No folder is closed", "هیچ پوشه‌ای بسته نیست"),
+    (
+        "Folders are changed only by hand, in the deny_paths lines of this space’s config file",
+        "پوشه‌ها فقط دستی تغییر می‌کنند، در خط‌های deny_paths پروندهٔ config این فضا",
+    ),
+    ("Repositories", "مخزن‌ها"),
+    ("No repository is closed", "هیچ مخزنی بسته نیست"),
+    ("Change in Settings →", "تغییر در تنظیمات ←"),
+    ("Open Security →", "باز کردن امنیت ←"),
 ];

@@ -317,7 +317,8 @@ pub struct Store {
 #[serde(default)]
 pub struct Problem {
     pub what: String,
-    /// `retry_parked`, `reindex`, or absent. The buttons exist, disabled.
+    /// `security` (leads to that screen), `retry_parked`, `reindex`, or
+    /// absent. The buttons of the last two exist, disabled.
     pub action: Option<String>,
 }
 
@@ -470,6 +471,32 @@ pub struct Refused {
     pub refused: bool,
     /// The pattern of the space's list that refuses it.
     pub pattern: Option<String>,
+}
+
+/// `/api/closed`: the sessions the fence has closed, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ClosedSessions {
+    /// Folders and repositories the space refuses, as its config has them.
+    pub deny_paths: Vec<String>,
+    pub deny_remotes: Vec<String>,
+    /// All of them; the list may be cut.
+    pub count: u64,
+    pub sessions: Vec<ClosedSession>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ClosedSession {
+    pub id: String,
+    pub closed_at: Option<String>,
+    /// `refused`, `unknown`, `checking` or `unfinished`.
+    pub why: String,
+    /// The rule it broke, when that is known.
+    pub rule: Option<String>,
+    /// Of the last record the memory has of it.
+    pub project: Option<String>,
+    pub title: Option<String>,
 }
 
 /// `/api/about`.

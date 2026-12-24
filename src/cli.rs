@@ -521,6 +521,10 @@ pub fn status(args: &[String]) -> i32 {
         println!("{line}");
     }
 
+    for line in closed_lines(&crate::hook::closed(&dir)) {
+        println!("{line}");
+    }
+
     let day = crate::drain::calls_since(&dir, &time::iso_utc(now.saturating_sub(86_400)));
     println!(
         "compression, last 24 h: {} record(s) from {} call(s), {} input tokens ({} from cache), {} failed round(s)",
@@ -572,6 +576,99 @@ pub fn status(args: &[String]) -> i32 {
         Err(e) => println!("store: cannot be read — {e}"),
     }
     i32::from(health.stuck())
+}
+
+/// Closed sessions `quipu status` names; the rest are counted.
+const CLOSED_SHOWN: usize = 10;
+
+/// What `quipu status` says of the sessions the fence has closed. It does not
+/// name the command that opens one: agents read this too.
+fn closed_lines(closed: &[crate::hook::Closed]) -> Vec<String> {
+    if closed.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![format!(
+        "closed: {} session(s) get nothing from this memory and are not recorded; a new session does. \
+         Opening one again is the owner's decision, on the Security page of `quipu ui`",
+        closed.len()
+    )];
+    for c in closed.iter().take(CLOSED_SHOWN) {
+        out.push(format!(
+            "closed: {} since {} — {}",
+            c.session,
+            time::iso_local(c.at),
+            why_closed(&c.why)
+        ));
+    }
+    if closed.len() > CLOSED_SHOWN {
+        out.push(format!("closed: and {} older", closed.len() - CLOSED_SHOWN));
+    }
+    out
+}
+
+fn why_closed(why: &crate::hook::Why) -> String {
+    use crate::hook::Why;
+    match why {
+        Why::Refused(rule) => format!("it touched what the space refuses: {rule}"),
+        Why::Unknown => "closed by a version before 0.2.5, which did not keep the reason: a \
+                         refused folder, or a check that ran out of time"
+            .to_string(),
+        Why::Checking => "a call is still being checked; it opens by itself if clean".to_string(),
+        Why::Unfinished => {
+            "a call could not be checked: the check was ended or the disk did not answer"
+                .to_string()
+        }
+    }
+}
+
+/// `quipu reopen --space <name> <session>`: takes the fence's mark off one
+/// session. Only at a terminal, and the owner types the word: an agent whose
+/// session was closed must not open it for itself.
+pub fn reopen(args: &[String]) -> i32 {
+    use std::io::IsTerminal;
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let Some(wanted) = args.rest.first().filter(|w| w.len() >= 6) else {
+        return fail("which session? give its id, or at least 6 characters of its start");
+    };
+    let closed = crate::hook::closed(&dir);
+    let mut found = closed
+        .iter()
+        .filter(|c| c.session.starts_with(wanted.as_str()));
+    let (Some(session), None) = (found.next(), found.next()) else {
+        return fail(&format!("no single closed session matches {wanted:?}"));
+    };
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return fail("this is for the owner of the memory, by hand: run it in a terminal");
+    }
+    println!(
+        "{} was closed {}: {}.",
+        session.session,
+        time::iso_local(session.at),
+        why_closed(&session.why)
+    );
+    println!(
+        "Opened, it reads this memory again and what it does from now on is recorded, also what it \
+         still knows from a refused folder. What it did while closed is not taken in."
+    );
+    println!("Type `open` to open it:");
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() || answer.trim() != "open" {
+        println!("Left closed.");
+        return 1;
+    }
+    match crate::hook::reopen(&dir, &session.session) {
+        Ok(()) => {
+            println!("Opened.");
+            0
+        }
+        Err(e) => fail(&format!("cannot take the mark off: {e}")),
+    }
 }
 
 /// The one record an id or the start of one names, or the failure to print.

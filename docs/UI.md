@@ -165,6 +165,13 @@ The owner's requirement (2026-11-23): choose the model, connect subscriptions, a
 - Retention of raw events; "delete all raw events now".
 - Disk-encryption status of this machine.
 
+#### 9a. Security
+
+- Closed sessions first, newest first: what each did last (its id when nothing is recorded of it), why it was closed (with the rule, when known) and when, and a button that opens it again after asking once. The question says that the session reads the memory again, that its further work is recorded with what it remembers from the closed place, and that what it did while closed is not added. The row stays and says that it is open.
+- One that is still being checked has no button: it opens by itself, and the list is asked for again every 5 seconds while there is one.
+- Those an older version closed without a reason are a group of their own under the rest, folded while there is anything above it.
+- What is closed: the folders (`deny_paths`) and the repositories (`deny_remotes`), apart and read only. Repositories are changed in Settings, folders by hand in the space's `config`, whose path is shown.
+
 #### 10. Settings
 
 - Agents: Claude Code and Codex, each with **installed / not installed / installed for another space**, install and uninstall. Uninstall lists exactly what will be removed.
@@ -294,6 +301,8 @@ All but the last are `GET`, on `127.0.0.1` only, and answer JSON in UTF-8. The s
 | `/api/activity` | `{"machines": [id], "hours": [[hour, machine, records]]}`. Added: records written per hour and machine over the last 8 days; `hour` is the Unix second the hour starts at, to be laid out in the viewer's zone | Sessions, the week of squares |
 | `/api/calls` | `{"days": [{"day": "2026-11-24", "backend": "ollama:model", "calls", "input_tokens", "output_tokens"}]}`. Added: model calls per UTC day and backend, last 30 days, oldest first; second opinions and failed rounds are not in it | Models and cost |
 | `/api/refused?address=<remote or key>` | `{"key": project key or null, "refused": bool, "pattern": the pattern that refuses it or null}`. Added | Privacy, "test a repository address" |
+| `/api/closed` | `{"deny_paths", "deny_remotes", "count", "sessions": [{"id", "closed_at", "why": "refused", "unknown", "checking" or "unfinished", "rule", "project", "title"}]}`, newest first, at most 50. Added | Security |
+| `POST /api/sessions/reopen`, `{"token", "id"}` | `{"ok": true}`; 404 when that session is not closed. Added | Security, "open session" |
 | `/api/about` | `{"version", "space", "data_dir", "machine", "language", "deny_remotes": [pattern], "second_opinion", "event_retention_days", "idle_minutes"}`. Added | Privacy, Settings |
 | `POST /api/redact`, the text as the body (at most 64 KiB) | `{"text": the same text as it would be stored}`. Added, and the one request that is not a `GET`: a pasted text must not sit in an address. It stores nothing | Privacy, "try it" |
 | `/api/user` | `{"count", "results": [record]}`: the records about the user, rules (`preference`) first | About the user |

@@ -333,4 +333,102 @@ pub const TABLE: &[(&str, &str)] = &[
         "Open {name}",
         "{name} aç",
     ),
+    // Security
+    ("Security", "Güvenlik"),
+    (
+        "What is closed to this memory, and the sessions that lost it",
+        "Bu belleğe kapalı olanlar ve bu yüzden belleği kaybeden oturumlar",
+    ),
+    ("[ CLOSED SESSIONS ]", "[ KAPATILAN OTURUMLAR ]"),
+    (
+        "A closed session cannot read this memory, and its work is not recorded. New sessions work as usual. It is often an accident: an agent looked through many folders at once",
+        "Kapatılan bir oturum bu belleği okuyamaz ve yaptıkları kaydedilmez. Yeni oturumlar her zamanki gibi çalışır. Çoğu zaman kazayla olur: ajan birçok klasöre birden bakmıştır",
+    ),
+    ("No session is closed", "Kapatılan oturum yok"),
+    (
+        "Nothing is closed to this memory, so no session can lose it",
+        "Bu belleğe kapalı bir şey yok, bu yüzden hiçbir oturum onu kaybetmez",
+    ),
+    (
+        "One that touches a folder or repository from the list below will show here",
+        "Aşağıdaki listeden bir klasöre veya depoya dokunan oturum burada görünür",
+    ),
+    (
+        "Closed without a saved reason",
+        "Nedeni saklanmadan kapatılanlar",
+    ),
+    (
+        "An older version of Quipu closed them and did not keep the reason: a closed folder or repository, or a check that ran out of time",
+        "Bunları Quipu’nun eski bir sürümü kapattı ve nedeni saklamadı: kapalı bir klasör veya depo ya da süresi dolan bir denetim",
+    ),
+    (
+        "{n} older session is closed too. It shows here once others are opened|{n} older sessions are closed too. They show here as others are opened",
+        "Daha eski {n} oturum daha kapalı. Diğerleri açıldıkça burada görünür",
+    ),
+    ("Touched a closed folder", "Kapalı bir klasöre dokundu"),
+    ("Touched a closed repository", "Kapalı bir depoya dokundu"),
+    ("Touched something closed", "Kapalı bir şeye dokundu"),
+    ("Being checked", "Denetleniyor"),
+    ("The check is done", "Denetim bitti"),
+    ("Could not be checked", "Denetlenemedi"),
+    ("Reason not known", "Nedeni bilinmiyor"),
+    (
+        "It opens by itself if it touched nothing closed",
+        "Kapalı bir şeye dokunmadıysa kendiliğinden açılır",
+    ),
+    (
+        "The check of one of its commands did not finish, so it stays closed until you open it",
+        "Komutlarından birinin denetimi bitmedi, bu yüzden siz açana kadar kapalı kalır",
+    ),
+    (
+        "Show what is recorded of it",
+        "Hakkında kaydedilenleri göster",
+    ),
+    ("Open again", "Yeniden aç"),
+    ("Open again: {name}", "Yeniden aç: {name}"),
+    ("Open this session again?", "Bu oturum yeniden açılsın mı?"),
+    (
+        "It can read this memory again",
+        "Bu belleği yeniden okuyabilir",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed folder",
+        "Bundan sonra yaptıkları kaydedilir, kapalı klasörden hatırladıkları da dahil",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed repository",
+        "Bundan sonra yaptıkları kaydedilir, kapalı depodan hatırladıkları da dahil",
+    ),
+    (
+        "What it does from now on is recorded, including what it may remember from a closed folder or repository",
+        "Bundan sonra yaptıkları kaydedilir, kapalı bir klasörden veya depodan hatırlayabilecekleri de dahil",
+    ),
+    (
+        "What it did while closed is not added",
+        "Kapalıyken yaptıkları eklenmez",
+    ),
+    ("Opening…", "Açılıyor…"),
+    (
+        "Opened. It reads this memory again, and its work is recorded from now on. What it did while closed was not added",
+        "Açıldı. Bu belleği yeniden okuyor ve bundan sonra yaptıkları kaydediliyor. Kapalıyken yaptıkları eklenmedi",
+    ),
+    (
+        "Open again. It reads this memory, and its work is recorded",
+        "Yeniden açık. Bu belleği okuyor ve yaptıkları kaydediliyor",
+    ),
+    ("[ WHAT IS CLOSED ]", "[ KAPALI OLANLAR ]"),
+    (
+        "Nothing from these folders and repositories gets into this memory. A session that touches one is closed",
+        "Bu klasörlerden ve depolardan hiçbir şey bu belleğe girmez. Birine dokunan oturum kapatılır",
+    ),
+    ("Folders", "Klasörler"),
+    ("No folder is closed", "Kapalı klasör yok"),
+    (
+        "Folders are changed only by hand, in the deny_paths lines of this space’s config file",
+        "Klasörler yalnızca elle değiştirilir: bu alanın config dosyasındaki deny_paths satırlarında",
+    ),
+    ("Repositories", "Depolar"),
+    ("No repository is closed", "Kapalı depo yok"),
+    ("Change in Settings →", "Ayarlar’da değiştir →"),
+    ("Open Security →", "Güvenlik’i aç →"),
 ];

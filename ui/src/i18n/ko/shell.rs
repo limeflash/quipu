@@ -306,4 +306,96 @@ pub const TABLE: &[(&str, &str)] = &[
         "Open {name}",
         "{name} 열기",
     ),
+    // Security
+    ("Security", "보안"),
+    (
+        "What is closed to this memory, and the sessions that lost it",
+        "이 메모리에 닫힌 항목과 그 때문에 메모리를 잃은 세션이에요",
+    ),
+    ("[ CLOSED SESSIONS ]", "[ 닫힌 세션 ]"),
+    (
+        "A closed session cannot read this memory, and its work is not recorded. New sessions work as usual. It is often an accident: an agent looked through many folders at once",
+        "닫힌 세션은 이 메모리를 읽을 수 없고 작업도 기록되지 않아요. 새 세션은 평소처럼 작동해요. 에이전트가 여러 폴더를 한꺼번에 살펴보다 우연히 닫히는 경우가 많아요",
+    ),
+    ("No session is closed", "닫힌 세션이 없어요"),
+    (
+        "Nothing is closed to this memory, so no session can lose it",
+        "이 메모리에 닫힌 항목이 없어서 메모리를 잃을 세션도 없어요",
+    ),
+    (
+        "One that touches a folder or repository from the list below will show here",
+        "아래 목록의 폴더나 저장소를 건드린 세션이 여기에 표시돼요",
+    ),
+    ("Closed without a saved reason", "이유가 저장되지 않은 세션"),
+    (
+        "An older version of Quipu closed them and did not keep the reason: a closed folder or repository, or a check that ran out of time",
+        "이전 버전의 Quipu가 닫으면서 이유를 저장하지 않았어요. 닫힌 폴더나 저장소, 또는 시간이 초과된 확인 때문이에요",
+    ),
+    (
+        "{n} older session is closed too. It shows here once others are opened|{n} older sessions are closed too. They show here as others are opened",
+        "더 오래된 세션 {n}개도 닫혀 있어요. 다른 세션을 열면 여기에 표시돼요",
+    ),
+    ("Touched a closed folder", "닫힌 폴더를 건드렸어요"),
+    ("Touched a closed repository", "닫힌 저장소를 건드렸어요"),
+    ("Touched something closed", "닫힌 항목을 건드렸어요"),
+    ("Being checked", "확인 중"),
+    ("The check is done", "확인이 끝났어요"),
+    ("Could not be checked", "확인하지 못했어요"),
+    ("Reason not known", "이유를 알 수 없음"),
+    (
+        "It opens by itself if it touched nothing closed",
+        "닫힌 항목을 건드리지 않았다면 저절로 열려요",
+    ),
+    (
+        "The check of one of its commands did not finish, so it stays closed until you open it",
+        "명령 하나의 확인이 끝나지 않아서 직접 열 때까지 닫혀 있어요",
+    ),
+    ("Show what is recorded of it", "기록된 내용 보기"),
+    ("Open again", "다시 열기"),
+    ("Open again: {name}", "다시 열기: {name}"),
+    ("Open this session again?", "이 세션을 다시 열까요?"),
+    (
+        "It can read this memory again",
+        "이 메모리를 다시 읽을 수 있어요",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed folder",
+        "앞으로의 작업이 기록돼요. 닫힌 폴더에서 기억하는 내용도 포함돼요",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed repository",
+        "앞으로의 작업이 기록돼요. 닫힌 저장소에서 기억하는 내용도 포함돼요",
+    ),
+    (
+        "What it does from now on is recorded, including what it may remember from a closed folder or repository",
+        "앞으로의 작업이 기록돼요. 닫힌 폴더나 저장소에서 기억할 수 있는 내용도 포함돼요",
+    ),
+    (
+        "What it did while closed is not added",
+        "닫혀 있던 동안의 작업은 추가되지 않아요",
+    ),
+    ("Opening…", "여는 중…"),
+    (
+        "Opened. It reads this memory again, and its work is recorded from now on. What it did while closed was not added",
+        "열었어요. 이 메모리를 다시 읽고 앞으로의 작업이 기록돼요. 닫혀 있던 동안의 작업은 추가되지 않았어요",
+    ),
+    (
+        "Open again. It reads this memory, and its work is recorded",
+        "다시 열렸어요. 이 메모리를 읽고 작업이 기록돼요",
+    ),
+    ("[ WHAT IS CLOSED ]", "[ 닫힌 항목 ]"),
+    (
+        "Nothing from these folders and repositories gets into this memory. A session that touches one is closed",
+        "이 폴더와 저장소의 내용은 이 메모리에 전혀 들어오지 않아요. 이를 건드린 세션은 닫혀요",
+    ),
+    ("Folders", "폴더"),
+    ("No folder is closed", "닫힌 폴더가 없어요"),
+    (
+        "Folders are changed only by hand, in the deny_paths lines of this space’s config file",
+        "폴더는 이 공간의 config 파일에 있는 deny_paths 줄에서 직접 수정해야만 바꿀 수 있어요",
+    ),
+    ("Repositories", "저장소"),
+    ("No repository is closed", "닫힌 저장소가 없어요"),
+    ("Change in Settings →", "설정에서 변경 →"),
+    ("Open Security →", "보안 열기 →"),
 ];

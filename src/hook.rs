@@ -2,14 +2,15 @@
 //! (docs/DESIGN.md §2.2).
 //!
 //! It reads one hook payload from stdin, writes one redacted event file into
-//! the space's spool and exits. No store, no index, no network, no stdout, no
-//! child process. It never blocks the agent: every failure is silent and the
-//! exit code is always 0.
+//! the space's spool and exits. No store, no index, no network, no stdout. It
+//! never blocks the agent: every failure is silent and the exit code is
+//! always 0. What it cannot judge in its time it hands to a process of its
+//! own ([`recheck`]) and does not wait for.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::{capture, json, project, space, spool};
@@ -19,38 +20,162 @@ const DEADLINE: Duration = Duration::from_secs(2);
 /// Larger payloads are not read; the event is skipped.
 const MAX_PAYLOAD: u64 = 32 * 1024 * 1024;
 
-/// The mark to leave if the deadline ends the hook while a session is still
-/// being judged: what could not be judged is refused.
-static PENDING: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// How long the process a check is handed to may take: a disk that has not
+/// answered by then is not going to.
+const RECHECK_TIME: Duration = Duration::from_secs(600);
+/// While a check is younger than this, what else its session does is held and
+/// recorded if the session opens; for longer it is not worth a process each.
+const HOLD: u64 = 30;
+/// How long such an event is held.
+const HOLD_TIME: Duration = Duration::from_secs(60);
 
-fn pending(marker: Option<PathBuf>) {
-    if let Ok(mut pending) = PENDING.lock() {
-        *pending = marker;
-    }
+/// An event as it came, for the process that judges it when the hook cannot.
+/// It goes there through a pipe: nothing unjudged touches the disk.
+struct Unjudged {
+    agent: String,
+    space: String,
+    dir: PathBuf,
+    session: String,
+    at: u64,
+    payload: Vec<u8>,
 }
 
-fn give_up() {
-    if let Ok(pending) = PENDING.lock()
-        && let Some(marker) = pending.as_ref()
-    {
-        mark(marker);
-    }
+/// The event being judged. Whoever takes it, the check that ends or the
+/// deadline, settles it, and holds the lock until that is done: the other
+/// one would end the process in the middle of it.
+static PENDING: Mutex<Option<Unjudged>> = Mutex::new(None);
+
+fn pending() -> MutexGuard<'static, Option<Unjudged>> {
+    PENDING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn mark(marker: &Path) {
-    if let Some(dir) = marker.parent() {
-        let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::write(marker, "");
+impl Unjudged {
+    /// Leaves the event to a process of its own. `doubt`: the session is
+    /// closed until that process has judged it; otherwise the event is known
+    /// to be clean and only waits for another one's check.
+    fn hand_over(&self, doubt: bool) {
+        let mark = if doubt {
+            leave_unchecked(&self.dir, &self.session, crate::time::now_secs())
+        } else {
+            "-".to_string()
+        };
+        let at = self.at.to_string();
+        let args = [
+            "hook",
+            &self.agent,
+            "--space",
+            &self.space,
+            "--recheck",
+            &mark,
+            &at,
+        ];
+        let child = crate::drain::own_command(&args)
+            .and_then(|mut command| command.stdin(std::process::Stdio::piped()).spawn().ok());
+        if let Some(mut pipe) = child.and_then(|child| child.stdin) {
+            let _ = pipe.write_all(&self.payload);
+        }
     }
 }
 
 pub fn run(args: &[String]) {
-    std::thread::spawn(|| {
-        std::thread::sleep(DEADLINE);
-        give_up();
+    let again = args.get(3).is_some_and(|a| a == "--recheck");
+    std::thread::spawn(move || {
+        std::thread::sleep(if again {
+            RECHECK_TIME + HOLD_TIME
+        } else {
+            DEADLINE
+        });
+        let mut pending = pending();
+        if let Some(unjudged) = pending.take() {
+            unjudged.hand_over(true);
+        }
         std::process::exit(0);
     });
-    let _ = capture_once(args);
+    let _ = if again {
+        recheck_once(args)
+    } else {
+        capture_once(args)
+    };
+    // Not before the deadline has handed over what it took.
+    let _settled = pending();
+}
+
+/// `quipu hook <agent> --space <name> --recheck <mark> <at>`: judges the
+/// event on stdin again, with time to do it.
+fn recheck_once(args: &[String]) -> Option<()> {
+    let [agent, _, name, _, mark, at] = args else {
+        return None;
+    };
+    let dir = space::open(name)?;
+    let mut raw = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_PAYLOAD)
+        .read_to_end(&mut raw)
+        .ok()?;
+    let at = at.parse().ok()?;
+    if recheck(agent, &dir, mark, at, &raw, &Limits::RECHECK)? {
+        crate::drain::start_detached(name);
+    }
+    Some(())
+}
+
+/// Judges an event the hook left. Refused, the session is closed for good;
+/// clean, the mark is taken off and the event recorded, late but whole. If
+/// this cannot tell either, the mark stays. Says whether a turn has ended.
+fn recheck(
+    agent: &str,
+    dir: &Path,
+    mark: &str,
+    at: u64,
+    raw: &[u8],
+    limits: &Limits,
+) -> Option<bool> {
+    let lift = || {
+        if is_mark(mark) {
+            let _ = std::fs::remove_file(dir.join(UNCHECKED_DIR).join(mark));
+        }
+    };
+    let payload = json::parse(json::text_of(raw)?).ok()?;
+    let config = space::read_config(dir).ok()?;
+    let Some(captured) = capture::read_payload(agent, &payload, &private_roots(), at) else {
+        // Not an event at all: there was nothing to judge.
+        lift();
+        return None;
+    };
+    let mut event = captured.event;
+    let verdict = check(
+        &event,
+        &captured.raw,
+        &config.deny_remotes,
+        &config.deny_paths,
+        dir,
+        limits,
+    );
+    if verdict == Verdict::Unchecked {
+        return None;
+    }
+    lift();
+    if verdict == Verdict::Refused || captured.private {
+        return None;
+    }
+    let waited = Instant::now();
+    loop {
+        match session_state(dir, &event.session, &config) {
+            State::Open => break,
+            State::Refused => return None,
+            State::Unchecked { .. } if waited.elapsed() > HOLD_TIME => return None,
+            State::Unchecked { .. } => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    record(&mut event, &captured.raw, dir)
+}
+
+/// Writes a judged event to the spool. Says whether it ends a turn.
+fn record(event: &mut capture::Event, raw: &capture::Raw, dir: &Path) -> Option<bool> {
+    capture::mark_outside(event, raw);
+    spool::write(&dir.join(space::SPOOL_DIR), &event.to_json()).ok()?;
+    Some(event.kind == capture::Kind::TurnEnd)
 }
 
 fn capture_once(args: &[String]) -> Option<()> {
@@ -92,27 +217,52 @@ fn capture_once(args: &[String]) -> Option<()> {
         .chars()
         .take(capture::NAME_LIMIT)
         .collect();
+    // Closed for good: nothing in this event can change that.
+    if session_state(&dir, &session, &config) == State::Refused {
+        return None;
+    }
     if !session.is_empty() && !(config.deny_remotes.is_empty() && config.deny_paths.is_empty()) {
-        pending(Some(marker(&dir, &session)));
+        *pending() = Some(Unjudged {
+            agent: agent.clone(),
+            space: name.clone(),
+            dir: dir.clone(),
+            session: session.clone(),
+            at: now,
+            payload: raw,
+        });
     }
     let captured = capture::read_payload(agent, &payload, &private_roots(), now)?;
     let mut event = captured.event;
     // Asked of a private call too: it may name a refused repository besides.
-    let denied = is_denied(
+    let verdict = check(
         &event,
         &captured.raw,
         &config.deny_remotes,
         &config.deny_paths,
         &dir,
+        &Limits::HOOK,
     );
-    pending(None);
-    if denied || captured.private {
-        return None;
+    let mut judged = pending();
+    let unjudged = judged.take();
+    match verdict {
+        Verdict::Refused => return None,
+        Verdict::Unchecked => {
+            unjudged?.hand_over(true);
+            return None;
+        }
+        Verdict::Clean if captured.private => return None,
+        // Clean, but another event of the session is still being judged.
+        Verdict::Clean => {
+            if let State::Unchecked { at } = session_state(&dir, &session, &config) {
+                if crate::time::now_secs().saturating_sub(at) < HOLD {
+                    unjudged?.hand_over(false);
+                }
+                return None;
+            }
+        }
     }
-    // Once the session is judged: the mark does not wait for this.
-    capture::mark_outside(&mut event, &captured.raw);
-    spool::write(&dir.join(space::SPOOL_DIR), &event.to_json()).ok()?;
-    if event.kind == capture::Kind::TurnEnd {
+    drop(judged);
+    if record(&mut event, &captured.raw, &dir)? {
         // The hook's job ends here (DESIGN.md §3.1): the drain is a process
         // of its own and is not waited for.
         crate::drain::start_detached(name);
@@ -129,8 +279,13 @@ fn private_roots() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Sessions that touched a refused repository, one empty file each.
+/// Sessions that touched something refused, a file each that says what rule
+/// and when. An empty one is of a version before 0.2.5, which left the same
+/// mark on a session it had no time to judge.
 pub(crate) const DENIED_DIR: &str = "state/denied";
+/// Events not judged yet, a file each: `<session>.<seconds>-<random>`. A
+/// session with one is closed until it is gone.
+const UNCHECKED_DIR: &str = "state/unchecked";
 /// Distinct paths one event may name: a bound on memory, far past any
 /// command or pasted log. Past it the event is refused.
 const MAX_PATHS: usize = 100_000;
@@ -144,45 +299,246 @@ const DEPTH: usize = 64;
 /// the event. Tests run unoptimized and beside each other.
 const CHECK_TIME: Duration = Duration::from_millis(if cfg!(test) { 8000 } else { 1200 });
 
-fn marker(space_dir: &Path, session: &str) -> PathBuf {
+/// What one check may cost.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    time: Duration,
+    paths: usize,
+}
+
+impl Limits {
+    const HOOK: Limits = Limits {
+        time: CHECK_TIME,
+        paths: MAX_PATHS,
+    };
+    const RECHECK: Limits = Limits {
+        time: RECHECK_TIME,
+        paths: 20 * MAX_PATHS,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Verdict {
+    Clean,
+    /// It names a folder or repository the space refuses.
+    Refused,
+    /// It could not be looked at within the limits.
+    Unchecked,
+}
+
+/// Whether a session may use the space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum State {
+    Open,
+    Refused,
+    /// Closed until an event is judged; `at` is when the newest one came.
+    Unchecked {
+        at: u64,
+    },
+}
+
+/// Why a session is closed, for a person to read.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Why {
+    /// The rule it broke, as in the config.
+    Refused(String),
+    /// Closed by a version that did not say why.
+    Unknown,
+    Checking,
+    /// The check has ended without an answer, or was ended.
+    Unfinished,
+}
+
+pub(crate) struct Closed {
+    pub session: String,
+    pub at: u64,
+    pub why: Why,
+}
+
+/// Whether the check of an event that came at `at` can still be running.
+pub(crate) fn still_checking(at: u64) -> bool {
+    crate::time::now_secs().saturating_sub(at) <= RECHECK_TIME.as_secs()
+}
+
+/// Whether `mark` is a name [`leave_unchecked`] gives and no way elsewhere.
+fn is_mark(mark: &str) -> bool {
+    mark.contains('.')
+        && !mark.contains("..")
+        && mark
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+}
+
+/// Closes the session until the event is judged. Returns the mark's name.
+fn leave_unchecked(space_dir: &Path, session: &str, at: u64) -> String {
+    let dir = space_dir.join(UNCHECKED_DIR);
+    let name = format!(
+        "{}.{at}-{:x}",
+        mark_name(session),
+        crate::time::random_u64()
+    );
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join(&name), "");
+    name
+}
+
+/// The marks of events not judged yet: file, session, time.
+fn unchecked(space_dir: &Path) -> impl Iterator<Item = (PathBuf, String, u64)> {
+    std::fs::read_dir(space_dir.join(UNCHECKED_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let (session, rest) = name.split_once('.')?;
+            // One whose name cannot be read still closes its session.
+            let at = rest.split('-').next().and_then(|at| at.parse().ok());
+            Some((entry.path(), session.to_string(), at.unwrap_or(0)))
+        })
+}
+
+/// Closes the session for good, with the rule it broke. The first reason
+/// stays: what comes after it is not judged any more.
+fn refuse(space_dir: &Path, session: &str, rule: &str) {
+    let marker = marker(space_dir, session);
+    let at = crate::time::iso_utc(crate::time::now_secs());
+    let _ = std::fs::create_dir_all(space_dir.join(DENIED_DIR));
+    if let Ok(mut file) = std::fs::File::create_new(marker) {
+        let _ = file.write_all(format!("at = {at}\nrule = {rule}\n").as_bytes());
+    }
+}
+
+/// Every closed session of the space, newest first.
+pub(crate) fn closed(space_dir: &Path) -> Vec<Closed> {
+    if space::read_config(space_dir)
+        .is_ok_and(|c| c.deny_remotes.is_empty() && c.deny_paths.is_empty())
+    {
+        return Vec::new();
+    }
+    let refused = std::fs::read_dir(space_dir.join(DENIED_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let field = |name: &str| {
+                text.lines()
+                    .filter_map(|line| line.split_once(" = "))
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            };
+            let written = || {
+                let time = entry.metadata().ok()?.modified().ok()?;
+                let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+                Some(since.as_secs())
+            };
+            Closed {
+                session: entry.file_name().to_string_lossy().into_owned(),
+                at: field("at")
+                    .and_then(|at| crate::time::parse_iso_utc(&at))
+                    .or_else(written)
+                    .unwrap_or(0),
+                why: field("rule").map_or(Why::Unknown, Why::Refused),
+            }
+        });
+    let mut all: Vec<Closed> = refused.collect();
+    for (_, session, at) in unchecked(space_dir) {
+        if all.iter().any(|c| c.session == session) {
+            continue;
+        }
+        all.push(Closed {
+            session,
+            at,
+            why: if still_checking(at) {
+                Why::Checking
+            } else {
+                Why::Unfinished
+            },
+        });
+    }
+    all.sort_by_key(|c| std::cmp::Reverse(c.at));
+    all
+}
+
+/// Takes every mark off a session: the owner's word, never the program's.
+pub(crate) fn reopen(space_dir: &Path, session: &str) -> std::io::Result<()> {
+    let refused = marker(space_dir, session);
+    if refused.exists() {
+        std::fs::remove_file(refused)?;
+    }
+    let name = mark_name(session);
+    for (path, _, _) in unchecked(space_dir).filter(|(_, session, _)| *session == name) {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn mark_name(session: &str) -> String {
     // An id with no usable character still gets a file of its own, never
     // the folder itself (which would refuse every session after it).
-    let name = match space::safe_name(session) {
+    match space::safe_name(session) {
         n if n.is_empty() => "unnamed".to_string(),
         n => n,
-    };
-    space_dir.join(DENIED_DIR).join(name)
+    }
 }
 
-/// Whether the hook has refused this session, so that it gets nothing from
+fn marker(space_dir: &Path, session: &str) -> PathBuf {
+    space_dir.join(DENIED_DIR).join(mark_name(session))
+}
+
+/// Whether the hook has closed this session, so that it gets nothing from
 /// the space either. A space that refuses nothing keeps no such session.
-pub(crate) fn session_denied(space_dir: &Path, session: &str, config: &space::Config) -> bool {
-    !(session.is_empty() || (config.deny_remotes.is_empty() && config.deny_paths.is_empty()))
-        && marker(space_dir, session).exists()
+pub(crate) fn session_state(space_dir: &Path, session: &str, config: &space::Config) -> State {
+    if session.is_empty() || (config.deny_remotes.is_empty() && config.deny_paths.is_empty()) {
+        return State::Open;
+    }
+    let name = mark_name(session);
+    let newest = unchecked(space_dir)
+        .filter(|(_, session, _)| *session == name)
+        .map(|(_, _, at)| at)
+        .max();
+    // Asked last: a check that finds something leaves this mark before it
+    // takes its own off.
+    if marker(space_dir, session).exists() {
+        return State::Refused;
+    }
+    newest.map_or(State::Open, |at| State::Unchecked { at })
 }
 
-/// True when the event must not be recorded in this space because of a
-/// repository it refuses (DESIGN.md §1.1). Costs nothing when the space has
-/// no `deny_remotes`.
+/// Whether the session has a mark, whatever the space refuses now.
+pub(crate) fn is_marked(space_dir: &Path, session: &str) -> bool {
+    let name = mark_name(session);
+    marker(space_dir, session).exists()
+        || unchecked(space_dir).any(|(_, session, _)| session == name)
+}
+
+/// Whether this session gets nothing from the space, for good or for now.
+pub(crate) fn session_closed(space_dir: &Path, session: &str, config: &space::Config) -> bool {
+    session_state(space_dir, session, config) != State::Open
+}
+
+/// Judges an event by what the space refuses (DESIGN.md §1.1), and closes
+/// its session if it names any of that. Costs nothing when the space refuses
+/// nothing.
 ///
 /// A session is refused as a whole from the first event that touches such a
 /// repository: its later prompts and answers are about that work even when
 /// they name no path. And touching is judged by every place the event names,
 /// not only by where the session was started — a session opened in a parent
 /// folder that runs `cd work-repo && …` is working in the work repository.
-fn is_denied(
+fn check(
     event: &capture::Event,
     raw: &capture::Raw,
     deny: &[String],
     paths: &[String],
     space_dir: &Path,
-) -> bool {
+    limits: &Limits,
+) -> Verdict {
     if deny.is_empty() && paths.is_empty() {
-        return false;
+        return Verdict::Clean;
     }
-    let marker = marker(space_dir, &event.session);
-    if marker.exists() {
-        return true;
+    if marker(space_dir, &event.session).exists() {
+        return Verdict::Refused;
     }
     // The payload's own `cwd`: the event's is cut and redacted.
     let cwd = if raw.cwd.is_empty() {
@@ -191,25 +547,35 @@ fn is_denied(
         &raw.cwd
     };
     // Where the session is cannot be told: refuse rather than guess.
-    let denied = cwd.trim().is_empty() || reaches(Path::new(cwd), event, raw, deny, paths);
-    if denied {
-        mark(&marker);
+    let rule = if cwd.trim().is_empty() {
+        Err("the event named no working folder".to_string())
+    } else {
+        reaches(Path::new(cwd), event, raw, deny, paths, limits)
+    };
+    match rule {
+        Ok(verdict) => verdict,
+        Err(rule) => {
+            refuse(space_dir, &event.session, &rule);
+            Verdict::Refused
+        }
     }
-    denied
 }
 
-/// Whether any place the event names is refused: where the session is, the
-/// file it touched, and each path in its command or arguments. What cannot be
-/// looked at within the limits counts as refused.
+/// Looks at every place the event names: where the session is, the file it
+/// touched, and each path in its command or arguments. The error is the rule
+/// that refuses one of them.
 fn reaches(
     cwd: &Path,
     event: &capture::Event,
     raw: &capture::Raw,
     deny: &[String],
     paths: &[String],
-) -> bool {
-    let mut named = Named::default();
-    let started = named.started;
+    limits: &Limits,
+) -> Result<Verdict, String> {
+    let mut named = Named {
+        limits: *limits,
+        ..Named::default()
+    };
     named.push(cwd.to_path_buf(), false);
     named.path(cwd, &event.target);
     named.call(cwd, raw);
@@ -217,13 +583,19 @@ fn reaches(
     named.text(cwd, &event.input, false);
     named.text(cwd, &event.target, false);
     if named.overflow {
-        return true;
+        return Ok(Verdict::Unchecked);
     }
-    let mut fence = Fence::new(deny, paths, started);
-    named
+    let mut fence = Fence::new(deny, paths, &named);
+    let stopped = named
         .paths
         .iter()
-        .any(|(path, glob)| fence.refuses(path) || (*glob && fence.refuses_pattern(path)))
+        .any(|(path, glob)| fence.refuses(path) || (*glob && fence.refuses_pattern(path)));
+    match fence.rule {
+        Some(rule) => Err(rule),
+        // Stopped by the clock, not by a rule.
+        None if stopped => Ok(Verdict::Unchecked),
+        None => Ok(Verdict::Clean),
+    }
 }
 
 /// One entry of a folder a pattern reaches into.
@@ -250,11 +622,19 @@ struct Fence<'a> {
     named: HashSet<PathBuf>,
     walked: HashSet<PathBuf>,
     listed: HashMap<PathBuf, Vec<Entry>>,
+    /// Whether no refused folder is on another machine; asked when a path of
+    /// one is met.
+    local: Option<bool>,
+    /// The rule that refused, once one has.
+    rule: Option<String>,
     started: Instant,
+    time: Duration,
 }
 
+/// The questions below answer `true` to stop: something is refused, and
+/// `rule` says by what, or there is no time left.
 impl<'a> Fence<'a> {
-    fn new(deny: &'a [String], paths: &'a [String], started: Instant) -> Self {
+    fn new(deny: &'a [String], paths: &'a [String], named: &Named) -> Self {
         let mut names = Vec::new();
         for pattern in paths {
             let pattern = pattern.trim();
@@ -283,19 +663,40 @@ impl<'a> Fence<'a> {
             named: HashSet::new(),
             walked: HashSet::new(),
             listed: HashMap::new(),
-            started,
+            local: None,
+            rule: None,
+            started: named.started,
+            time: named.limits.time,
         }
     }
 
     fn late(&self) -> bool {
-        self.started.elapsed() > CHECK_TIME
+        self.started.elapsed() > self.time
     }
 
     /// Whether `path` is in a refused folder or repository.
     fn refuses(&mut self, path: &Path) -> bool {
         self.late()
-            || (!self.paths.is_empty() && self.in_folder(path))
+            || (!self.paths.is_empty() && !self.elsewhere(path) && self.in_folder(path))
             || (!self.deny.is_empty() && self.in_repository(path))
+    }
+
+    /// Whether `path` is on another machine while every refused folder is on
+    /// this one. Then the disk is not asked: `//x/y` in a command is a comment
+    /// or a piece of `sed` more often than a machine called `x`, and Windows
+    /// looks for one for 2.7 s before it says there is none.
+    fn elsewhere(&mut self, path: &Path) -> bool {
+        let paths = self.paths;
+        project::on_network(path)
+            && *self
+                .local
+                .get_or_insert_with(|| project::rules_are_local(paths))
+    }
+
+    fn folder_refused(&mut self, path: &Path) -> bool {
+        let rule = project::path_rule(path, self.paths);
+        self.rule = rule.map(|rule| format!("deny_paths = {rule}"));
+        rule.is_some()
     }
 
     fn may_end_a_folder(&self, name: &str) -> bool {
@@ -319,9 +720,9 @@ impl<'a> Fence<'a> {
                 let link = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
                 self.in_folder(parent)
                     || ((link || self.may_end_a_folder(&name.to_string_lossy().to_lowercase()))
-                        && project::path_refused(path, self.paths))
+                        && self.folder_refused(path))
             }
-            _ => project::path_refused(path, self.paths),
+            _ => self.folder_refused(path),
         };
         self.folders.insert(path.to_path_buf(), verdict);
         verdict
@@ -367,7 +768,11 @@ impl<'a> Fence<'a> {
                 .flatten()
                 .filter(|dir| dir.join(".git").exists())
                 .collect::<Vec<_>>();
-            if holds.iter().any(|dir| project::refused(dir, self.deny)) {
+            if let Some(rule) = holds
+                .iter()
+                .find_map(|dir| project::remote_rule(dir, self.deny))
+            {
+                self.rule = Some(format!("deny_remotes = {rule}"));
                 return true;
             }
             if !holds.is_empty() {
@@ -383,13 +788,16 @@ impl<'a> Fence<'a> {
     /// with the name of a refused folder. A folder of any number of plain
     /// files costs its listing and no more.
     fn refuses_pattern(&mut self, pattern: &Path) -> bool {
+        if self.deny.is_empty() && self.elsewhere(pattern) {
+            return false;
+        }
         let mut found = vec![PathBuf::new()];
         let mut wild = false;
         let mut parts = pattern.components().peekable();
         while let Some(part) = parts.next() {
             let text = part.as_os_str().to_string_lossy();
             // The prefix of a verbatim Windows path holds a `?`.
-            let is_pattern = matches!(part, Component::Normal(_)) && text.contains(['*', '?', '[']);
+            let is_pattern = matches!(part, Component::Normal(_)) && has_wildcard(&text);
             if !is_pattern {
                 found.iter_mut().for_each(|p| p.push(part));
                 continue;
@@ -468,6 +876,7 @@ pub(crate) struct Named {
     /// There is more than can be looked at within the limits.
     pub overflow: bool,
     started: Instant,
+    limits: Limits,
 }
 
 impl Default for Named {
@@ -477,6 +886,7 @@ impl Default for Named {
             seen: HashSet::new(),
             overflow: false,
             started: Instant::now(),
+            limits: Limits::HOOK,
         }
     }
 }
@@ -924,7 +1334,7 @@ impl<'a> Walk<'a> {
     /// The folder `cd acme*` enters: the first its last part stands for.
     fn expanded(&mut self, pattern: &Path) -> Option<PathBuf> {
         let want = pattern.file_name()?.to_string_lossy().to_lowercase();
-        if !want.contains(['*', '?', '[']) || self.listed >= MAX_LISTED {
+        if !has_wildcard(&want) || self.listed >= MAX_LISTED {
             return None;
         }
         self.listed += 1;
@@ -1030,12 +1440,12 @@ impl<'a> Walk<'a> {
 
 impl Named {
     fn push(&mut self, path: PathBuf, glob: bool) {
-        if self.paths.len() >= MAX_PATHS {
+        if self.paths.len() >= self.limits.paths {
             self.overflow |= !self.seen.contains(&path);
         } else if self.seen.insert(path.clone()) {
             self.paths.push((path, glob));
             self.overflow |=
-                self.paths.len().is_multiple_of(256) && self.started.elapsed() > CHECK_TIME;
+                self.paths.len().is_multiple_of(256) && self.started.elapsed() > self.limits.time;
         }
     }
 
@@ -1082,23 +1492,42 @@ impl Named {
     }
 }
 
+/// Whether a shell would take this part of a path for a pattern. A `[` that
+/// nothing closes is an ordinary character: `grep "\\[1, 2\\]"` is no pattern
+/// for every folder of the disk.
+fn has_wildcard(part: &str) -> bool {
+    part.contains(['*', '?'])
+        || part
+            .split_once('[')
+            .is_some_and(|(_, rest)| class_end(rest).is_some())
+}
+
+/// Where in `rest`, the text after a `[`, its class ends. A `]` right after
+/// the `[`, or after the `!` or `^` that turns it round, is one of its
+/// characters.
+fn class_end(rest: &str) -> Option<usize> {
+    let from = usize::from(rest.starts_with(['!', '^']));
+    let (first, _) = rest[from..].char_indices().nth(1)?;
+    let at = rest[from + first..].find(']')?;
+    Some(from + first + at + 1)
+}
+
 /// Whether a shell pattern could stand for `name`, both lower case. `?` and
 /// `[…]` are taken for `*`, which can only refuse more; as in a shell, no
 /// wildcard reaches a name that starts with a dot.
 pub(crate) fn glob_matches(pattern: &str, name: &str) -> bool {
-    if !pattern.contains(['*', '?', '[']) || (name.starts_with('.') && !pattern.starts_with('.')) {
+    if !has_wildcard(pattern) || (name.starts_with('.') && !pattern.starts_with('.')) {
         return false;
     }
     let mut wide = String::with_capacity(pattern.len());
-    let mut class = false;
-    for c in pattern.chars() {
+    let mut rest = pattern;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
         match c {
-            '[' => {
-                class = true;
+            '[' if let Some(end) = class_end(rest) => {
                 wide.push('*');
+                rest = &rest[end..];
             }
-            ']' if class => class = false,
-            _ if class => {}
             '?' => wide.push('*'),
             c => wide.push(c),
         }
@@ -1110,6 +1539,17 @@ pub(crate) fn glob_matches(pattern: &str, name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::json;
+
+    /// Whether the hook would keep the event out within its own limits.
+    fn is_denied(
+        event: &capture::Event,
+        raw: &capture::Raw,
+        deny: &[String],
+        paths: &[String],
+        space: &Path,
+    ) -> bool {
+        check(event, raw, deny, paths, space, &Limits::HOOK) != Verdict::Clean
+    }
 
     /// The hook's own path: payload, event, fence.
     fn denied_call(
@@ -1533,14 +1973,153 @@ mod tests {
     }
 
     #[test]
-    fn a_session_the_deadline_finds_unjudged_is_marked() {
-        let space = crate::newfile::scratch("fence-deadline");
-        let left = marker(&space, "unjudged");
-        pending(Some(marker(&space, "judged")));
-        pending(Some(left.clone()));
-        give_up();
-        pending(None);
-        assert!(left.exists() && !marker(&space, "judged").exists());
+    fn a_slow_check_closes_a_session_only_until_it_is_done() {
+        let (base, code, _, paths) = fenced_code("fence-slow");
+        let space = base.join("space");
+        std::fs::create_dir_all(space.join(space::SPOOL_DIR)).unwrap();
+        let config = format!("deny_paths = {}\n", paths[0]);
+        std::fs::write(space.join(space::CONFIG_FILE), config).unwrap();
+        let config = space::read_config(&space).unwrap();
+        let state = |session: &str| session_state(&space, session, &config);
+        let spooled = || spool::list(&space.join(space::SPOOL_DIR)).unwrap().len();
+        // A disk so slow that the time is over before the first answer.
+        let slow = Limits {
+            time: Duration::ZERO,
+            ..Limits::HOOK
+        };
+        let payload = |session: &str, command: &str| {
+            let str = |s: &str| json::Value::Str(s.into());
+            let input = json::Value::Obj(vec![("command".into(), str(command))]);
+            let payload = json::Value::Obj(vec![
+                ("session_id".into(), str(session)),
+                ("cwd".into(), str(&code.to_string_lossy())),
+                ("hook_event_name".into(), str("PostToolUse")),
+                ("tool_name".into(), str("Bash")),
+                ("tool_input".into(), input),
+            ]);
+            json::to_string(&payload).into_bytes()
+        };
+        let now = crate::time::now_secs();
+        let again = |session: &str, mark: &str, command: &str, limits: &Limits| {
+            let payload = payload(session, command);
+            recheck("claude", &space, mark, now, &payload, limits)
+        };
+
+        // Nothing is recorded or opened while the check gives no answer.
+        let mark = leave_unchecked(&space, "slow", now);
+        assert_eq!(state("slow"), State::Unchecked { at: now });
+        assert_eq!(state("slow-2"), State::Open);
+        assert_eq!(again("slow", &mark, "cd mine && make", &slow), None);
+        assert_eq!(state("slow"), State::Unchecked { at: now });
+        assert_eq!(spooled(), 0);
+        assert_eq!(closed(&space)[0].why, Why::Checking);
+
+        // Once it does, the event is recorded late and the session is open.
+        assert_eq!(
+            again("slow", &mark, "cd mine && make", &Limits::HOOK),
+            Some(false)
+        );
+        assert_eq!((state("slow"), spooled()), (State::Open, 1));
+        assert!(closed(&space).is_empty());
+
+        // Found refused by the later check, it is closed for good, with why.
+        let mark = leave_unchecked(&space, "work", now);
+        assert_eq!(
+            again("work", &mark, "cd acmework && make", &Limits::HOOK),
+            None
+        );
+        assert_eq!((state("work"), spooled()), (State::Refused, 1));
+        let rule = format!("deny_paths = {}", paths[0]);
+        let list = closed(&space);
+        assert_eq!((list.len(), &list[0].why), (1, &Why::Refused(rule)));
+        assert!(list[0].at >= now && list[0].at < now + 60);
+
+        // One event's answer does not open a session another one closes: the
+        // clean one is held, and dropped when that one is refused.
+        let first = leave_unchecked(&space, "two", now);
+        let second = leave_unchecked(&space, "two", now);
+        std::thread::scope(|threads| {
+            let held = threads.spawn(|| again("two", &first, "cd mine && make", &Limits::HOOK));
+            std::thread::sleep(Duration::from_millis(300));
+            assert_ne!(state("two"), State::Open);
+            assert_eq!(again("two", &second, "cat acmework/x", &Limits::HOOK), None);
+            assert_eq!(held.join().unwrap(), None);
+        });
+        assert_eq!((state("two"), spooled()), (State::Refused, 1));
+
+        // A check that was ended leaves the session closed, and says so.
+        leave_unchecked(&space, "lost", now - 10_000);
+        assert_ne!(state("lost"), State::Open);
+        let why = |session: &str| {
+            let mut all = closed(&space).into_iter();
+            all.find(|c| c.session == session).map(|c| c.why)
+        };
+        assert_eq!(why("lost"), Some(Why::Unfinished));
+        // A mark of an earlier version is kept, and nothing is made up.
+        std::fs::write(marker(&space, "old"), "").unwrap();
+        assert_eq!(state("old"), State::Refused);
+        assert_eq!(why("old"), Some(Why::Unknown));
+        // Only the session named is opened.
+        reopen(&space, "lost").unwrap();
+        reopen(&space, "work").unwrap();
+        assert_eq!((state("lost"), state("work")), (State::Open, State::Open));
+        assert_eq!(
+            (state("two"), state("old")),
+            (State::Refused, State::Refused)
+        );
+        // A mark's name leads nowhere else.
+        assert!(is_mark(&second) && !is_mark("-") && !is_mark("../denied/two.x"));
+    }
+
+    /// The brackets of a regular expression are not a shell's: on Windows
+    /// `\\[1` read as "any folder of the disk's root".
+    #[test]
+    fn a_bracket_nothing_closes_is_no_pattern() {
+        for (pattern, name, matches) in [
+            ("acme[a-z]ork", "acmework", true),
+            ("[a]cme*", "acmework", true),
+            ("[]a]cme", "acme", true),
+            ("[!]b]cme", "acme", true),
+            ("[a]cm[e]", "acme", true),
+            ("[é]cme", "écme", true),
+            ("[11,", "acmework", false),
+            ("[", "acmework", false),
+            ("[]", "acmework", false),
+            ("[ab*", "acmework", false),
+            ("[ab*", "[abc", true),
+        ] {
+            assert_eq!(glob_matches(pattern, name), matches, "{pattern} {name}");
+        }
+        let (base, code, _, paths) = fenced_code("fence-bracket");
+        let space = base.join("space");
+        let judged = |command: &str| judged(&space, &code, command, &[], &paths).0;
+        // From the folder that holds the refused one.
+        assert!(!judged(r#"grep -n "./[11, 37" mine"#));
+        assert!(!judged(r#"grep -n "const K = \[\[11, 37\]" mine/a.js"#));
+        assert!(judged("ls ./[a]cmework"));
+    }
+
+    /// Windows looks for a machine that is not there for seconds; a random
+    /// name is not in its cache.
+    #[test]
+    #[cfg(windows)]
+    fn two_slashes_in_a_command_are_not_looked_for_on_the_network() {
+        let (base, code, _, paths) = fenced_code("fence-network");
+        let space = base.join("space");
+        let host = format!("q{:x}", crate::time::random_u64() >> 24);
+        for command in [
+            format!("ls //{host}/share"),
+            format!("sed 's/<x>.*<\\/{host}>//g; s/a/b/'"),
+            format!("cat //{host}/share/*.txt"),
+        ] {
+            let (denied, took) = judged(&space, &code, &command, &[], &paths);
+            assert!(!denied, "{command}");
+            assert!(took < Duration::from_millis(1000), "{command}: {took:?}");
+        }
+        // A refused folder of another machine is still refused.
+        let network = [format!("//{host}/share/acme")];
+        let work = format!("cat //{host}/share/acme/a.txt");
+        assert!(judged(&space, &code, &work, &[], &network).0);
     }
 
     /// Random text of the marks a command is made of, then a `cd` into a
