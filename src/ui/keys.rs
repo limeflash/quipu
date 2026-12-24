@@ -271,6 +271,7 @@ mod tests {
         config.push_str(lines);
         fs::write(dir.join(space::CONFIG_FILE), config).unwrap();
         Server {
+            phone: crate::ui::telegram::stand_in(),
             space: "personal".into(),
             dir,
             key: KEY.into(),

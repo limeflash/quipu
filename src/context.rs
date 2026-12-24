@@ -395,6 +395,8 @@ pub fn run(args: &[String]) {
         && let Some(dir) = space::open(name)
     {
         crate::sync::start_detached(&dir, name);
+        // The owner's bot, if one is connected, listens again.
+        crate::telegram::start_if_connected(&dir, name);
     }
     if let Some(text) = block(args) {
         let answer = answer(text, args.get(2).map(String::as_str) == Some("vibe"));

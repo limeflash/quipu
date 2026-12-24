@@ -39,6 +39,7 @@ mod models;
 mod resources;
 mod settings;
 mod store;
+mod telegram;
 
 /// Tried first; any free port is taken when it is in use.
 const DEFAULT_PORT: u16 = 4780;
@@ -77,8 +78,14 @@ const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
 const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
-const POSTED: [&str; 21] = [
+const POSTED: [&str; 27] = [
     REOPEN_PATH,
+    "/api/telegram/connect",
+    "/api/telegram/code",
+    "/api/telegram/confirm",
+    "/api/telegram/notify",
+    "/api/telegram/test",
+    "/api/telegram/disconnect",
     "/api/records/forget",
     "/api/records/move",
     "/api/records/restore",
@@ -187,6 +194,8 @@ struct Server {
     changing: std::sync::Mutex<()>,
     /// Where the agents keep their configuration.
     agents: crate::agents::Roots,
+    /// How the owner's bot is reached.
+    phone: telegram::Phone,
 }
 
 /// The last seven days of agents using the memory, oldest first: per day
@@ -1521,6 +1530,13 @@ impl Server {
             ["sessions", "reopen"] => self.session_reopen(request),
             ["sessions", id] => self.one_session(id),
             ["closed"] => self.closed(),
+            ["telegram"] => self.telegram(),
+            ["telegram", "connect"] => self.telegram_connect(request),
+            ["telegram", "code"] => self.telegram_code(request),
+            ["telegram", "confirm"] => self.telegram_confirm(request),
+            ["telegram", "notify"] => self.telegram_notify(request),
+            ["telegram", "test"] => self.telegram_test(request),
+            ["telegram", "disconnect"] => self.telegram_disconnect(request),
             ["user"] => self.user(),
             ["models", "keys"] => self.models_keys(),
             ["models", "available"] => self.models_available(),
@@ -1839,6 +1855,7 @@ pub fn run(args: &[String]) -> i32 {
             use_cli: true,
             claude_dir: None,
         },
+        phone: telegram::PHONE,
         token: match secret_key() {
             Ok(token) => token,
             Err(e) => {
@@ -1859,6 +1876,7 @@ pub fn run(args: &[String]) -> i32 {
         server.space,
         IDLE_SECS / 60
     );
+    (server.phone.start)(&server.dir, &server.space);
     // What a server that was killed could not take away.
     crate::newfile::sweep(&server.dir.join("state"), IDLE_SECS, |path| {
         !path
@@ -1949,6 +1967,7 @@ mod tests {
                 use_cli: false,
                 claude_dir: None,
             },
+            phone: telegram::stand_in(),
         }
     }
 
@@ -2145,6 +2164,75 @@ mod tests {
         );
         assert_eq!(get(&server, "/api/records?limit=0").0, 400);
         assert_eq!(get(&server, "/api/records?before=yesterday").0, 400);
+    }
+
+    #[test]
+    fn the_page_connects_a_bot_and_every_change_needs_the_token() {
+        let server = server(Vec::new());
+        let post = |path: &str, body: String| {
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:4780\r\nCookie: {COOKIE}={KEY}\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let mut request = parse_head(&head).unwrap();
+            request.body = body;
+            let response = server.answer(&request);
+            let text = String::from_utf8(response.body).unwrap();
+            (response.status, text)
+        };
+        // Made while the test runs: no key is written here.
+        let key = |first: char| format!("{first}{}:{}", "1".repeat(8), "a".repeat(35));
+        let with_token = |fields: &str| format!("{{\"token\":\"{TOKEN}\"{fields}}}");
+        let paths: Vec<&str> = POSTED
+            .into_iter()
+            .filter(|p| p.starts_with("/api/telegram/"))
+            .collect();
+        assert_eq!(paths.len(), 6);
+        for path in &paths {
+            let body = format!("{{\"key\":\"{}\",\"yes\":true,\"on\":false}}", key('1'));
+            assert_eq!(post(path, body).0, 403, "{path} without the token");
+            let get = get(&server, path).0;
+            assert_eq!(get, 405, "{path} by GET");
+        }
+        assert!(!server.dir.join("telegram.json").exists());
+
+        let shown = || get(&server, "/api/telegram").1;
+        assert_eq!(shown().str_at("state"), Some("off"));
+        for (first, word) in [('4', "key"), ('5', "used"), ('6', "network")] {
+            let fields = format!(",\"key\":\"{}\"", key(first));
+            let (status, text) = post("/api/telegram/connect", with_token(&fields));
+            assert_eq!(status, 400, "{text}");
+            assert_eq!(text, format!("{{\"error\":\"{word}\"}}"));
+        }
+        let (status, text) = post("/api/telegram/test", with_token(""));
+        assert_eq!((status, text.as_str()), (400, "{\"error\":\"off\"}"));
+
+        let mut answers = String::new();
+        let mut ok = |path: &str, fields: &str| {
+            let (status, text) = post(path, with_token(fields));
+            assert_eq!(status, 200, "{path}: {text}");
+            answers += &text;
+            json::parse(&text).unwrap()
+        };
+        let fields = format!(",\"key\":\"{}\"", key('1'));
+        let v = ok("/api/telegram/connect", &fields);
+        assert_eq!(v.str_at("state"), Some("code"));
+        assert_eq!(v.str_at("bot"), Some("acme_bot"));
+        let code = v.str_at("code").unwrap().to_string();
+        assert_eq!(code.len(), 6);
+        let v = ok("/api/telegram/code", "");
+        assert_ne!(v.str_at("code"), Some(code.as_str()));
+        let v = ok("/api/telegram/confirm", ",\"yes\":true");
+        assert_eq!(v.str_at("state"), Some("code"), "nobody to confirm");
+        crate::telegram::tests::connect_owner(&server.dir, "en");
+        let v = ok("/api/telegram/notify", ",\"on\":false");
+        assert_eq!(v.get("notify"), Some(&Value::Bool(false)));
+        ok("/api/telegram/test", "");
+        assert_eq!(shown().str_at("state"), Some("on"));
+        let v = ok("/api/telegram/disconnect", "");
+        assert_eq!(v.str_at("state"), Some("off"));
+        assert!(!answers.contains(&"a".repeat(35)), "{answers}");
+        assert!(!answers.contains("4200000001"), "{answers}");
     }
 
     #[test]

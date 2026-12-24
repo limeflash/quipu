@@ -114,10 +114,94 @@ fn recheck_once(args: &[String]) -> Option<()> {
         .read_to_end(&mut raw)
         .ok()?;
     let at = at.parse().ok()?;
-    if recheck(agent, &dir, mark, at, &raw, &Limits::RECHECK)? {
+    // Before the check: one that is ended says nothing afterwards.
+    if tell_unfinished(agent, &dir, mark, at, &raw) {
+        crate::telegram::start_if_connected(&dir, name);
+    }
+    let turn = recheck(agent, &dir, mark, at, &raw, &Limits::RECHECK);
+    if crate::telegram::has_queue(&dir) {
+        crate::telegram::start_if_connected(&dir, name);
+    }
+    if turn? {
         crate::drain::start_detached(name);
     }
     Some(())
+}
+
+/// Leaves word of a session closed until this event is judged: the listener
+/// sends it only if the mark is still there when no check can be running any
+/// more (DESIGN.md §10.5). Says whether it did.
+fn tell_unfinished(agent: &str, dir: &Path, mark: &str, at: u64, raw: &[u8]) -> bool {
+    let queued = || {
+        if !is_mark(mark) || !crate::telegram::wanted(dir) {
+            return None;
+        }
+        let payload = json::parse(json::text_of(raw)?).ok()?;
+        let config = space::read_config(dir).ok()?;
+        let captured = capture::read_payload(agent, &payload, &private_roots(), at)?;
+        let session = session_of(&payload);
+        if session.is_empty()
+            || own_folder_refused(folder_of(&captured.event, &captured.raw), &config)
+        {
+            return None;
+        }
+        let reason = crate::telegram::Reason::Unfinished;
+        Some(crate::telegram::queue(dir, &session, reason, Some(mark)))
+    };
+    queued().unwrap_or(false)
+}
+
+/// Leaves word, for the owner's phone, of a session this call has closed for
+/// good: not of one whose own folder is refused, it was started there on
+/// purpose. With no bot connected it costs one file read; nothing here waits
+/// or fails the hook. Says whether it did.
+fn tell(dir: &Path, session: &str, cwd: &str, rule: &str, config: &space::Config) -> bool {
+    use crate::telegram::Reason;
+    // A session with no name is closed to nobody.
+    if session.is_empty() || !crate::telegram::wanted(dir) || own_folder_refused(cwd, config) {
+        return false;
+    }
+    let reason = if rule.starts_with("deny_paths") {
+        Reason::Folder
+    } else if rule.starts_with("deny_remotes") {
+        Reason::Repository
+    } else {
+        Reason::Unfinished
+    };
+    crate::telegram::queue(dir, session, reason, None)
+}
+
+/// Whether the folder a session works in is refused itself. Out of time is
+/// refused too: in doubt nothing is told.
+fn own_folder_refused(cwd: &str, config: &space::Config) -> bool {
+    if cwd.trim().is_empty() {
+        return false;
+    }
+    let cwd = Path::new(cwd);
+    let mut named = Named {
+        limits: Limits::HOOK,
+        ..Named::default()
+    };
+    named.push(cwd.to_path_buf(), false);
+    Fence::new(&config.deny_remotes, &config.deny_paths, &named).refuses(cwd)
+}
+
+/// The payload's own `cwd`: the event's is cut and redacted.
+fn folder_of<'a>(event: &'a capture::Event, raw: &'a capture::Raw) -> &'a str {
+    if raw.cwd.is_empty() {
+        &event.cwd
+    } else {
+        &raw.cwd
+    }
+}
+
+fn session_of(payload: &json::Value) -> String {
+    payload
+        .str_at("session_id")
+        .unwrap_or("")
+        .chars()
+        .take(capture::NAME_LIMIT)
+        .collect()
 }
 
 /// Judges an event the hook left. Refused, the session is closed for good;
@@ -144,7 +228,7 @@ fn recheck(
         return None;
     };
     let mut event = captured.event;
-    let verdict = check(
+    let (verdict, rule) = check(
         &event,
         &captured.raw,
         &config.deny_remotes,
@@ -154,6 +238,11 @@ fn recheck(
     );
     if verdict == Verdict::Unchecked {
         return None;
+    }
+    // Before the unchecked mark goes, the refusal is told.
+    if let Some(rule) = rule {
+        let cwd = folder_of(&event, &captured.raw);
+        tell(dir, &event.session, cwd, &rule, &config);
     }
     lift();
     if verdict == Verdict::Refused || captured.private {
@@ -211,12 +300,7 @@ fn capture_once(args: &[String]) -> Option<()> {
     };
     // No readable config, no capture: the deny list is in it.
     let config = space::read_config(&dir).ok()?;
-    let session: String = payload
-        .str_at("session_id")
-        .unwrap_or("")
-        .chars()
-        .take(capture::NAME_LIMIT)
-        .collect();
+    let session = session_of(&payload);
     // Closed for good: nothing in this event can change that.
     if session_state(&dir, &session, &config) == State::Refused {
         return None;
@@ -234,7 +318,7 @@ fn capture_once(args: &[String]) -> Option<()> {
     let captured = capture::read_payload(agent, &payload, &private_roots(), now)?;
     let mut event = captured.event;
     // Asked of a private call too: it may name a refused repository besides.
-    let verdict = check(
+    let (verdict, rule) = check(
         &event,
         &captured.raw,
         &config.deny_remotes,
@@ -245,7 +329,16 @@ fn capture_once(args: &[String]) -> Option<()> {
     let mut judged = pending();
     let unjudged = judged.take();
     match verdict {
-        Verdict::Refused => return None,
+        Verdict::Refused => {
+            // The mark is in place; the message and its process come after.
+            let cwd = folder_of(&event, &captured.raw);
+            if let Some(rule) = rule
+                && tell(&dir, &event.session, cwd, &rule, &config)
+            {
+                crate::telegram::start_if_connected(&dir, name);
+            }
+            return None;
+        }
         Verdict::Unchecked => {
             unjudged?.hand_over(true);
             return None;
@@ -370,7 +463,7 @@ fn is_mark(mark: &str) -> bool {
 }
 
 /// Closes the session until the event is judged. Returns the mark's name.
-fn leave_unchecked(space_dir: &Path, session: &str, at: u64) -> String {
+pub(crate) fn leave_unchecked(space_dir: &Path, session: &str, at: u64) -> String {
     let dir = space_dir.join(UNCHECKED_DIR);
     let name = format!(
         "{}.{at}-{:x}",
@@ -398,14 +491,69 @@ fn unchecked(space_dir: &Path) -> impl Iterator<Item = (PathBuf, String, u64)> {
 }
 
 /// Closes the session for good, with the rule it broke. The first reason
-/// stays: what comes after it is not judged any more.
-fn refuse(space_dir: &Path, session: &str, rule: &str) {
+/// stays: what comes after it is not judged any more. Says whether this call
+/// is what closed it.
+pub(crate) fn refuse(space_dir: &Path, session: &str, rule: &str) -> bool {
     let marker = marker(space_dir, session);
     let at = crate::time::iso_utc(crate::time::now_secs());
     let _ = std::fs::create_dir_all(space_dir.join(DENIED_DIR));
-    if let Ok(mut file) = std::fs::File::create_new(marker) {
-        let _ = file.write_all(format!("at = {at}\nrule = {rule}\n").as_bytes());
+    let Ok(mut file) = std::fs::File::create_new(marker) else {
+        return false;
+    };
+    // The number tells this closing from the next one of the same session.
+    let id = crate::time::random_u64();
+    let _ = file.write_all(format!("at = {at}\nrule = {rule}\nid = {id:x}\n").as_bytes());
+    true
+}
+
+/// One mark that closes a session: what a message of the owner's bot is about
+/// (DESIGN.md §10.5). The same session closed again has another.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Mark {
+    /// Closed for good, or until an event is judged.
+    pub denied: bool,
+    /// The mark's file.
+    pub name: String,
+    /// The second it closed the session.
+    pub at: u64,
+    /// The mark's own number and when its file was written.
+    pub id: String,
+}
+
+/// The marks on a session, as they are now. Reads only.
+pub(crate) fn marks(space_dir: &Path, session: &str) -> Vec<Mark> {
+    let name = mark_name(session);
+    let written = |path: &Path| {
+        let time = std::fs::metadata(path).ok()?.modified().ok()?;
+        Some(time.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos())
+    };
+    let mut found = Vec::new();
+    let refused = marker(space_dir, session);
+    if let Some(written) = written(&refused) {
+        let text = std::fs::read_to_string(&refused).unwrap_or_default();
+        let field = |name: &str| text.lines().find_map(|line| line.strip_prefix(name));
+        let at = field("at = ")
+            .and_then(crate::time::parse_iso_utc)
+            .unwrap_or((written / 1_000_000_000) as u64);
+        found.push(Mark {
+            denied: true,
+            name: name.clone(),
+            at,
+            id: format!("{}-{written}", field("id = ").unwrap_or("")),
+        });
     }
+    for (path, _, at) in unchecked(space_dir).filter(|(_, session, _)| *session == name) {
+        if let (Some(file), Some(written)) = (path.file_name(), written(&path)) {
+            found.push(Mark {
+                denied: false,
+                // Its name has a number of its own.
+                name: file.to_string_lossy().into_owned(),
+                at,
+                id: written.to_string(),
+            });
+        }
+    }
+    found
 }
 
 /// Every closed session of the space, newest first.
@@ -466,6 +614,12 @@ pub(crate) fn reopen(space_dir: &Path, session: &str) -> std::io::Result<()> {
     if refused.exists() {
         std::fs::remove_file(refused)?;
     }
+    lift_unchecked(space_dir, session)
+}
+
+/// Opens a session closed only until an event is judged. One closed for good
+/// in the meantime stays closed.
+pub(crate) fn lift_unchecked(space_dir: &Path, session: &str) -> std::io::Result<()> {
     let name = mark_name(session);
     for (path, _, _) in unchecked(space_dir).filter(|(_, session, _)| *session == name) {
         std::fs::remove_file(path)?;
@@ -473,7 +627,7 @@ pub(crate) fn reopen(space_dir: &Path, session: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn mark_name(session: &str) -> String {
+pub(crate) fn mark_name(session: &str) -> String {
     // An id with no usable character still gets a file of its own, never
     // the folder itself (which would refuse every session after it).
     match space::safe_name(session) {
@@ -526,6 +680,8 @@ pub(crate) fn session_closed(space_dir: &Path, session: &str, config: &space::Co
 /// they name no path. And touching is judged by every place the event names,
 /// not only by where the session was started — a session opened in a parent
 /// folder that runs `cd work-repo && …` is working in the work repository.
+///
+/// With the verdict comes the rule, when this call is what closed the session.
 fn check(
     event: &capture::Event,
     raw: &capture::Raw,
@@ -533,19 +689,14 @@ fn check(
     paths: &[String],
     space_dir: &Path,
     limits: &Limits,
-) -> Verdict {
+) -> (Verdict, Option<String>) {
     if deny.is_empty() && paths.is_empty() {
-        return Verdict::Clean;
+        return (Verdict::Clean, None);
     }
     if marker(space_dir, &event.session).exists() {
-        return Verdict::Refused;
+        return (Verdict::Refused, None);
     }
-    // The payload's own `cwd`: the event's is cut and redacted.
-    let cwd = if raw.cwd.is_empty() {
-        &event.cwd
-    } else {
-        &raw.cwd
-    };
+    let cwd = folder_of(event, raw);
     // Where the session is cannot be told: refuse rather than guess.
     let rule = if cwd.trim().is_empty() {
         Err("the event named no working folder".to_string())
@@ -553,10 +704,10 @@ fn check(
         reaches(Path::new(cwd), event, raw, deny, paths, limits)
     };
     match rule {
-        Ok(verdict) => verdict,
+        Ok(verdict) => (verdict, None),
         Err(rule) => {
-            refuse(space_dir, &event.session, &rule);
-            Verdict::Refused
+            let closed = refuse(space_dir, &event.session, &rule);
+            (Verdict::Refused, closed.then_some(rule))
         }
     }
 }
@@ -1548,7 +1699,7 @@ mod tests {
         paths: &[String],
         space: &Path,
     ) -> bool {
-        check(event, raw, deny, paths, space, &Limits::HOOK) != Verdict::Clean
+        check(event, raw, deny, paths, space, &Limits::HOOK).0 != Verdict::Clean
     }
 
     /// The hook's own path: payload, event, fence.
@@ -1970,6 +2121,87 @@ mod tests {
         ] {
             assert!(!denied(&code, command), "{command}");
         }
+    }
+
+    /// The owner's bot is told of a closing, but not of a session that was
+    /// started in a refused folder (DESIGN.md §10.5).
+    #[test]
+    fn a_closing_is_left_for_the_bot_unless_the_session_began_there() {
+        let (base, code, deny, paths) = fenced_code("fence-tell");
+        let space = base.join("space");
+        std::fs::create_dir_all(space.join(space::SPOOL_DIR)).unwrap();
+        let config = format!("deny_paths = {}\ndeny_remotes = {}\n", paths[0], deny[0]);
+        std::fs::write(space.join(space::CONFIG_FILE), config).unwrap();
+        let now = crate::time::now_secs();
+        let payload = |session: &str, cwd: &Path, command: &str| {
+            let str = |s: &str| json::Value::Str(s.into());
+            let input = json::Value::Obj(vec![("command".into(), str(command))]);
+            let payload = json::Value::Obj(vec![
+                ("session_id".into(), str(session)),
+                ("cwd".into(), str(&cwd.to_string_lossy())),
+                ("hook_event_name".into(), str("PostToolUse")),
+                ("tool_name".into(), str("Bash")),
+                ("tool_input".into(), input),
+            ]);
+            json::to_string(&payload).into_bytes()
+        };
+        let judge = |session: &str, cwd: &Path, command: &str| {
+            let payload = payload(session, cwd, command);
+            recheck("claude", &space, "-", now, &payload, &Limits::HOOK)
+        };
+        let waiting = || {
+            let dir = space.join("state/telegram/queue");
+            let mut all: Vec<String> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+                .map(|text| {
+                    let entry = json::parse(&text).unwrap();
+                    let field = |name| entry.str_at(name).unwrap().to_string();
+                    format!("{} {}", field("session"), field("reason"))
+                })
+                .collect();
+            all.sort();
+            all
+        };
+
+        // With no bot, nothing is written for one.
+        judge("alone", &code, "cat acmework/x");
+        assert!(!space.join("state/telegram").exists());
+
+        crate::telegram::tests::connect_owner(&space, "en");
+        judge("folder", &code, "cat acmework/x");
+        judge("repository", &code, "cat acme-api/src/a.rs");
+        // Started inside: that was on purpose.
+        judge("inside", &code.join("acmework"), "ls");
+        judge("in-repository", &code.join("acme-api/src"), "ls");
+        // Closed already: told once.
+        judge("folder", &code, "cat acmework/y");
+        judge("", &code, "cat acmework/x");
+        assert_eq!(waiting(), ["folder folder", "repository repository"]);
+
+        // A call left to a process of its own, before it is judged.
+        let unfinished = |session: &str, cwd: &Path| {
+            let mark = leave_unchecked(&space, session, now);
+            let payload = payload(session, cwd, "ls");
+            tell_unfinished("claude", &space, &mark, now, &payload)
+        };
+        assert!(unfinished("slow", &code));
+        assert!(!unfinished("slow-inside", &code.join("acmework")));
+        let payload = payload("held", &code, "ls");
+        assert!(!tell_unfinished("claude", &space, "-", now, &payload));
+        assert_eq!(
+            waiting(),
+            ["folder folder", "repository repository", "slow unfinished"]
+        );
+        // The same closing has the same mark, the next one another.
+        let first = marks(&space, "folder");
+        assert_eq!((first.len(), first == marks(&space, "folder")), (1, true));
+        reopen(&space, "folder").unwrap();
+        assert!(marks(&space, "folder").is_empty());
+        refuse(&space, "folder", "deny_paths = x");
+        assert_ne!(first, marks(&space, "folder"));
     }
 
     #[test]
