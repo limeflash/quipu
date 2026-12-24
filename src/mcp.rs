@@ -379,9 +379,19 @@ impl Server {
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<String, String> {
-        if self.refused || self.session_refused() {
+        if self.refused {
             return Err(format!(
-                "the {} memory is not available in this repository",
+                "the {} memory is not available in this folder: the space refuses it or the \
+                 repository it is in (deny_paths, deny_remotes)",
+                self.space
+            ));
+        }
+        if self.session_refused() {
+            return Err(format!(
+                "the {} memory is not available to this session any more: something in it named \
+                 a folder or repository the space refuses (deny_paths, deny_remotes), if only by \
+                 a pattern such as `code/*`, or could not be checked in time. The folder it runs \
+                 in is not the cause: a new session there has the memory",
                 self.space
             ));
         }
@@ -731,7 +741,11 @@ mod tests {
         std::fs::create_dir_all(&denied).unwrap();
         std::fs::write(denied.join("sess-9"), "").unwrap();
         let (text, failed) = call(&s, "mem_search", r#"{"query":"hook"}"#);
-        assert!(failed && text.contains("not available"), "{text}");
+        assert!(failed && text.contains("to this session"), "{text}");
+        // Where the folder itself is refused, that is what is said.
+        s.refused = true;
+        let (text, failed) = call(&s, "mem_status", "{}");
+        assert!(failed && text.contains("in this folder"), "{text}");
         std::fs::remove_dir_all(&s.space_dir).unwrap();
     }
 

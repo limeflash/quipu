@@ -507,8 +507,8 @@ const ENTER: &[&str] = &[
 /// The same for flags, where case tells them apart (`-c` is not `-C`).
 const ENTER_FLAGS: &[&str] = &["-C", "--cwd", "--directory", "--git-dir", "--work-tree"];
 
-/// A word with a home folder or `$PWD` in front written out; several when
-/// there is more than one reading.
+/// A word with a home folder or `$PWD` in front, or a drive as Git Bash
+/// writes it, written out; several when there is more than one reading.
 fn spelled_out(word: &str) -> Vec<PathBuf> {
     let rest_of = |prefix: &str| -> Option<String> {
         let rest = word.get(prefix.len()..)?;
@@ -537,7 +537,12 @@ fn spelled_out(word: &str) -> Vec<PathBuf> {
     {
         return vec![PathBuf::from(if rest.is_empty() { "." } else { &rest })];
     }
-    let mut out = vec![PathBuf::from(word)];
+    // Git Bash's reading comes first: a `cd` follows the first one.
+    let mut out: Vec<PathBuf> = project::from_bash(word)
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    out.push(PathBuf::from(word));
     // PowerShell's separator, on a system where it is not one.
     if !cfg!(windows) && word.contains('\\') {
         out.push(PathBuf::from(word.replace('\\', "/")));
@@ -941,6 +946,11 @@ impl<'a> Walk<'a> {
         if !enter && word != ".." && !word.bytes().any(marked) {
             return false;
         }
+        // `dir /s`: a flag more often than a drive, and asking the disk for
+        // a drive that does not answer can take longer than the check has.
+        if cfg!(windows) && !enter && word.len() == 2 && word.starts_with('/') {
+            return false;
+        }
         let url = file_url(word);
         // Any other URL is no path of this disk.
         let word = match &url {
@@ -1189,6 +1199,27 @@ mod tests {
             };
             let shown: String = command.chars().take(100).collect();
             assert!(denied(tool, &command), "{shown}");
+        }
+        // The same folder as Git Bash writes it: `C:\code` is `/c/code`.
+        if cfg!(windows) {
+            let bash = |path: &str| format!("/{}", path.replacen(':', "", 1).replace('\\', "/"));
+            let (parent, full) = (bash(&code.to_string_lossy()), bash(&full));
+            for command in [
+                format!("cd {full} && git log"),
+                format!("ls /cygdrive{full}/src"),
+                format!("cat \"{full}/secrets.txt\""),
+                format!("for d in {parent}/*/; do git -C \"$d\" log; done"),
+                format!("cd {parent}/mine && cd ../acmework && make"),
+                format!("git -C{full} log"),
+            ] {
+                assert!(denied("Bash", &command), "{command}");
+            }
+            for command in [
+                format!("cd {parent}/mine && make"),
+                "cmd /c dir /s".to_string(),
+            ] {
+                assert!(!denied("Bash", &command), "{command}");
+            }
         }
         for command in [
             "make",
