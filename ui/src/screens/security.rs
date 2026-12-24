@@ -18,6 +18,8 @@ use crate::i18n::{tf, tn, tr};
 /// How often the list is asked for again while a session is being checked,
 /// or while the last answer was a failure.
 const EVERY_MS: u64 = 5_000;
+/// Of those, how many pass between two questions while no check is running.
+const SLOWER: u32 = 6;
 /// Rows of one group shown before "Show more".
 const FIRST: usize = 8;
 /// A longer path is cut in the middle until it is asked for.
@@ -263,9 +265,12 @@ pub fn Security() -> impl IntoView {
     };
     let heading = NodeRef::<leptos::html::H1>::new();
     page.ask();
+    let ticks = StoredValue::new(0_u32);
     let poll = set_interval_with_handle(
         move || {
-            if page.waiting() {
+            ticks.update_value(|t| *t = t.wrapping_add(1));
+            let loaded = page.load.with_untracked(|l| matches!(l, Some(Ok(()))));
+            if page.waiting() || (loaded && ticks.get_value() % SLOWER == 0) {
                 page.ask();
             }
         },
