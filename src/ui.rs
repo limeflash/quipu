@@ -605,7 +605,7 @@ impl Server {
                 format!(
                     "{unfinished} session(s) are closed because a call could not be checked. They are listed in Security."
                 ),
-                None,
+                Some("security"),
             );
         }
 

@@ -167,8 +167,10 @@ The owner's requirement (2026-11-23): choose the model, connect subscriptions, a
 
 #### 9a. Security
 
-- What this space refuses: the folders (`deny_paths`) and the repositories (`deny_remotes`), read only.
-- Closed sessions: what each did last, why it was closed (with the rule, when known) and when, and a button that opens it again after asking once.
+- Closed sessions first, newest first: what each did last (its id when nothing is recorded of it), why it was closed (with the rule, when known) and when, and a button that opens it again after asking once. The question says that the session reads the memory again, that its further work is recorded with what it remembers from the closed place, and that what it did while closed is not added. The row stays and says that it is open.
+- One that is still being checked has no button: it opens by itself, and the list is asked for again every 5 seconds while there is one.
+- Those an older version closed without a reason are a group of their own under the rest, folded while there is anything above it.
+- What is closed: the folders (`deny_paths`) and the repositories (`deny_remotes`), apart and read only. Repositories are changed in Settings, folders by hand in the space's `config`, whose path is shown.
 
 #### 10. Settings
 

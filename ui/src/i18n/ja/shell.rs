@@ -399,15 +399,105 @@ pub const TABLE: &[(&str, &str)] = &[
         "Open {name}",
         "{name} を開く",
     ),
+    // Security
+    ("Security", "セキュリティ"),
+    (
+        "What is closed to this memory, and the sessions that lost it",
+        "このメモリに対して閉じているものと、メモリを使えなくなったセッション",
+    ),
     ("[ CLOSED SESSIONS ]", "[ 閉じられたセッション ]"),
-    ("A closed session gets nothing from this memory and is not recorded. A new session does", "閉じられたセッションはこのメモリを読めず、記録もされません。新しいセッションは使えます"),
-    ("None. Every session has the memory", "ありません。すべてのセッションがメモリを使えます"),
-    ("Touched what this space refuses", "このスペースが拒否するものに触れました"),
-    ("Closed by an older version, which did not keep the reason", "理由を保存しない古いバージョンが閉じました"),
-    ("A call is still being checked. It opens by itself if the call is clean", "呼び出しを確認中です。問題がなければ自動的に開きます"),
-    ("A call could not be checked", "呼び出しを確認できませんでした"),
-    ("Open session", "セッションを開く"),
-    ("Open this session? It will read the memory again, and what it does from now on is recorded", "このセッションを開きますか？再びメモリを読めるようになり、今後の作業が記録されます"),
-    ("Opened. What it did while closed is not taken in", "開きました。閉じていた間の作業は記録されません"),
-    ("Older, not shown: {n}", "表示していない古いもの：{n}"),
+    (
+        "A closed session cannot read this memory, and its work is not recorded. New sessions work as usual. It is often an accident: an agent looked through many folders at once",
+        "閉じられたセッションはこのメモリを読めず、作業も記録されません。新しいセッションは通常どおり使えます。多くは偶然で、エージェントが多くのフォルダーを一度に調べたためです",
+    ),
+    ("No session is closed", "閉じられたセッションはありません"),
+    (
+        "Nothing is closed to this memory, so no session can lose it",
+        "このメモリに対して閉じているものはないため、セッションがメモリを使えなくなることはありません",
+    ),
+    (
+        "One that touches a folder or repository from the list below will show here",
+        "下の一覧のフォルダーやリポジトリに触れたセッションがここに表示されます",
+    ),
+    (
+        "Closed without a saved reason",
+        "理由が保存されていないもの",
+    ),
+    (
+        "An older version of Quipu closed them and did not keep the reason: a closed folder or repository, or a check that ran out of time",
+        "古いバージョンの Quipu が閉じ、理由を保存しませんでした。閉じたフォルダーやリポジトリ、または時間切れになった確認が原因です",
+    ),
+    (
+        "{n} older session is closed too. It shows here once others are opened|{n} older sessions are closed too. They show here as others are opened",
+        "さらに古いセッションが {n} 件閉じられています。ほかのセッションを開くとここに表示されます",
+    ),
+    ("Touched a closed folder", "閉じたフォルダーに触れました"),
+    (
+        "Touched a closed repository",
+        "閉じたリポジトリに触れました",
+    ),
+    ("Touched something closed", "閉じたものに触れました"),
+    ("Being checked", "確認中"),
+    ("The check is done", "確認が終わりました"),
+    ("Could not be checked", "確認できませんでした"),
+    ("Reason not known", "理由は不明"),
+    (
+        "It opens by itself if it touched nothing closed",
+        "閉じたものに触れていなければ、自動的に開きます",
+    ),
+    (
+        "The check of one of its commands did not finish, so it stays closed until you open it",
+        "コマンドの 1 つの確認が終わらなかったため、あなたが開くまで閉じたままです",
+    ),
+    ("Show what is recorded of it", "記録されている内容を表示"),
+    ("Open again", "もう一度開く"),
+    ("Open again: {name}", "もう一度開く：{name}"),
+    (
+        "Open this session again?",
+        "このセッションをもう一度開きますか？",
+    ),
+    (
+        "It can read this memory again",
+        "再びこのメモリを読めるようになります",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed folder",
+        "今後の作業は記録されます。閉じたフォルダーについて覚えている内容も含まれます",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed repository",
+        "今後の作業は記録されます。閉じたリポジトリについて覚えている内容も含まれます",
+    ),
+    (
+        "What it does from now on is recorded, including what it may remember from a closed folder or repository",
+        "今後の作業は記録されます。閉じたフォルダーやリポジトリについて覚えている可能性のある内容も含まれます",
+    ),
+    (
+        "What it did while closed is not added",
+        "閉じていた間の作業は追加されません",
+    ),
+    ("Opening…", "開いています…"),
+    (
+        "Opened. It reads this memory again, and its work is recorded from now on. What it did while closed was not added",
+        "開きました。再びこのメモリを読めるようになり、今後の作業が記録されます。閉じていた間の作業は追加されていません",
+    ),
+    (
+        "Open again. It reads this memory, and its work is recorded",
+        "再び開いています。このメモリを読むことができ、作業が記録されます",
+    ),
+    ("[ WHAT IS CLOSED ]", "[ 閉じているもの ]"),
+    (
+        "Nothing from these folders and repositories gets into this memory. A session that touches one is closed",
+        "これらのフォルダーとリポジトリの内容は、このメモリに一切入りません。触れたセッションは閉じられます",
+    ),
+    ("Folders", "フォルダー"),
+    ("No folder is closed", "閉じたフォルダーはありません"),
+    (
+        "Folders are changed only by hand, in the deny_paths lines of this space’s config file",
+        "フォルダーの変更は手作業のみです。このスペースの config ファイルの deny_paths 行を編集します",
+    ),
+    ("Repositories", "リポジトリ"),
+    ("No repository is closed", "閉じたリポジトリはありません"),
+    ("Change in Settings →", "設定で変更 →"),
+    ("Open Security →", "セキュリティを開く →"),
 ];

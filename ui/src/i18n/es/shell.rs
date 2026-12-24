@@ -345,15 +345,102 @@ pub const TABLE: &[(&str, &str)] = &[
         "Open {name}",
         "Abrir {name}",
     ),
+    // Security
+    ("Security", "Seguridad"),
+    (
+        "What is closed to this memory, and the sessions that lost it",
+        "Lo que está cerrado para esta memoria y las sesiones que la perdieron",
+    ),
     ("[ CLOSED SESSIONS ]", "[ SESIONES CERRADAS ]"),
-    ("A closed session gets nothing from this memory and is not recorded. A new session does", "Una sesión cerrada no recibe nada de esta memoria y no se registra. Una sesión nueva sí"),
-    ("None. Every session has the memory", "Ninguna. Todas las sesiones tienen la memoria"),
-    ("Touched what this space refuses", "Tocó algo que este espacio rechaza"),
-    ("Closed by an older version, which did not keep the reason", "Cerrada por una versión anterior, que no guardaba el motivo"),
-    ("A call is still being checked. It opens by itself if the call is clean", "Una llamada aún se está comprobando. Si está limpia, la sesión se abre sola"),
-    ("A call could not be checked", "No se pudo comprobar una llamada"),
-    ("Open session", "Abrir sesión"),
-    ("Open this session? It will read the memory again, and what it does from now on is recorded", "¿Abrir esta sesión? Volverá a leer la memoria y se registrará lo que haga a partir de ahora"),
-    ("Opened. What it did while closed is not taken in", "Abierta. Lo que hizo mientras estaba cerrada no se registra"),
-    ("Older, not shown: {n}", "Más antiguas, sin mostrar: {n}"),
+    (
+        "A closed session cannot read this memory, and its work is not recorded. New sessions work as usual. It is often an accident: an agent looked through many folders at once",
+        "Una sesión cerrada no puede leer esta memoria y su trabajo no se registra. Las sesiones nuevas funcionan como siempre. A menudo es un accidente: un agente miró muchas carpetas a la vez",
+    ),
+    ("No session is closed", "No hay sesiones cerradas"),
+    (
+        "Nothing is closed to this memory, so no session can lose it",
+        "Nada está cerrado para esta memoria, así que ninguna sesión puede perderla",
+    ),
+    (
+        "One that touches a folder or repository from the list below will show here",
+        "Si una sesión toca una carpeta o un repositorio de la lista de abajo, aparecerá aquí",
+    ),
+    (
+        "Closed without a saved reason",
+        "Cerradas sin motivo guardado",
+    ),
+    (
+        "An older version of Quipu closed them and did not keep the reason: a closed folder or repository, or a check that ran out of time",
+        "Las cerró una versión anterior de Quipu que no guardó el motivo: una carpeta o un repositorio cerrados, o una comprobación que no terminó a tiempo",
+    ),
+    (
+        "{n} older session is closed too. It shows here once others are opened|{n} older sessions are closed too. They show here as others are opened",
+        "Hay {n} sesión más antigua cerrada. Aparecerá aquí cuando abras otras|Hay {n} sesiones más antiguas cerradas. Aparecerán aquí cuando abras otras",
+    ),
+    ("Touched a closed folder", "Tocó una carpeta cerrada"),
+    ("Touched a closed repository", "Tocó un repositorio cerrado"),
+    ("Touched something closed", "Tocó algo cerrado"),
+    ("Being checked", "Comprobando"),
+    ("The check is done", "Comprobación terminada"),
+    ("Could not be checked", "No se pudo comprobar"),
+    ("Reason not known", "Motivo desconocido"),
+    (
+        "It opens by itself if it touched nothing closed",
+        "Se abre sola si no tocó nada cerrado",
+    ),
+    (
+        "The check of one of its commands did not finish, so it stays closed until you open it",
+        "La comprobación de uno de sus comandos no terminó, así que seguirá cerrada hasta que la abras",
+    ),
+    (
+        "Show what is recorded of it",
+        "Mostrar lo que hay registrado de ella",
+    ),
+    ("Open again", "Volver a abrir"),
+    ("Open again: {name}", "Volver a abrir: {name}"),
+    ("Open this session again?", "¿Volver a abrir esta sesión?"),
+    (
+        "It can read this memory again",
+        "Podrá leer de nuevo esta memoria",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed folder",
+        "Lo que haga a partir de ahora se registrará, incluido lo que recuerde de la carpeta cerrada",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed repository",
+        "Lo que haga a partir de ahora se registrará, incluido lo que recuerde del repositorio cerrado",
+    ),
+    (
+        "What it does from now on is recorded, including what it may remember from a closed folder or repository",
+        "Lo que haga a partir de ahora se registrará, incluido lo que pueda recordar de una carpeta o un repositorio cerrados",
+    ),
+    (
+        "What it did while closed is not added",
+        "Lo que hizo mientras estaba cerrada no se añade",
+    ),
+    ("Opening…", "Abriendo…"),
+    (
+        "Opened. It reads this memory again, and its work is recorded from now on. What it did while closed was not added",
+        "Abierta. Vuelve a leer esta memoria y su trabajo se registra a partir de ahora. Lo que hizo mientras estaba cerrada no se añadió",
+    ),
+    (
+        "Open again. It reads this memory, and its work is recorded",
+        "Abierta de nuevo. Lee esta memoria y su trabajo se registra",
+    ),
+    ("[ WHAT IS CLOSED ]", "[ QUÉ ESTÁ CERRADO ]"),
+    (
+        "Nothing from these folders and repositories gets into this memory. A session that touches one is closed",
+        "Nada de estas carpetas y repositorios entra en esta memoria. Una sesión que toque alguno se cierra",
+    ),
+    ("Folders", "Carpetas"),
+    ("No folder is closed", "No hay carpetas cerradas"),
+    (
+        "Folders are changed only by hand, in the deny_paths lines of this space’s config file",
+        "Las carpetas solo se cambian a mano, en las líneas deny_paths del archivo config de este espacio",
+    ),
+    ("Repositories", "Repositorios"),
+    ("No repository is closed", "No hay repositorios cerrados"),
+    ("Change in Settings →", "Cambiar en Ajustes →"),
+    ("Open Security →", "Abrir Seguridad →"),
 ];

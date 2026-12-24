@@ -9,8 +9,8 @@ use crate::i18n::{tn, tr};
 use crate::screens::{
     machines::Machines, models::Models, overview::Overview, privacy::Privacy,
     project::ProjectModal, projects::Projects, record::RecordModal, records::Records,
-    session::SessionModal, sessions::Sessions, settings::Settings, sharing::Sharing,
-    storage::Storage, user::User,
+    security::Security, session::SessionModal, sessions::Sessions, settings::Settings,
+    sharing::Sharing, storage::Storage, user::User,
 };
 
 /// How often the header asks the server how the memory is doing.
@@ -24,6 +24,7 @@ pub enum Screen {
     Projects,
     User,
     Models,
+    Security,
     Privacy,
     Settings,
     Storage,
@@ -143,7 +144,7 @@ pub fn Failed(failure: Failure) -> impl IntoView {
     }
 }
 
-const ICONS: [(&str, &str); 10] = [
+const ICONS: [(&str, &str); 11] = [
     ("grid", "M4 4h6v6H4zM14 4h6v6h-6zM14 14h6v6h-6zM4 14h6v6H4z"),
     ("term", "M4 17l6-6-6-6M12 19h8"),
     ("list", "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"),
@@ -169,6 +170,10 @@ const ICONS: [(&str, &str); 10] = [
         "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
     ),
     ("shield", "M12 21s8-4 8-10V5l-8-3-8 3v6c0 6 8 10 8 10z"),
+    (
+        "lock",
+        "M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM8 11V7a4 4 0 0 1 8 0v4",
+    ),
 ];
 const SLIDERS: &str = "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4";
 
@@ -203,6 +208,7 @@ const NAV: [(&str, &[(&str, &str, Screen)]); 3] = [
     (
         "This space",
         &[
+            ("Security", "lock", Screen::Security),
             ("Privacy", "shield", Screen::Privacy),
             ("Settings", "sliders", Screen::Settings),
         ],
@@ -408,6 +414,7 @@ pub fn App() -> impl IntoView {
                         Screen::Projects => view! { <Projects/> }.into_any(),
                         Screen::User => view! { <User/> }.into_any(),
                         Screen::Models => view! { <Models/> }.into_any(),
+                        Screen::Security => view! { <Security/> }.into_any(),
                         Screen::Privacy => view! { <Privacy/> }.into_any(),
                         Screen::Storage => view! { <Storage/> }.into_any(),
                         Screen::Machines => view! { <Machines/> }.into_any(),

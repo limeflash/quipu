@@ -37,7 +37,7 @@ pub fn Overview() -> impl IntoView {
                             <div style="display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid #232428"><span class="mono t3">"2"</span><div style="flex: 1; display: flex; flex-direction: column"><span style="font-weight: 500">{tr("Choose a model")}</span><span class="t2">{tr("It turns captured sessions into records. You can do this later, capture works without it")}</span></div><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Choose a model")}</button></div>
                             <div style="display: flex; align-items: center; gap: 12px; padding: 14px 20px"><span class="mono t3">"3"</span><div style="flex: 1; display: flex; flex-direction: column"><span style="font-weight: 500">{tr("Connect a store")}</span><span class="t2">{tr("Only needed for a second machine. Local only is a complete setup")}</span></div><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Connect a store")}</button></div>
                         </div></section> })}
-                    {(!problems.is_empty()).then(|| view! { <section class="card" aria-label=tr("Needs attention") style="padding: 16px 20px 6px; display: flex; flex-direction: column"><span class="t3 mono" style="font-size: 12px; padding-bottom: 6px">{tr("[ NEEDS ATTENTION ]")}</span>{problems.into_iter().map(|p| view! { <div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #232428"><span style="width:8px;height:8px;border-radius:2px;flex:none;background:#FF6B6B"></span><span style="flex: 1">{p.what}</span>{p.action.and_then(|a| match a.as_str() { "retry_parked" => Some(tr("Retry")), "reindex" => Some(tr("Rebuild index")), _ => None }).map(|label| view! { <button type="button" class="btn" disabled title=tr("Not available yet")>{label}</button> })}</div> }).collect_view()}</section> })}
+                    {(!problems.is_empty()).then(|| view! { <section class="card" aria-label=tr("Needs attention") style="padding: 16px 20px 6px; display: flex; flex-direction: column"><span class="t3 mono" style="font-size: 12px; padding-bottom: 6px">{tr("[ NEEDS ATTENTION ]")}</span>{problems.into_iter().map(|p| view! { <div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #232428"><span style="width:8px;height:8px;border-radius:2px;flex:none;background:#FF6B6B"></span><span style="flex: 1">{p.what}</span>{p.action.and_then(|a| match a.as_str() { "security" => Some(view! { <button type="button" class="t2" on:click=move |_| ctx().go(Screen::Security)>{tr("Open Security →")}</button> }.into_any()), "retry_parked" => Some(not_yet(tr("Retry"))), "reindex" => Some(not_yet(tr("Rebuild index"))), _ => None })}</div> }).collect_view()}</section> })}
                     {(!first).then(|| recall_card(recall))}
                     <section style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px">
                         <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 4px"><span class="t3 mono" style="font-size: 12px">{tr("[ CAPTURE ]")}</span><span style="font-size: 18px; line-height: 26px; font-weight: 600">{if capture.waiting == 0 { tr("Nothing waiting").to_string() } else { fmt::counted("{n} event waiting|{n} events waiting", capture.waiting as u64) }}</span><span class="t2">{capture.oldest_waiting_at.map(|t| tf("oldest {when}", &[("when", fmt::ago(&t))]))}</span><span class="t3">{(capture.parked > 0).then(|| fmt::counted("{n} session set aside|{n} sessions set aside", capture.parked as u64))}</span></div>
@@ -69,6 +69,11 @@ pub fn Overview() -> impl IntoView {
             },
         })}
     </div> }
+}
+
+/// The button of a problem the page cannot solve yet.
+fn not_yet(label: &'static str) -> AnyView {
+    view! { <button type="button" class="btn" disabled title=tr("Not available yet")>{label}</button> }.into_any()
 }
 
 /// How often agents opened what a search found, per day of the last week.

@@ -317,7 +317,8 @@ pub struct Store {
 #[serde(default)]
 pub struct Problem {
     pub what: String,
-    /// `retry_parked`, `reindex`, or absent. The buttons exist, disabled.
+    /// `security` (leads to that screen), `retry_parked`, `reindex`, or
+    /// absent. The buttons of the last two exist, disabled.
     pub action: Option<String>,
 }
 

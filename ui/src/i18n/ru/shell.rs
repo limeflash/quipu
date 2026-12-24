@@ -400,15 +400,102 @@ pub const TABLE: &[(&str, &str)] = &[
         "Open {name}",
         "Открыть {name}",
     ),
+    // Security
+    ("Security", "Безопасность"),
+    (
+        "What is closed to this memory, and the sessions that lost it",
+        "Что закрыто от этой памяти и какие сессии её потеряли",
+    ),
     ("[ CLOSED SESSIONS ]", "[ ЗАКРЫТЫЕ СЕССИИ ]"),
-    ("A closed session gets nothing from this memory and is not recorded. A new session does", "Закрытая сессия ничего не получает из этой памяти и не записывается. Новая сессия получает"),
-    ("None. Every session has the memory", "Нет. Память доступна всем сессиям"),
-    ("Touched what this space refuses", "Задела то, что это пространство отклоняет"),
-    ("Closed by an older version, which did not keep the reason", "Закрыта старой версией, которая не сохраняла причину"),
-    ("A call is still being checked. It opens by itself if the call is clean", "Один вызов ещё проверяется. Если он чистый, сессия откроется сама"),
-    ("A call could not be checked", "Один вызов не удалось проверить"),
-    ("Open session", "Открыть сессию"),
-    ("Open this session? It will read the memory again, and what it does from now on is recorded", "Открыть эту сессию? Она снова сможет читать память, а её дальнейшая работа будет записываться"),
-    ("Opened. What it did while closed is not taken in", "Открыта. Сделанное, пока она была закрыта, в память не попадёт"),
-    ("Older, not shown: {n}", "Более старые, не показаны: {n}"),
+    (
+        "A closed session cannot read this memory, and its work is not recorded. New sessions work as usual. It is often an accident: an agent looked through many folders at once",
+        "Закрытая сессия не может читать эту память, и её работа не записывается. Новые сессии работают как обычно. Часто это случайность: агент просмотрел много папок сразу",
+    ),
+    ("No session is closed", "Закрытых сессий нет"),
+    (
+        "Nothing is closed to this memory, so no session can lose it",
+        "От этой памяти ничего не закрыто, поэтому ни одна сессия не может её потерять",
+    ),
+    (
+        "One that touches a folder or repository from the list below will show here",
+        "Если сессия заденет папку или репозиторий из списка ниже, она появится здесь",
+    ),
+    (
+        "Closed without a saved reason",
+        "Закрыты без сохранённой причины",
+    ),
+    (
+        "An older version of Quipu closed them and did not keep the reason: a closed folder or repository, or a check that ran out of time",
+        "Их закрыла старая версия Quipu и не сохранила причину: это была закрытая папка, закрытый репозиторий или проверка, которая не успела закончиться",
+    ),
+    (
+        "{n} older session is closed too. It shows here once others are opened|{n} older sessions are closed too. They show here as others are opened",
+        "Закрыта ещё {n} более старая сессия. Она появится здесь, когда вы откроете другие|Закрыты ещё {n} более старые сессии. Они появятся здесь, когда вы откроете другие|Закрыто ещё {n} более старых сессий. Они появятся здесь, когда вы откроете другие",
+    ),
+    ("Touched a closed folder", "Задела закрытую папку"),
+    ("Touched a closed repository", "Задела закрытый репозиторий"),
+    ("Touched something closed", "Задела закрытое"),
+    ("Being checked", "Проверяется"),
+    ("The check is done", "Проверка закончилась"),
+    ("Could not be checked", "Проверить не удалось"),
+    ("Reason not known", "Причина неизвестна"),
+    (
+        "It opens by itself if it touched nothing closed",
+        "Откроется сама, если не задела ничего закрытого",
+    ),
+    (
+        "The check of one of its commands did not finish, so it stays closed until you open it",
+        "Проверка одной из её команд не закончилась, поэтому она закрыта, пока вы её не откроете",
+    ),
+    (
+        "Show what is recorded of it",
+        "Показать, что о ней записано",
+    ),
+    ("Open again", "Открыть снова"),
+    ("Open again: {name}", "Открыть снова: {name}"),
+    ("Open this session again?", "Открыть эту сессию снова?"),
+    (
+        "It can read this memory again",
+        "Она снова сможет читать эту память",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed folder",
+        "Её дальнейшая работа будет записываться, включая то, что она помнит из закрытой папки",
+    ),
+    (
+        "What it does from now on is recorded, including what it remembers from the closed repository",
+        "Её дальнейшая работа будет записываться, включая то, что она помнит из закрытого репозитория",
+    ),
+    (
+        "What it does from now on is recorded, including what it may remember from a closed folder or repository",
+        "Её дальнейшая работа будет записываться, включая то, что она может помнить из закрытой папки или репозитория",
+    ),
+    (
+        "What it did while closed is not added",
+        "Сделанное, пока она была закрыта, в память не попадёт",
+    ),
+    ("Opening…", "Открывается…"),
+    (
+        "Opened. It reads this memory again, and its work is recorded from now on. What it did while closed was not added",
+        "Открыта. Она снова читает эту память, и её дальнейшая работа записывается. Сделанное, пока она была закрыта, в память не попало",
+    ),
+    (
+        "Open again. It reads this memory, and its work is recorded",
+        "Снова открыта. Она читает эту память, и её работа записывается",
+    ),
+    ("[ WHAT IS CLOSED ]", "[ ЧТО ЗАКРЫТО ]"),
+    (
+        "Nothing from these folders and repositories gets into this memory. A session that touches one is closed",
+        "Из этих папок и репозиториев ничего не попадает в эту память. Сессия, которая их заденет, закрывается",
+    ),
+    ("Folders", "Папки"),
+    ("No folder is closed", "Закрытых папок нет"),
+    (
+        "Folders are changed only by hand, in the deny_paths lines of this space’s config file",
+        "Папки меняются только вручную, в строках deny_paths файла config этого пространства",
+    ),
+    ("Repositories", "Репозитории"),
+    ("No repository is closed", "Закрытых репозиториев нет"),
+    ("Change in Settings →", "Изменить в настройках →"),
+    ("Open Security →", "Открыть «Безопасность» →"),
 ];

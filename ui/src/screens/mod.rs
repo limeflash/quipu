@@ -13,6 +13,7 @@ pub mod project;
 pub mod projects;
 pub mod record;
 pub mod records;
+pub mod security;
 pub mod session;
 pub mod sessions;
 pub mod settings;
