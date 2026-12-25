@@ -505,7 +505,7 @@ Not built: acknowledgements and compaction, the server, `local_only` for a named
 |---|---|---|
 | Authenticated encryption of packs | AES-256-GCM, CommonCrypto | AES-256-GCM, BCrypt (`BCRYPT_CHAIN_MODE_GCM`) |
 | Random keys, nonces, ids | `CCRandomGenerateBytes` | `BCryptGenRandom` |
-| Key storage | Keychain generic password (Security.framework `SecItem*`) | Credential Manager (`CredWriteW`/`CredReadW`, DPAPI-protected) |
+| Key storage | `sync.key` in the space, mode 0600 (§7.3) | the same file (§7.3) |
 | TLS, S3 request signing | system `curl` | system `curl` |
 
 - One random 256-bit key per space, with an epoch number for rotation; a fresh random 96-bit nonce per pack; the header as associated data.
