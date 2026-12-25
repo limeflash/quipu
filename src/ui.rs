@@ -581,7 +581,7 @@ impl Server {
         if health.waiting > 0 && models.is_empty() {
             problem(
                 format!(
-                    "No model is connected, so {} captured event(s) are waiting and nothing is being recorded.",
+                    "No model is connected, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
                     health.waiting
                 ),
                 None,
@@ -589,7 +589,7 @@ impl Server {
         } else if health.waiting > 0 && none_ready {
             problem(
                 format!(
-                    "No model can be reached, so {} captured event(s) are waiting and nothing is being recorded.",
+                    "No model can be reached, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
                     health.waiting
                 ),
                 None,

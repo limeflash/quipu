@@ -16,6 +16,7 @@ use crate::index::Index;
 use crate::json::{self, Value};
 use crate::project;
 use crate::record::{BY_HAND, EXCHANGE, LEARNING, SUMMARY, USER_SCOPE, Version, short_id};
+use crate::search::kind_hash;
 use crate::{drain, space};
 
 /// Characters of the whole block; about 800 tokens.
@@ -136,9 +137,12 @@ pub fn gather(index: &Index, project: &str) -> std::io::Result<Found> {
     if project.is_empty() {
         return Ok(found);
     }
-    found.records = index.by_project(project, CANDIDATES)?;
+    // Exchanges are not shown. Without a model they are all that is written,
+    // and would push the rest out of the newest.
+    let (exchange, learning) = (kind_hash(EXCHANGE), kind_hash(LEARNING));
+    found.records = index.by_project_where(project, CANDIDATES, |m| m.kind != exchange)?;
     // Lessons are shown whatever their age, so they are read apart.
-    for lesson in index.by_project_kind(project, LEARNING, LESSON_CANDIDATES)? {
+    for lesson in index.by_project_where(project, LESSON_CANDIDATES, |m| m.kind == learning)? {
         if lesson.seen >= 1 && !found.records.iter().any(|r| r.id == lesson.id) {
             found.records.push(lesson);
         }
@@ -336,7 +340,7 @@ fn health(space_dir: &Path, name: &str) -> Option<String> {
         ))
     } else if chain.is_empty() && waiting > 0 {
         Some(format!(
-            "no model is configured, so {waiting} captured event(s) are waiting and nothing is being recorded; run `quipu status --space {name}`."
+            "no model is configured, so {waiting} captured event(s) are waiting and only what was asked and answered is being recorded; run `quipu status --space {name}`."
         ))
     } else if waiting > 0 && !chain.any_ready(crate::time::now_secs()) {
         Some(format!(
@@ -760,6 +764,22 @@ mod tests {
         // Outside any repository the user section is the whole block.
         let block = render("", "s", "startup", &[], &[rule], &never, None, NOW).unwrap();
         assert!(block.contains("Answers in Russian") && !block.contains("## Recent records"));
+    }
+
+    #[test]
+    fn exchanges_do_not_push_the_decisions_out() {
+        let base = crate::newfile::scratch("context-exchanges");
+        let dir = space::init_in(&base.join("home"), "personal").unwrap();
+        let mut records: Vec<Version> = (1..=CANDIDATES as u128)
+            .map(|n| record(n, EXCHANGE, "captured", "Asked", 60))
+            .collect();
+        records.push(record(1 << 96, "decision", BY_HAND, "Drawn by hand", 9000));
+        crate::log::append(&dir, 1, &records).unwrap();
+        let index = Index::open(&dir).unwrap();
+        let found = gather(&index, "github.com/o/r").unwrap();
+        let titles: Vec<&str> = found.records.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["Drawn by hand"]);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

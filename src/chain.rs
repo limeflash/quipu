@@ -106,10 +106,19 @@ pub trait Backend {
 #[derive(Debug, PartialEq)]
 pub struct NoAnswer {
     pub why: String,
-    /// True when at least one backend answered but the answer was unusable:
-    /// the request, not the chain, is the likely problem. False when no
-    /// backend could be reached at all.
-    pub replied: bool,
+    pub got: Got,
+}
+
+/// The most that any backend gave when none gave a usable answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Got {
+    /// Nothing was sent: there is no backend, or every one is waiting.
+    NotAsked,
+    /// No word of a model: none could be reached, or its limit is used up.
+    Silence,
+    /// Text that could not be used: the request, not the chain, is the
+    /// likely problem.
+    Unusable,
 }
 
 /// What one completed call cost.
@@ -248,7 +257,7 @@ impl Chain {
         let mut call = Call::default();
         let mut reasons = Vec::new();
         let mut no_auth: Vec<String> = Vec::new();
-        let mut replied = false;
+        let mut got = Got::NotAsked;
         let started = Instant::now();
 
         for backend in &self.backends {
@@ -284,10 +293,11 @@ impl Chain {
             let mut prompt = user.to_string();
             for round in 0..2 {
                 call.attempts += 1;
+                got = got.max(Got::Silence);
                 st.calls.push(now);
                 let problem = match backend.call(system, &prompt) {
                     Ok(reply) => {
-                        replied = true;
+                        got = Got::Unusable;
                         call.input_tokens += reply.input_tokens;
                         call.cached_tokens += reply.cached_tokens;
                         call.output_tokens += reply.output_tokens;
@@ -357,7 +367,7 @@ impl Chain {
         } else {
             reasons.join("; ")
         };
-        Err(NoAnswer { why, replied })
+        Err(NoAnswer { why, got })
     }
 
     /// Sends one small fixed request to every backend, ignoring back-off
@@ -1884,17 +1894,21 @@ pub mod tests {
             &space,
             vec![Scripted::new("n:1", vec![Ok("bad"), Ok("bad")])],
         );
-        assert!(useless.complete("s", "u", 1000, &ok).unwrap_err().replied);
-        let unreachable = chain(
-            &space,
-            vec![Scripted::new("q:1", vec![Err(Class::Transient)])],
-        );
-        assert!(
-            !unreachable
-                .complete("s", "u", 1000, &ok)
-                .unwrap_err()
-                .replied
-        );
+        let got = |c: &Chain| c.complete("s", "u", 1000, &ok).unwrap_err().got;
+        assert_eq!(got(&useless), Got::Unusable);
+        let gone = chain(&space, vec![Scripted::new("g:1", vec![Err(Class::Quota)])]);
+        assert_eq!((got(&gone), got(&gone)), (Got::Silence, Got::NotAsked));
+        for (n, (script, expected)) in [
+            (vec![Err(Class::Transient)], Got::Silence),
+            (vec![Err(Class::Output), Err(Class::Output)], Got::Silence),
+            (vec![Ok("bad"), Err(Class::Output)], Got::Unusable),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let c = chain(&space, vec![Scripted::new(&format!("q:{n}"), script)]);
+            assert_eq!(got(&c), expected, "{n}");
+        }
         assert!(c.status(1000)[0].contains("ready"), "{:?}", c.status(1000));
 
         let repaired = chain(
@@ -2012,7 +2026,7 @@ pub mod tests {
             none,
             NoAnswer {
                 why: "no model is configured for this space".to_string(),
-                replied: false
+                got: Got::NotAsked
             }
         );
         fs::remove_dir_all(&space).unwrap();

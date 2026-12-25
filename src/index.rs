@@ -385,27 +385,19 @@ impl Index {
     /// The live records of a project, most recently written first, at most
     /// `limit` of them. An empty key means "no project".
     pub fn by_project(&self, project: &str, limit: usize) -> io::Result<Vec<Version>> {
-        let mut found = self.current_with(&search::project_term(project))?;
-        found.retain(|(m, ..)| !m.deleted);
-        found.sort_by_key(|(m, ..)| (std::cmp::Reverse(m.hlc), m.id));
-        found.truncate(limit);
-        found
-            .into_iter()
-            .map(|(_, part, doc)| self.version(part, doc))
-            .collect()
+        self.by_project_where(project, limit, |_| true)
     }
 
-    /// A project's current records of one kind, newest first. The kind is
-    /// read from the index's own entries, so only the records kept are read.
-    pub fn by_project_kind(
+    /// The same of the records that `keep` takes, by what the index's own
+    /// entries tell of them: only the records returned are read.
+    pub fn by_project_where(
         &self,
         project: &str,
-        kind: &str,
         limit: usize,
+        keep: impl Fn(&Meta) -> bool,
     ) -> io::Result<Vec<Version>> {
-        let hash = search::kind_hash(kind);
         let mut found = self.current_with(&search::project_term(project))?;
-        found.retain(|(m, ..)| !m.deleted && m.kind == hash);
+        found.retain(|(m, ..)| !m.deleted && keep(m));
         found.sort_by_key(|(m, ..)| (std::cmp::Reverse(m.hlc), m.id));
         found.truncate(limit);
         found

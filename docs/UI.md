@@ -78,7 +78,7 @@ For each screen: what it shows, what can be done, and the states to draw. Every 
 #### 2. Sessions
 
 - Table: summary goal as the title · project · machine · agent (Claude Code / Codex) · started · duration · records · state.
-- States of a session: **running** (activity in the last 30 min), **waiting to be compressed**, **turn not ended** (the agent stopped before its turn ended and changed no file; taken as it is a day after its last event), **done**, **failed** (parked).
+- States of a session: **running** (activity in the last 30 min), **waiting to be compressed**, **turn not ended** (what still waits of it is taken as it is a day after its last event), **done**, **failed** (parked).
 - Filters: project, machine, agent, date range, state. Grouping by day.
 - A session from another machine is marked with that machine's name and icon. This is the "what happened on the other PC" view.
 
@@ -458,7 +458,7 @@ With something wrong — the same shape, and `problems` filled. Each problem is 
   ],
   "store": { "records": 1284, "projects": 9, "index_files": 3, "segments_not_indexed": 2, "damaged": 1 },
   "problems": [
-    { "what": "No model can be reached, so 212 captured events are waiting and nothing is being recorded.", "action": null },
+    { "what": "No model can be reached, so 212 captured events are waiting and only what was asked and answered is being recorded.", "action": null },
     { "what": "2 sessions could not be turned into records and were set aside.", "action": "retry_parked" },
     { "what": "1 part(s) of the log are damaged and were read only in part.", "action": "reindex" }
   ]

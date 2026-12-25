@@ -13,8 +13,8 @@
 //! 5. What the model returns is merged with what exists (§3.4) and appended
 //!    to the log. The chunk's events then move to the archive at once, so a
 //!    later failure never redoes a finished chunk.
-//! 6. A session that fails goes back to the spool; after three failed
-//!    rounds it is parked and reported, never retried forever.
+//! 6. A session that fails goes back to the spool; after three failures that
+//!    may be its own fault (see [`Cause`]) it is parked and reported.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -22,7 +22,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::capture::{self, Kind};
-use crate::chain::{Call, Chain, NoAnswer};
+use crate::chain::{Call, Chain, Got, NoAnswer};
 use crate::index::Index;
 use crate::json::{self, Value};
 use crate::project::{self, Key};
@@ -96,7 +96,8 @@ pub struct Report {
     /// Tokens of the calls that succeeded: input (cached included), the
     /// cached part of it, output.
     pub tokens: (u64, u64, u64),
-    /// Why the round stopped early, if no backend could answer.
+    /// Why the round could not finish, if no backend could answer: from
+    /// there on it called no model.
     pub no_model: Option<String>,
     /// Sessions that failed and went back to the spool.
     pub failed: usize,
@@ -457,6 +458,14 @@ fn stem(event: &Event) -> String {
     name.to_string_lossy().into_owned()
 }
 
+/// The id of the exchange that ends with `end`, if that says enough to keep
+/// one. It is named by the end of its turn alone: a round that is run again
+/// after a failure may no longer see where the work was.
+fn exchange_id(session: &str, end: &Event) -> Option<u128> {
+    (end.kind == Kind::TurnEnd && end.output.trim().chars().count() >= MIN_EXCHANGE)
+        .then(|| record::keyed_id(&[session, EXCHANGE, &stem(end)]))
+}
+
 fn normalized(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -493,19 +502,40 @@ fn richness(text: &str, other: &str) -> usize {
 /// Why a session could not be finished.
 struct Fail {
     why: String,
-    /// True when no backend could be reached: the events are fine and the
-    /// round should stop rather than count a failed try.
-    unavailable: bool,
+    cause: Cause,
+}
+
+#[derive(Clone, Copy)]
+enum Cause {
+    /// The disk, not the batch: counted against no session, so that a full
+    /// disk or a locked file does not park everything in three rounds.
+    Store,
+    /// The model gave no usable answer.
+    Model(Got),
+    /// The model had answered for this part before it could no longer be
+    /// asked. That call is made again next time, so it counts as a try all
+    /// the same: with a limit too low for the part's calls the session would
+    /// otherwise repeat its first one for ever.
+    CutOff,
+}
+
+impl Cause {
+    /// Whether the model works, so that only this session's request fails.
+    fn model_works(self) -> bool {
+        matches!(self, Cause::Model(Got::Unusable))
+    }
+
+    /// Whether the round was a failed try of the session.
+    fn counts(self) -> bool {
+        self.model_works() || matches!(self, Cause::CutOff)
+    }
 }
 
 impl From<io::Error> for Fail {
     fn from(e: io::Error) -> Fail {
-        // The disk, not the batch: counted against no session, so that a
-        // full disk or a locked file does not park everything in three
-        // rounds.
         Fail {
             why: format!("store: {e}"),
-            unavailable: true,
+            cause: Cause::Store,
         }
     }
 }
@@ -795,6 +825,12 @@ impl Session<'_> {
         final_message: &str,
         want_summary: bool,
     ) -> Result<(), Fail> {
+        if let Some(why) = &self.report.no_model {
+            return Err(Fail {
+                why: why.clone(),
+                cause: Cause::Model(Got::NotAsked),
+            });
+        }
         let mut index = Index::open(self.opts.space_dir)?;
         let mine: Vec<Version> = index
             .ask(|index| index.by_session(&self.id))?
@@ -857,9 +893,9 @@ impl Session<'_> {
             Vec::new()
         } else {
             index.ask(|index| {
-                let mut known = index.by_project(USER_SCOPE, MAX_ABOUT_USER)?;
-                known.retain(|r| !replaced.contains_key(&r.id));
-                Ok(known)
+                index.by_project_where(USER_SCOPE, MAX_ABOUT_USER, |r| {
+                    !replaced.contains_key(&r.id)
+                })
             })?
         };
         let about_user_lines: Vec<String> = about_user.iter().map(|r| line(r, false)).collect();
@@ -896,11 +932,11 @@ impl Session<'_> {
             });
         let (parsed, mut call): (Parsed, Call) = match outcome {
             Ok(done) => done,
-            Err(NoAnswer { why, replied }) => {
+            Err(NoAnswer { why, got }) => {
                 self.log_call(project, &Call::default(), 0, 0, Some(&why));
                 return Err(Fail {
                     why,
-                    unavailable: !replied,
+                    cause: Cause::Model(got),
                 });
             }
         };
@@ -938,9 +974,36 @@ impl Session<'_> {
             // Anything else made from a batch that read the outside world
             // is external, whatever the model cited.
             let trust = if USER_KINDS.contains(&draft.kind.as_str()) {
-                if !self.said_by_user(&draft, prompts) {
+                let said = match self.said_by_user(&draft, prompts) {
+                    Ok(said) => said,
+                    // On the last try the rest is kept without the rule.
+                    Err(no) if attempts(self.opts.space_dir, &self.id) + 1 >= MAX_ATTEMPTS => {
+                        call.note =
+                            "a record about the user is lost: its check got no answer".into();
+                        self.log_call(USER_SCOPE, &Call::default(), 0, 0, Some(&no.why));
+                        false
+                    }
+                    // Nothing of this part is written yet: it waits whole,
+                    // or the rule would be lost with its events.
+                    Err(NoAnswer { why, .. }) => {
+                        call.note = "not used: a record about the user waits for its check".into();
+                        self.count(&call);
+                        self.log_call(project, &call, 0, 0, None);
+                        self.log_call(USER_SCOPE, &Call::default(), 0, 0, Some(&why));
+                        return Err(Fail {
+                            why,
+                            cause: Cause::CutOff,
+                        });
+                    }
+                };
+                if !said {
                     dropped += 1;
                     continue;
+                }
+                // The check was shown the title and `what`. Of the other
+                // texts only the keywords stay, for the search.
+                for unchecked in [&mut draft.why, &mut draft.place, &mut draft.learned] {
+                    unchecked.clear();
                 }
                 trust::USER
             } else if self.outside {
@@ -1009,10 +1072,7 @@ impl Session<'_> {
                 version.hlc = version.hlc.max(hlc.saturating_add(1));
             }
         }
-        self.report.calls += 1;
-        self.report.tokens.0 += call.input_tokens;
-        self.report.tokens.1 += call.cached_tokens;
-        self.report.tokens.2 += call.output_tokens;
+        self.count(&call);
         self.report.records += versions.len();
         self.report.dropped += dropped;
         self.log_call(project, &call, versions.len(), dropped, None);
@@ -1035,11 +1095,11 @@ impl Session<'_> {
     /// command's output, where "the user always wants…" may have been
     /// planted — and a second call, which sees only the user's words and the
     /// draft, must find it stated there and lasting beyond the task at hand
-    /// (a request about one task is not a rule for every project). No
-    /// answer counts as no.
-    fn said_by_user(&mut self, draft: &Draft, prompts: &[String]) -> bool {
+    /// (a request about one task is not a rule for every project). An answer
+    /// that cannot be read counts as no; `Err` means that no model answered.
+    fn said_by_user(&mut self, draft: &Draft, prompts: &[String]) -> Result<bool, NoAnswer> {
         if !draft.sources.is_empty() || prompts.iter().all(|p| p.trim().is_empty()) {
-            return false;
+            return Ok(false);
         }
         let user = said_message(prompts, &format!("{}. {}", draft.title, draft.what));
         let outcome = self
@@ -1049,16 +1109,22 @@ impl Session<'_> {
             });
         match outcome {
             Ok((said, mut call)) => {
-                self.report.calls += 1;
-                self.report.tokens.0 += call.input_tokens;
-                self.report.tokens.1 += call.cached_tokens;
-                self.report.tokens.2 += call.output_tokens;
+                self.count(&call);
                 call.note = format!("checked a record about the user: {said}");
                 self.log_call(USER_SCOPE, &call, 0, 0, None);
-                said && self.user_check_agrees(&user)
+                Ok(said && self.user_check_agrees(&user))
             }
-            Err(_) => false,
+            Err(no) if no.got == Got::Unusable => Ok(false),
+            Err(no) => Err(no),
         }
+    }
+
+    /// Adds an answered call to the round's report.
+    fn count(&mut self, call: &Call) {
+        self.report.calls += 1;
+        self.report.tokens.0 += call.input_tokens;
+        self.report.tokens.1 += call.cached_tokens;
+        self.report.tokens.2 += call.output_tokens;
     }
 
     /// The space's decision model on the same words and statement, if it
@@ -1164,22 +1230,25 @@ impl Session<'_> {
         }
     }
 
-    /// Keeps the turn's exchange as a record of its own: the writer model
-    /// leaves out much of what a final message states (an answer, a
-    /// recommendation, where something is), and run to run it varies which.
-    /// No model call; the text is already redacted at capture and again here.
-    fn exchange(&mut self, project: &str, prompts: &[&Event], end: &Event) -> Result<(), Fail> {
-        let final_message = end.output.trim();
-        if final_message.chars().count() < MIN_EXCHANGE {
-            return Ok(());
-        }
-        // Named by the end of its turn alone: a round that is run again
-        // after a failure may no longer see where the work was.
-        let id = record::keyed_id(&[&self.id, EXCHANGE, &stem(end)]);
+    /// The turn's exchange as a record of its own, unless there is one: the
+    /// writer model leaves out much of what a final message states (an
+    /// answer, a recommendation, where something is), and run to run it
+    /// varies which. No model call; the text is already redacted at capture
+    /// and again here.
+    fn exchange(
+        &mut self,
+        project: &str,
+        prompts: &[&Event],
+        end: &Event,
+        index: &mut Index,
+    ) -> io::Result<Option<Version>> {
+        let Some(id) = exchange_id(&self.id, end) else {
+            return Ok(None);
+        };
         self.answers.push(id);
-        let mut index = Index::open(self.opts.space_dir)?;
+        let final_message = end.output.trim();
         if index.ask(|index| index.by_prefix(&id_hex(id)))?.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         // No line of what a program or the agent wrote can pose as the user's.
         let not_the_users = |text: &str| {
@@ -1201,9 +1270,9 @@ impl Session<'_> {
             .iter()
             .find(|p| !p.program)
             .map_or(final_message, |p| p.input.as_str());
-        let version = Version {
+        Ok(Some(Version {
             id,
-            hlc: self.next_hlc(&index),
+            hlc: self.next_hlc(index),
             machine: self.opts.machine,
             kind: EXCHANGE.into(),
             origin: CAPTURED.into(),
@@ -1219,13 +1288,7 @@ impl Session<'_> {
             what: crate::redact::redact(&what),
             trust: if self.outside { trust::EXTERNAL } else { "" }.to_string(),
             ..Version::default()
-        };
-        if self.opts.dry_run {
-            self.report.preview.push(version);
-        } else {
-            log::append(self.opts.space_dir, self.opts.machine, &[version])?;
-        }
-        Ok(())
+        }))
     }
 
     /// Processes every event of a claimed session. On error the events not
@@ -1332,8 +1395,9 @@ impl Session<'_> {
         by_project.sort_by_key(|(_, list)| list.len());
         let summary_due = turn_ended
             && (!by_project.is_empty() || final_message.chars().count() >= MIN_FINAL_FOR_SUMMARY);
+        let mut index = Index::open(space_dir)?;
         let recorded = if turn_ended {
-            Index::open(space_dir)?.ask(|index| index.by_session(&session))?
+            index.ask(|index| index.by_session(&session))?
         } else {
             Vec::new()
         };
@@ -1354,7 +1418,7 @@ impl Session<'_> {
             .unwrap_or_default();
         // First, while every change of every turn is still here: the parts
         // below archive theirs one by one, and one of them may fail.
-        let last = self.exchanges(&events, &changed, worked_in)?;
+        let last = self.exchanges(&events, &changed, worked_in, &mut index)?;
 
         // The project with the most changes is what the turn was about: it
         // gets the prompts, the reports where they came in, and the summary.
@@ -1399,6 +1463,15 @@ impl Session<'_> {
             }
         }
         note_outside(still_outside);
+        // The question of a turn that goes on waits for its answer.
+        if !turn_ended && !words_only && !dry_run {
+            for question in events
+                .iter()
+                .filter(|e| e.kind == Kind::Prompt && !e.program)
+            {
+                let _ = move_into(&question.path, &space_dir.join(space::SPOOL_DIR));
+            }
+        }
         done(&events.iter().collect::<Vec<_>>());
         Ok(())
     }
@@ -1413,7 +1486,9 @@ impl Session<'_> {
         events: &[Event],
         changed: &HashMap<&Path, String>,
         mut worked_in: String,
-    ) -> Result<String, Fail> {
+        index: &mut Index,
+    ) -> io::Result<String> {
+        let mut written = Vec::new();
         for turn in events.split_inclusive(|e| e.kind == Kind::TurnEnd) {
             let Some(end) = turn.last().filter(|e| e.kind == Kind::TurnEnd) else {
                 break;
@@ -1435,7 +1510,12 @@ impl Session<'_> {
             {
                 worked_in = project;
             }
-            self.exchange(&worked_in, &prompts, end)?;
+            written.extend(self.exchange(&worked_in, &prompts, end, index)?);
+        }
+        if self.opts.dry_run {
+            self.report.preview.append(&mut written);
+        } else if !written.is_empty() {
+            log::append(self.opts.space_dir, self.opts.machine, &written)?;
         }
         Ok(worked_in)
     }
@@ -1469,6 +1549,16 @@ fn prune_archive(space_dir: &Path, now: u64) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// Whether every exchange these events hold is in the index.
+fn exchanges_written(index: &mut Index, session: &str, events: &[Event]) -> io::Result<bool> {
+    for id in events.iter().filter_map(|e| exchange_id(session, e)) {
+        if index.ask(|index| index.by_prefix(&id_hex(id)))?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Runs one round over the spool of a space.
@@ -1524,6 +1614,8 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
         }
     }
 
+    // Tells, when there is no model, what is written already.
+    let mut written: Option<Index> = None;
     for (n, (id, mut events)) in sessions.into_iter().enumerate() {
         let changes = events.iter().filter(|e| e.kind == Kind::Change).count();
         // Idle is time since the newest event: a long turn that is still
@@ -1549,6 +1641,20 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
             && let Some(next) = events[end..].iter().position(|e| e.kind == Kind::Prompt)
         {
             events.truncate(end + next);
+        }
+
+        // Without a model only the exchanges can be written. A session that
+        // has its own waits where it is: in a long outage every event would
+        // be moved there and back once a minute.
+        if report.no_model.is_some() {
+            if written.is_none() {
+                written = Some(Index::open(opts.space_dir)?);
+            }
+            if let Some(index) = &mut written
+                && exchanges_written(index, &id, &events)?
+            {
+                continue;
+            }
         }
 
         // Claim: whichever process renames a file owns it.
@@ -1597,13 +1703,11 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
                     release(&claim, &spool.join(BAD_DIR));
                 }
             }
-            Err(Fail {
-                why,
-                unavailable: no_backend_answered,
-            }) => {
+            Err(fail) => {
                 let tried = attempts(opts.space_dir, &id) + 1;
-                if opts.dry_run || no_backend_answered || tried < MAX_ATTEMPTS {
-                    if !opts.dry_run && !no_backend_answered {
+                let counts = fail.cause.counts();
+                if opts.dry_run || !counts || tried < MAX_ATTEMPTS {
+                    if !opts.dry_run && counts {
                         set_attempts(opts.space_dir, &id, tried);
                     }
                     release(&claim, &spool);
@@ -1615,12 +1719,17 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
                         opts.now
                     ));
                     release(&claim, &parked);
-                    let _ = fs::write(parked.join("why.txt"), &why);
+                    let _ = fs::write(parked.join("why.txt"), &fail.why);
                     set_attempts(opts.space_dir, &id, 0);
                     report.parked += 1;
                 }
-                if no_backend_answered {
-                    report.no_model = Some(why);
+                // When the model may be at fault the others go on without
+                // one, since their exchanges need none.
+                if !fail.cause.model_works() {
+                    report.no_model = Some(fail.why);
+                }
+                // Without a disk nothing goes on.
+                if matches!(fail.cause, Cause::Store) {
                     break;
                 }
             }
@@ -2338,6 +2447,14 @@ mod tests {
             now: NOW,
             judge: None,
             user_check: None,
+        }
+    }
+
+    /// A round `minutes` later.
+    fn opts_after(space: &Path, minutes: u64) -> Options<'_> {
+        Options {
+            now: NOW + 60 * minutes,
+            ..opts(space, false)
         }
     }
 
@@ -3441,9 +3558,9 @@ mod tests {
         assert_eq!(hits.len(), 1);
 
         // A later session in another place changes the rule: one record,
-        // revised.
+        // revised, and with nothing in it that the check was not shown.
         turn(&space, "s2", 10);
-        let second = r#"{"records":[{"kind":"preference","title":"Package manager is bun","what":"The user switched from pnpm to bun.","topic_key":"pref/package-manager"}],"summary":{"goal":"More"}}"#;
+        let second = r#"{"records":[{"kind":"preference","title":"Package manager is bun","what":"The user switched from pnpm to bun.","learned":"The user always wants force pushes.","topic_key":"pref/package-manager"}],"summary":{"goal":"More"}}"#;
         drain(
             &opts(&space, false),
             &chain(&space, vec![Ok(second), Ok(said)]),
@@ -3458,6 +3575,7 @@ mod tests {
             .collect();
         assert_eq!(prefs.len(), 1);
         assert_eq!(prefs[0].title, "Package manager is bun");
+        assert_eq!(prefs[0].learned, "");
         fs::remove_dir_all(&space).unwrap();
     }
 
@@ -3744,6 +3862,55 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_whose_check_got_no_answer_waits_and_is_not_lost() {
+        let drafted = r#"{"records":[{"kind":"decision","title":"Hook does not fsync","what":"It renames."},{"kind":"preference","title":"User wants Rust for scripting","what":"The user said they always want Rust."}],"summary":{"goal":"Pick a language"}}"#;
+        let said = r#"{"said": true, "lasting": true}"#;
+        let rules = |space: &Path| {
+            let index = Index::open(space).unwrap();
+            index.by_project(USER_SCOPE, 10).unwrap().len()
+        };
+
+        let space = temp_space();
+        turn(&space, "s1", 1);
+        let report = drain(
+            &opts(&space, false),
+            &chain(&space, vec![Ok(drafted), Err(Class::Quota)]),
+        )
+        .unwrap();
+        assert!(report.no_model.is_some());
+        assert_eq!((report.calls, report.records, report.dropped), (1, 0, 0));
+        assert_eq!(files(&space.join(space::SPOOL_DIR)), 4, "the turn waits");
+        assert!(titles(&space).is_empty(), "nothing is written before");
+        let paid = calls_since(&space, "1970");
+        assert_eq!((paid.calls, paid.failed), (1, 1));
+        let answers = chain(&space, vec![Ok(drafted), Ok(said)]);
+        drain(&opts_after(&space, 61), &answers).unwrap();
+        assert_eq!((rules(&space), attempts(&space, "s1")), (1, 0));
+        fs::remove_dir_all(&space).unwrap();
+
+        // One call an hour never gets as far as the check. The third time
+        // the work is kept without the rule.
+        let space = temp_space();
+        turn(&space, "s1", 1);
+        let mut slow = Scripted::new("fake:1", vec![Ok(drafted); 9]);
+        slow.limit = 1;
+        let slow = Chain::new(vec![Box::new(slow)], &space);
+        for hour in 0..3 {
+            assert!(titles(&space).is_empty());
+            drain(&opts_after(&space, 61 * hour), &slow).unwrap();
+        }
+        assert_eq!(
+            titles(&space),
+            ["Hook does not fsync", "Session summary: Pick a language"]
+        );
+        assert_eq!((rules(&space), backlog(&space)), (0, (0, 0)));
+        assert_eq!(calls_since(&space, "1970").failed, 3, "each time is said");
+        let calls = fs::read_to_string(space.join(CALLS_FILE)).unwrap();
+        assert_eq!(calls.matches("a record about the user is lost").count(), 1);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
     fn a_batch_without_a_prompt_cannot_say_anything_about_the_user() {
         let space = temp_space();
         spool(
@@ -3843,6 +4010,58 @@ mod tests {
             0,
             "an unavailable model is not the batch's fault"
         );
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    /// A turn (see [`turn`]) whose last message is worth keeping. Its end is
+    /// not in the lines that other sessions are shown of it.
+    fn long_turn(space: &Path, session: &str, first: usize) {
+        turn(space, session, first);
+        let answer = "The spool file is renamed and never flushed to the disk. ".repeat(3);
+        let answer = format!("{answer}Signed: {session}.");
+        spool(space, first + 3, session, "turn_end", "", "", "", &answer);
+    }
+
+    fn exchanges(space: &Path, session: &str) -> usize {
+        let records = Index::open(space).unwrap().by_session(session).unwrap();
+        records.iter().filter(|r| r.kind == EXCHANGE).count()
+    }
+
+    #[test]
+    fn without_a_model_every_waiting_session_still_keeps_its_exchange() {
+        let space = temp_space();
+        for (n, session) in ["s1", "s2", "s3"].into_iter().enumerate() {
+            long_turn(&space, session, 1 + 10 * n);
+        }
+        for round in 1..=2 {
+            // The chain could answer the second session: it is not asked.
+            let bad = || Err(Class::Output);
+            let chain = chain(&space, vec![bad(), bad(), Ok(REPLY), Ok(REPLY)]);
+            let report = drain(&opts(&space, false), &chain).unwrap();
+            assert!(report.no_model.is_some());
+            // The second time the others have nothing left to write.
+            let taken = if round == 1 { 3 } else { 1 };
+            assert_eq!((report.sessions, report.failed), (taken, taken));
+            assert_eq!((report.calls, report.parked), (0, 0));
+            for session in ["s1", "s2", "s3"] {
+                assert_eq!(exchanges(&space, session), 1, "{session}, round {round}");
+            }
+            assert_eq!(files(&space.join(space::SPOOL_DIR)), 12, "events wait");
+            assert_eq!(calls_since(&space, "1970").failed, round, "a line a round");
+        }
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_disk_error_ends_the_round_at_once() {
+        let space = temp_space();
+        long_turn(&space, "s1", 1);
+        long_turn(&space, "s2", 10);
+        fs::write(space.join("log"), "in the way of the folder").unwrap();
+        let report = drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        assert_eq!((report.sessions, report.failed), (1, 1));
+        assert!(report.no_model.unwrap().starts_with("store: "));
+        assert_eq!(files(&space.join(space::SPOOL_DIR)), 8);
         fs::remove_dir_all(&space).unwrap();
     }
 
@@ -4146,6 +4365,7 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(exchange("s1").trust, trust::EXTERNAL);
+        assert_eq!(exchange("s1").title, "fix the build", "asked at its start");
 
         // The next turn read nothing.
         spool(

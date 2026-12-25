@@ -374,7 +374,7 @@ impl Server {
             self.space
         );
         if chain.is_empty() {
-            out.push_str("No model is configured: events are captured but nothing is recorded.\n");
+            out.push_str("No model is configured: events are captured, but only what was asked and answered is recorded.\n");
         }
         let coverage = crate::coverage::lines(&self.space_dir, &self.space);
         for line in chain
