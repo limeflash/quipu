@@ -2908,6 +2908,7 @@ mod tests {
             &[],
             &|_| false,
             None,
+            &[],
             NOW,
         )
         .unwrap_or_default();
@@ -3025,6 +3026,7 @@ mod tests {
             &[],
             &|_| false,
             None,
+            &[],
             NOW,
         );
         assert!(block.is_none_or(|b| !b.contains("Deploy notes")));

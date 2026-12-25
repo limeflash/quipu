@@ -936,9 +936,10 @@ impl Server {
     /// `quipu context` builds it, with how much of its budget it uses.
     fn block(&self, request: &Request) -> Answer {
         let project = request.param("project").unwrap_or("").to_lowercase();
+        let config = space::read_config(&self.dir)?;
         let found = self
             .index()?
-            .ask(|index| crate::context::gather(index, &project))?;
+            .ask(|index| crate::context::gather(index, &project, &config))?;
         let block = crate::context::render(
             &project,
             "",
@@ -947,6 +948,7 @@ impl Server {
             &found.about_user,
             &|id| found.superseded.contains_key(&id),
             None,
+            &found.lately,
             time::now_secs(),
         );
         Ok(obj(vec![

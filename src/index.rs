@@ -446,6 +446,23 @@ impl Index {
         Ok(newest.into_values().collect())
     }
 
+    /// The newest record of every project and how many live ones it has, the
+    /// project written to last first. No record is read: [`Index::read`] of
+    /// the entry tells which project it is.
+    pub fn latest_by_project(&self) -> io::Result<Vec<(Entry, usize)>> {
+        let mut latest: HashMap<u64, (Entry, usize)> = HashMap::new();
+        for entry in self.current()?.into_iter().filter(|e| !e.meta.deleted) {
+            let (newest, count) = latest.entry(entry.meta.project).or_insert((entry, 0));
+            *count += 1;
+            if (entry.meta.hlc, entry.meta.id) > (newest.meta.hlc, newest.meta.id) {
+                *newest = entry;
+            }
+        }
+        let mut out: Vec<_> = latest.into_values().collect();
+        out.sort_by_key(|(e, _)| std::cmp::Reverse((e.meta.hlc, e.meta.id)));
+        Ok(out)
+    }
+
     /// The record an [`Entry`] stands for.
     pub fn read(&self, entry: &Entry) -> io::Result<Version> {
         self.version(entry.part, entry.doc)

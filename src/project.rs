@@ -373,6 +373,14 @@ pub fn fenced(dir: &Path, remotes: &[String], paths: &[String]) -> bool {
     path_refused(dir, paths) || refused(dir, remotes)
 }
 
+/// Whether the space refuses the remote in this key, for a record kept before
+/// the rule was. A key without a remote counts as refused: its repository may
+/// have got one since. Of several remotes the key holds only `origin`.
+pub fn key_refused(key: &str, remotes: &[String]) -> bool {
+    !remotes.is_empty() && key.starts_with(LOCAL)
+        || remotes.iter().any(|pattern| matches(pattern, key))
+}
+
 /// A path as the fence compares it: symlinks resolved as far as the path
 /// exists, `\\?\` dropped, `/` between parts, lower case (over-refusing on a
 /// case-sensitive disk is the safe side), and split into its parts.
