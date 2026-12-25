@@ -18,6 +18,8 @@
 //! - A run is removed only when a kept run covers everything it covers. A
 //!   reader that listed it and then cannot open it treats its segments as
 //!   unindexed and reads them from the log.
+//! - A run that turns out damaged when it is read is removed, and its
+//!   segments are read from the log again ([`Index::ask`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -65,6 +67,9 @@ pub struct Index {
     tail_segments: Vec<u64>,
     /// Runs whose coverage is entirely inside the kept runs.
     redundant: Vec<PathBuf>,
+    /// Runs that could not be read. They are left out also while they cannot
+    /// be removed.
+    unreadable: Vec<PathBuf>,
     /// Log segments that were cut short or damaged.
     pub damaged: usize,
 }
@@ -102,9 +107,15 @@ fn list_runs(dir: &Path) -> io::Result<Vec<PathBuf>> {
 
 impl Index {
     pub fn open(space_dir: &Path) -> io::Result<Index> {
+        Index::open_without(space_dir, Vec::new())
+    }
+
+    fn open_without(space_dir: &Path, unreadable: Vec<PathBuf>) -> io::Result<Index> {
         let mut found = Vec::new();
         let mut stale = Vec::new();
-        for path in list_runs(&space_dir.join(RUNS_DIR))? {
+        let mut paths = list_runs(&space_dir.join(RUNS_DIR))?;
+        paths.retain(|path| !unreadable.contains(path));
+        for path in paths {
             // A run that vanished or does not check out is simply not used;
             // its segments are then read from the log.
             match Run::open(&path) {
@@ -184,14 +195,51 @@ impl Index {
             tail: Store::from_versions(versions),
             tail_segments,
             redundant,
+            unreadable,
             damaged,
         })
+    }
+
+    /// Answers `question`. A run that cannot be read for it is removed, its
+    /// segments are read from the log, and the question is asked again.
+    pub fn ask<T>(
+        &mut self,
+        mut question: impl FnMut(&mut Index) -> io::Result<T>,
+    ) -> io::Result<T> {
+        loop {
+            match question(self) {
+                Err(_) if self.repair()? => {}
+                answer => return answer,
+            }
+        }
+    }
+
+    /// Removes the runs that could not be read and opens the index without
+    /// them. False when there is none.
+    fn repair(&mut self) -> io::Result<bool> {
+        let failed = self.runs.iter().filter(|run| run.failed());
+        let failed: Vec<PathBuf> = failed.map(|run| run.path.clone()).collect();
+        if failed.is_empty() {
+            return Ok(false);
+        }
+        let mut unreadable = std::mem::take(&mut self.unreadable);
+        for path in failed {
+            // Another program may hold it open: then a later process removes it.
+            let _ = fs::remove_file(&path);
+            unreadable.push(path);
+        }
+        *self = Index::open_without(&self.space_dir, unreadable)?;
+        Ok(true)
     }
 
     /// Housekeeping any process may do: turn a long tail into a run, merge
     /// runs of similar size, remove runs made redundant. Failing is fine —
     /// the index stays correct and another process will try again.
     pub fn maintain(&mut self) -> io::Result<()> {
+        self.ask(Index::tidy)
+    }
+
+    fn tidy(&mut self) -> io::Result<()> {
         let dir = self.space_dir.join(RUNS_DIR);
         if self.tail_segments.len() >= TAIL_SEGMENTS {
             let path = run::write(&dir, self.tail.records().to_vec(), &self.tail_segments)?;
@@ -496,6 +544,13 @@ pub fn clear(space_dir: &Path) -> io::Result<usize> {
         removed += 1;
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+pub fn damage_runs(space_dir: &Path) {
+    for path in list_runs(&space_dir.join(RUNS_DIR)).unwrap() {
+        run::damage(&path);
+    }
 }
 
 #[cfg(test)]
@@ -815,6 +870,60 @@ mod tests {
 
         assert_eq!(clear(&space).unwrap(), 1);
         assert_eq!(titles(&Index::open(&space).unwrap(), "alpha").len(), 6);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_run_is_removed_and_its_segments_are_indexed_again() {
+        let space = temp_space();
+        let maintained = || {
+            let mut index = Index::open(&space).unwrap();
+            index.maintain().unwrap();
+            index.shape()
+        };
+        append(&space, 1, 4);
+        assert_eq!(maintained(), (1, 0));
+        damage_runs(&space);
+        let mut index = Index::open(&space).unwrap();
+        assert_eq!(index.shape(), (1, 0), "opening does not see the damage");
+        let query = Query {
+            text: "alpha",
+            ..Query::default()
+        };
+        assert_eq!(index.ask(|i| i.search(&query)).unwrap().len(), 4);
+        assert_eq!(index.shape(), (0, 4), "read from the log");
+        drop(index);
+        assert_eq!(maintained(), (1, 0));
+
+        // Found by the housekeeping, when the fourth run is merged with it.
+        for round in 1..TIER as u128 {
+            damage_runs(&space);
+            append(&space, 1 + round * 4, 4);
+            maintained();
+        }
+        assert_eq!(titles(&Index::open(&space).unwrap(), "alpha").len(), 16);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_run_that_cannot_be_removed_is_left_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let space = temp_space();
+        append(&space, 1, 4);
+        Index::open(&space).unwrap().maintain().unwrap();
+        damage_runs(&space);
+        let dir = space.join(RUNS_DIR);
+        let mode = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o500);
+        let query = Query {
+            text: "alpha",
+            ..Query::default()
+        };
+        let found = Index::open(&space).unwrap().ask(|i| i.search(&query));
+        mode(0o700);
+        assert_eq!(found.unwrap().len(), 4);
+        assert_eq!(list_runs(&dir).unwrap().len(), 1, "it is still there");
         fs::remove_dir_all(&space).unwrap();
     }
 

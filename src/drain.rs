@@ -677,9 +677,9 @@ impl Session<'_> {
         final_message: &str,
         want_summary: bool,
     ) -> Result<(), Fail> {
-        let index = Index::open(self.opts.space_dir)?;
+        let mut index = Index::open(self.opts.space_dir)?;
         let mine: Vec<Version> = index
-            .by_session(&self.id)?
+            .ask(|index| index.by_session(&self.id))?
             .into_iter()
             .filter(|r| r.origin == CAPTURED && (r.project == project || r.project == USER_SCOPE))
             .collect();
@@ -711,13 +711,14 @@ impl Session<'_> {
         let related: Vec<Version> = if subject.trim().is_empty() {
             Vec::new()
         } else {
+            let query = Query {
+                text: &subject,
+                project: Some(project),
+                limit: MAX_RELATED,
+                ..Query::default()
+            };
             index
-                .search(&Query {
-                    text: &subject,
-                    project: Some(project),
-                    limit: MAX_RELATED,
-                    ..Query::default()
-                })?
+                .ask(|index| index.search(&query))?
                 .into_iter()
                 .map(|hit| hit.record)
                 .filter(|r| r.session != self.id && r.kind != SUMMARY)
@@ -728,7 +729,7 @@ impl Session<'_> {
         let about_user: Vec<Version> = if prompts.is_empty() {
             Vec::new()
         } else {
-            index.by_project(USER_SCOPE, MAX_ABOUT_USER)?
+            index.ask(|index| index.by_project(USER_SCOPE, MAX_ABOUT_USER))?
         };
         let about_user_lines: Vec<String> = about_user.iter().map(|r| line(r, false)).collect();
         let related_lines: Vec<String> = related.iter().map(|r| line(r, false)).collect();
@@ -812,7 +813,17 @@ impl Session<'_> {
             } else {
                 ""
             };
-            let version = self.merge(draft, trust, project, sources, &index, &mine, &related)?;
+            let version = index.ask(|index| {
+                self.merge(
+                    draft.clone(),
+                    trust,
+                    project,
+                    sources,
+                    index,
+                    &mine,
+                    &related,
+                )
+            })?;
             // Two drafts of one reply that landed on the same record: the
             // later one is the fuller state.
             versions.retain(|v: &Version| v.id != version.id);
@@ -1029,12 +1040,12 @@ impl Session<'_> {
         if final_message.trim().chars().count() < MIN_EXCHANGE {
             return Ok(());
         }
-        let index = Index::open(self.opts.space_dir)?;
+        let mut index = Index::open(self.opts.space_dir)?;
         // Named by the end of its turn alone: a round that is run again
         // after a failure may no longer see where the work was.
         let id = record::keyed_id(&[&self.id, EXCHANGE, ended]);
         self.answers.push(id);
-        if index.by_prefix(&id_hex(id))?.is_some() {
+        if index.ask(|index| index.by_prefix(&id_hex(id)))?.is_some() {
             return Ok(());
         }
         let mut what = String::new();
@@ -1197,7 +1208,7 @@ impl Session<'_> {
             let may_correct = turn_ended
                 && prompts.iter().any(|p| !p.trim().is_empty())
                 && Index::open(self.opts.space_dir)?
-                    .by_session(&self.id)?
+                    .ask(|index| index.by_session(&self.id))?
                     .iter()
                     .any(|r| r.origin == CAPTURED && r.kind != SUMMARY && r.project == project);
             self.exchanges(&events, &changed, &project)?;
@@ -2203,6 +2214,31 @@ mod tests {
                 && calls.contains("\"records\":3")
                 && calls.contains("\"backend\":\"fake:1\"")
         );
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_index_file_does_not_stop_the_writing() {
+        let space = temp_space();
+        for n in 1..=4u64 {
+            let earlier = Version {
+                id: u128::from(n),
+                hlc: n,
+                machine: 7,
+                kind: "config".into(),
+                origin: CAPTURED.into(),
+                session: "s0".into(),
+                title: format!("Hook setting {n}"),
+                what: "The hook has a setting.".into(),
+                ..Version::default()
+            };
+            log::append(&space, 7, &[earlier]).unwrap();
+        }
+        Index::open(&space).unwrap().maintain().unwrap();
+        crate::index::damage_runs(&space);
+        turn(&space, "s1", 1);
+        let report = drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        assert_eq!((report.records, report.no_model), (3, None));
         fs::remove_dir_all(&space).unwrap();
     }
 

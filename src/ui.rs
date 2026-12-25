@@ -936,21 +936,16 @@ impl Server {
     /// `quipu context` builds it, with how much of its budget it uses.
     fn block(&self, request: &Request) -> Answer {
         let project = request.param("project").unwrap_or("").to_lowercase();
-        let index = self.index()?;
-        let records = if project.is_empty() {
-            Vec::new()
-        } else {
-            index.by_project(&project, crate::context::CANDIDATES)?
-        };
-        let about_user = index.by_project(USER_SCOPE, crate::context::CANDIDATES)?;
-        let replaced = index.superseded()?;
+        let found = self
+            .index()?
+            .ask(|index| crate::context::gather(index, &project))?;
         let block = crate::context::render(
             &project,
             "",
             "",
-            &records,
-            &about_user,
-            &|id| replaced.contains_key(&id),
+            &found.records,
+            &found.about_user,
+            &|id| found.superseded.contains_key(&id),
             None,
             time::now_secs(),
         );
@@ -1166,7 +1161,7 @@ impl Server {
             now_ms: time::now_ms(),
         };
         let keep_replaced = request.param("include_replaced") == Some("true");
-        let hits = self.index()?.search(&query)?;
+        let hits = self.index()?.ask(|index| index.search(&query))?;
         let views: Vec<View> = hits
             .iter()
             .filter(|h| keep_replaced || h.superseded_by.is_none())

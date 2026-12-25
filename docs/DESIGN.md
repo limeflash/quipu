@@ -263,7 +263,7 @@ The session-start block shows up to five `learning` records of the project met a
     - Segments under an hour old are not touched, so a normal push happens before its inputs are merged.
   - *Retention is still not built.* Compaction keeps every version, which is what `history` and sync read. Dropping versions beyond §1.3 is a later step.
   - Who runs it: a drain, once per round, under the drain lock. That is the one process that runs often and long.
-- **Index** (`index/`, never synced, rebuildable with `quipu reindex`): an id map (latest version → segment, offset), immutable sorted full-text runs merged in the background (dictionary + postings; read with seek, since `std` has no mmap), and one small `head` file per project holding what the session-start block needs.
+- **Index** (`index/`, never synced, rebuildable with `quipu reindex`): an id map (latest version → segment, offset), immutable sorted full-text runs merged in the background (dictionary + postings; read with seek, since `std` has no mmap), and one small `head` file per project holding what the session-start block needs. A run is flushed to disk before it is renamed into place. A run that cannot be read for a question (a search, the session-start block, a drain, housekeeping) is removed, or left out while it cannot be, its segments are read from the log, and the question is asked again. When the log itself is damaged, a search says so: a record may be missing.
 - **Source:** DEPENDENCIES.md row 1 already says so; lessons.md "own the code"; the rename pattern is the one the fork measured in production.
 - **Rejected: the system SQLite through `extern`** (engram.md §9.3 q1).
   - Checked today on this Mac: `/usr/bin/sqlite3` is 3.54.0 with `ENABLE_FTS5`, and a `trigram remove_diacritics 1` table matches Latin and Cyrillic substrings. So it would work on macOS.
@@ -319,7 +319,7 @@ The session-start block shows up to five `learning` records of the project met a
 
 ### 5.1 The session-start block
 
-`quipu context --space <s>` (SessionStart hook, synchronous, 5 s timeout, prints nothing on any failure). Reads only `index/head/<project>`.
+`quipu context --space <s>` (SessionStart hook, synchronous, 5 s timeout, never fails the session start). When the memory cannot be read, the block holds one line that says so.
 
 ```
 <quipu-memory project="…">
@@ -783,7 +783,7 @@ Fixed in the same pass, from a review of the storage code:
 Still open, with the measurements behind them:
 - **The index is about four times the text:** 526 MB for 127 MB of text at 200k records. A full rebuild takes 23–25 s.
 - **Pulling from another machine is quadratic.** It opens the index once per pack, rereading every segment adopted so far, and `heads::note` scans every record for each incoming version.
-- **A run is not checksummed.** A run with a valid footer but damaged sections is trusted, and its errors fail search until `quipu reindex`.
+- **A run is not checksummed.** A run with a valid footer but damaged sections is trusted until it is read. Damage that cannot be read or makes no sense repairs itself from the log (§4.1); damage that still reads as valid data is not noticed until `quipu reindex`.
 - **Two processes may run the same large merge at once,** with no lock.
 - **Equal `(hlc, machine)` on two different versions is possible** when two processes on one machine write in the same millisecond. The winner then depends on the order of the parts.
 
@@ -1072,7 +1072,7 @@ What it found, and what answers it:
 
 **Windows, fourth run (2026-11-24, on `6059949`).** The Windows-only code compiled at the first try and 133 tests passed, the time-limit test among them. A payload with a byte-order mark from PowerShell 5.1 is captured. The `Stop` hook returns in 14–20 ms with its output read (it was 13.7 s). The spool emptied itself, 127 events in 30 seconds with no drain run by hand. A drain killed while waiting for the model was taken over at once by the next. One check failed: Codex from npm is still not found without `program=`, because npm puts only `codex.cmd` on `PATH` — the real program is a script the shim hands to node. The lookup now reads the shim and runs that script with node itself, never the shim; this is written and unit-tested for the shim's text, and not yet run on Windows.
 
-**Left open, on purpose.** A crash between writing records and archiving their events replays those events (a duplicate record unless the wording is close). A run file has no checksum: a page zeroed by a power cut makes searches that touch it fail until `quipu reindex`. Log segments are never compacted (13,000 of them open in 39 ms). `spool/.bad`, `state/parked` and the call log grow without rotation. A clock set forward and back leaves record dates ahead until real time catches up. The Windows-only code added here (handle inheritance, process liveness) has been compiled only by reading it.
+**Left open, on purpose.** A crash between writing records and archiving their events replays those events (a duplicate record unless the wording is close). A run file has no checksum: damage that still reads as valid data goes unnoticed until `quipu reindex` (what cannot be read is repaired from the log, §4.1). Log segments are never compacted (13,000 of them open in 39 ms). `spool/.bad`, `state/parked` and the call log grow without rotation. A clock set forward and back leaves record dates ahead until real time catches up. The Windows-only code added here (handle inheritance, process liveness) has been compiled only by reading it.
 
 ### 12.11 What the agent is given to find an answer (2026-12-02)
 

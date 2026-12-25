@@ -25,7 +25,7 @@ const SUMMARY_ITEM_CHARS: usize = 320;
 const TITLE_LIMIT: usize = 120;
 const KEYWORDS_LIMIT: usize = 8;
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Draft {
     pub kind: String,
     pub title: String,

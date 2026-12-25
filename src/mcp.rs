@@ -147,6 +147,17 @@ struct Server {
     session: String,
 }
 
+/// What the log itself has lost, for an agent that would take a gap for an
+/// answer.
+fn damage(index: &Index) -> Option<String> {
+    (index.damaged > 0).then(|| {
+        format!(
+            "{} damaged log segment(s) were read only in part, so a record may be missing.",
+            index.damaged
+        )
+    })
+}
+
 fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.str_at(key).map(str::trim).filter(|s| !s.is_empty())
 }
@@ -196,9 +207,9 @@ impl Server {
                 .clamp(1, MAX_LIMIT),
             now_ms: time::now_secs() * 1000,
         };
-        let hits = self
-            .open()?
-            .search(&query)
+        let mut index = self.open()?;
+        let hits = index
+            .ask(|index| index.search(&query))
             .map_err(|e| format!("search failed: {e}"))?;
         let scope = project
             .as_deref()
@@ -215,7 +226,11 @@ impl Server {
             "search",
             &hits.iter().map(|h| h.record.id).collect::<Vec<_>>(),
         );
-        Ok(view::search_text(text, &scope, &views))
+        let mut out = view::search_text(text, &scope, &views);
+        if let Some(damage) = damage(&index) {
+            out.push_str(&format!("\n\n{damage}"));
+        }
+        Ok(out)
     }
 
     /// One line of `state/recall` per search and per opened record: time,
@@ -243,10 +258,10 @@ impl Server {
         }
     }
 
-    fn record(&self, index: &Index, args: &Value) -> Result<Version, String> {
+    fn record(&self, index: &mut Index, args: &Value) -> Result<Version, String> {
         let id = arg_str(args, "id").ok_or("id is required")?;
         index
-            .by_prefix(id)
+            .ask(|index| index.by_prefix(id))
             .map_err(|e| format!("the record cannot be read: {e}"))?
             .ok_or_else(|| {
                 format!(
@@ -257,11 +272,11 @@ impl Server {
     }
 
     fn get(&self, args: &Value) -> Result<String, String> {
-        let index = self.open()?;
-        let r = self.record(&index, args)?;
+        let mut index = self.open()?;
+        let r = self.record(&mut index, args)?;
         self.note_recall("get", &[r.id]);
         let replaced_by = index
-            .superseded()
+            .ask(|index| index.superseded())
             .map_err(|e| e.to_string())?
             .get(&r.id)
             .copied();
@@ -277,8 +292,8 @@ impl Server {
     /// that worked in two repositories would otherwise show the other one's
     /// records here (idea: engram v3.8.0 #2599). `all_projects` shows them all.
     fn timeline(&self, args: &Value) -> Result<String, String> {
-        let index = self.open()?;
-        let focus = self.record(&index, args)?;
+        let mut index = self.open()?;
+        let focus = self.record(&mut index, args)?;
         if focus.session.is_empty() {
             return Ok(format!(
                 "{} was not written by a session, so it has no timeline.",
@@ -288,7 +303,7 @@ impl Server {
         let every_project = arg_bool(args, "all_projects");
         let mut elsewhere = 0;
         let all: Vec<Version> = index
-            .by_session(&focus.session)
+            .ask(|index| index.by_session(&focus.session))
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|r| !r.deleted && r.kind != SUMMARY)
@@ -324,7 +339,10 @@ impl Server {
     }
 
     fn projects(&self) -> Result<String, String> {
-        let projects = self.open()?.projects().map_err(|e| e.to_string())?;
+        let projects = self
+            .open()?
+            .ask(|index| index.projects())
+            .map_err(|e| e.to_string())?;
         if projects.is_empty() {
             return Ok("The memory has no records yet.".to_string());
         }
@@ -363,6 +381,7 @@ impl Server {
             .status(time::now_secs())
             .into_iter()
             .chain(problems)
+            .chain(self.open().map_or_else(Some, |index| damage(&index)))
             .chain(coverage)
         {
             out.push_str(&format!("- {line}\n"));
@@ -830,6 +849,39 @@ mod tests {
             call(&s, "mem_search", "{}").1,
             "a missing query is an error"
         );
+        std::fs::remove_dir_all(&s.space_dir).unwrap();
+    }
+
+    #[test]
+    fn a_search_repairs_a_damaged_index() {
+        let s = server();
+        for n in 1..=3 {
+            let note = Version {
+                id: u128::from(n),
+                hlc: 6_000 + n,
+                title: "Port".into(),
+                ..Version::default()
+            };
+            log::append(&s.space_dir, 1, &[note]).unwrap();
+        }
+        Index::open(&s.space_dir).unwrap().maintain().unwrap();
+        crate::index::damage_runs(&s.space_dir);
+        let (found, _) = call(&s, "mem_search", r#"{"query":"hook"}"#);
+        assert!(found.contains("Hook does not fsync"), "{found}");
+        assert!(!found.contains("damaged"));
+
+        // What the log itself has lost is said.
+        let log = std::fs::read_dir(s.space_dir.join("log")).unwrap();
+        let machine = log.flatten().next().unwrap().path();
+        let last = std::fs::read_dir(machine)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path());
+        std::fs::write(last.max().unwrap(), "torn").unwrap();
+        for (tool, args) in [("mem_search", r#"{"query":"hook"}"#), ("mem_status", "{}")] {
+            let (said, _) = call(&s, tool, args);
+            assert!(said.contains("1 damaged log segment(s)"), "{said}");
+        }
         std::fs::remove_dir_all(&s.space_dir).unwrap();
     }
 

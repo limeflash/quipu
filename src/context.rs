@@ -8,13 +8,14 @@
 //! or when the directory is not a repository with a remote, it prints
 //! nothing: no guess is better than a wrong project's memory.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
 use crate::index::Index;
 use crate::json::{self, Value};
 use crate::project;
-use crate::record::{BY_HAND, EXCHANGE, LEARNING, SUMMARY, Version, short_id};
+use crate::record::{BY_HAND, EXCHANGE, LEARNING, SUMMARY, USER_SCOPE, Version, short_id};
 use crate::{drain, space};
 
 /// Characters of the whole block; about 800 tokens.
@@ -29,7 +30,7 @@ const MAX_LESSONS: usize = 5;
 /// How many of a project's `learning` records are read to find them.
 const LESSON_CANDIDATES: usize = 200;
 /// How many of a project's newest records are looked at.
-pub const CANDIDATES: usize = 120;
+const CANDIDATES: usize = 120;
 /// A session updated this recently may still be running elsewhere.
 const MAYBE_RUNNING_SECS: u64 = 1800;
 const MAX_PAYLOAD: u64 = 1024 * 1024;
@@ -113,6 +114,36 @@ fn rank(record: &Version) -> u8 {
     } else {
         2
     }
+}
+
+/// What a block may show.
+#[derive(Default)]
+pub struct Found {
+    pub records: Vec<Version>,
+    pub about_user: Vec<Version>,
+    /// See [`Index::superseded`].
+    pub superseded: HashMap<u128, u128>,
+}
+
+/// Reads what the block of a project may show; with no project, what is known
+/// about the user.
+pub fn gather(index: &Index, project: &str) -> std::io::Result<Found> {
+    let mut found = Found {
+        about_user: index.by_project(USER_SCOPE, CANDIDATES)?,
+        superseded: index.superseded()?,
+        ..Found::default()
+    };
+    if project.is_empty() {
+        return Ok(found);
+    }
+    found.records = index.by_project(project, CANDIDATES)?;
+    // Lessons are shown whatever their age, so they are read apart.
+    for lesson in index.by_project_kind(project, LEARNING, LESSON_CANDIDATES)? {
+        if lesson.seen >= 1 && !found.records.iter().any(|r| r.id == lesson.id) {
+            found.records.push(lesson);
+        }
+    }
+    Ok(found)
 }
 
 /// Builds the block from a project's newest records. `records` is newest
@@ -348,36 +379,27 @@ fn block_for(space_dir: &Path, name: &str, payload: &Value) -> Option<String> {
     }
     let project = project::key_for(cwd).project(config.machine_id);
 
-    let index = Index::open(space_dir).ok()?;
-    let mut records = if project.is_empty() {
-        Vec::new()
-    } else {
-        index.by_project(&project, CANDIDATES).ok()?
+    let found =
+        Index::open(space_dir).and_then(|mut index| index.ask(|index| gather(index, &project)));
+    // A memory that cannot be read is said, not shown as an empty one.
+    let (found, health) = match found {
+        Ok(found) => (found, health(space_dir, name)),
+        Err(why) => (
+            Found::default(),
+            Some(format!(
+                "the memory cannot be read ({why}), so nothing from it is shown here; run `quipu status --space {name}`."
+            )),
+        ),
     };
-    // Lessons are shown whatever their age, so they are read apart.
-    if !project.is_empty() {
-        for lesson in index
-            .by_project_kind(&project, LEARNING, LESSON_CANDIDATES)
-            .ok()?
-        {
-            if lesson.seen >= 1 && !records.iter().any(|r| r.id == lesson.id) {
-                records.push(lesson);
-            }
-        }
-    }
-    let about_user = index
-        .by_project(crate::record::USER_SCOPE, CANDIDATES)
-        .ok()?;
-    let superseded = index.superseded().ok()?;
     let now = crate::time::now_secs();
     render(
         &project,
         payload.str_at("session_id").unwrap_or(""),
         payload.str_at("source").unwrap_or(""),
-        &records,
-        &about_user,
-        &|id| superseded.contains_key(&id),
-        health(space_dir, name).as_deref(),
+        &found.records,
+        &found.about_user,
+        &|id| found.superseded.contains_key(&id),
+        health.as_deref(),
         now,
     )
 }
@@ -499,6 +521,31 @@ mod tests {
         };
         assert!(block(&repo).contains("Drawn by hand"));
         assert!(!block(&base).contains("Drawn by hand"));
+    }
+
+    #[test]
+    fn a_damaged_index_is_repaired_and_an_unreadable_memory_is_said() {
+        let base = crate::newfile::scratch("context-damaged");
+        let dir = space::init_in(&base.join("home"), "personal").unwrap();
+        for n in 1..=4 {
+            let about_user = Version {
+                project: crate::record::USER_SCOPE.into(),
+                ..record(n, "preference", "captured", "Likes tabs", 60)
+            };
+            crate::log::append(&dir, 1, &[about_user]).unwrap();
+        }
+        let block = || {
+            let cwd = Value::Str(base.to_string_lossy().into_owned());
+            block_for(&dir, "personal", &Value::Obj(vec![("cwd".into(), cwd)])).unwrap()
+        };
+        Index::open(&dir).unwrap().maintain().unwrap();
+        crate::index::damage_runs(&dir);
+        assert!(block().contains("Likes tabs"));
+        std::fs::rename(dir.join("log"), dir.join("elsewhere")).unwrap();
+        std::fs::write(dir.join("log"), "in the way of the folder").unwrap();
+        let block = block();
+        assert!(block.contains("Memory health: the memory cannot be read"));
+        assert!(!block.contains("Likes tabs"), "{block}");
     }
 
     #[test]

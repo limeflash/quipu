@@ -178,7 +178,7 @@ pub fn search(args: &[String]) -> i32 {
         },
         now_ms: time::now_ms(),
     };
-    let hits = match store.search(&query) {
+    let hits = match store.ask(|store| store.search(&query)) {
         Ok(hits) => hits,
         Err(e) => return fail(&format!("cannot search: {e}")),
     };
@@ -265,7 +265,7 @@ pub fn get(args: &[String]) -> i32 {
     };
     // Housekeeping is best effort: the index is correct without it.
     let _ = store.maintain();
-    let r = match store.by_prefix(wanted) {
+    let r = match store.ask(|store| store.by_prefix(wanted)) {
         Ok(Some(r)) => r,
         Ok(None) => return fail(&format!("no single record matches {wanted:?}")),
         Err(e) => return fail(&format!("cannot read the record: {e}")),
