@@ -130,6 +130,13 @@ impl Event {
         json::to_string(&Value::Obj(members))
     }
 
+    /// The task that the main agent gave to a helper whose session this is.
+    /// No word of the person's, but what the whole session is about, where
+    /// any other prompt of a program is a report, read once.
+    pub fn is_task(&self) -> bool {
+        self.program && self.agent == "opencode"
+    }
+
     /// The name of the tag that the person's prompt begins with, if it has a
     /// hyphen: a program may have written it, in a form not listed yet in
     /// [`PROGRAM_OPENINGS`].
@@ -138,7 +145,10 @@ impl Event {
         let name = self.input[..end].strip_prefix('<')?;
         let typed = self.kind == Kind::Prompt && !self.program && self.agent == "claude";
         let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
-        let tag = name.len() <= 40 && name.bytes().all(plain) && name.find('-') > Some(0);
+        let tag = name.len() <= 40
+            && name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name.contains('-')
+            && name.bytes().all(plain);
         (typed && tag).then_some(name)
     }
 
@@ -300,7 +310,7 @@ pub fn read_payload(
                 event.program = payload.get("by_program") == Some(&Value::Bool(true));
             }
             event.kind = Kind::Prompt;
-            let limit = if event.program {
+            let limit = if event.program && !event.is_task() {
                 REPORT_LIMIT
             } else {
                 PROMPT_LIMIT

@@ -2434,7 +2434,8 @@ mod tests {
             format!(
                 "{{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":100,\"out\":10,\"records\":2,\"dry_run\":false}}\n\
                  {{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":50,\"out\":5,\"records\":1,\"dry_run\":false}}\n\
-                 {{\"at\":\"{at}\",\"second_opinion\":\"x\",\"judged\":3,\"doubted\":1,\"in\":9}}\n",
+                 {{\"at\":\"{at}\",\"second_opinion\":\"x\",\"judged\":3,\"doubted\":1,\"in\":9}}\n\
+                 {{\"at\":\"{at}\",\"unknown_opening\":\"new-message\"}}\n",
                 at = time::iso_utc(now)
             ),
         )
@@ -2445,6 +2446,9 @@ mod tests {
         assert!(text.contains("staging port is 6432") && text.contains("answer in Russian"));
         assert_eq!(block.num_at("chars"), Some(text.chars().count() as u64));
         assert_eq!(block.num_at("budget"), Some(crate::context::BUDGET as u64));
+
+        let problems = json::to_string(get(&server, "/api/status").1.get("problems").unwrap());
+        assert!(problems.contains("<new-message>"), "{problems}");
 
         let (_, activity) = get(&server, "/api/activity");
         let hours = activity.get("hours").and_then(Value::as_array).unwrap();

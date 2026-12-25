@@ -94,7 +94,10 @@ pub struct Batch<'a> {
     pub when: &'a str,
     /// What the person wrote.
     pub prompts: &'a [String],
-    /// Prompts that a program wrote, rendered and fenced by [`event`].
+    /// The tasks a helper was given, in its own session: rendered and fenced
+    /// by [`event`].
+    pub tasks: &'a [String],
+    /// Other prompts that a program wrote, rendered and fenced by [`event`].
     pub reports: &'a [String],
     /// Lines describing what this session already recorded.
     pub recorded: &'a [String],
@@ -238,6 +241,11 @@ pub fn user(batch: &Batch) -> String {
         }
     };
     section("User requests", batch.prompts, true);
+    section(
+        "Task given to this helper by the main agent (not the user's words)",
+        batch.tasks,
+        false,
+    );
     section("Already recorded (do not repeat)", batch.recorded, true);
     section(
         "Records from earlier sessions (may be out of date)",
@@ -270,10 +278,11 @@ pub fn user(batch: &Batch) -> String {
     // nothing else in the log prompts for. A user's "still broken", or a
     // report that says so, changes no file and so looks like nothing to
     // record.
-    if !batch.recorded.is_empty() && !(batch.prompts.is_empty() && batch.reports.is_empty()) {
+    let told = [batch.prompts, batch.tasks, batch.reports];
+    if !batch.recorded.is_empty() && told.iter().any(|words| !words.is_empty()) {
         out.push_str("\n## Before you answer\n");
         out.push_str(if batch.prompts.is_empty() {
-            "Read the reports against \"Already recorded\". \
+            "Read the task and the reports against \"Already recorded\". \
 If one says that something recorded there as fixed, done or working is not, that record is false now: return it rewritten with its id in updates, \
 saying in words what was tried (the reader will not see the old text) and what the report says"
         } else {
@@ -723,6 +732,7 @@ mod tests {
             project: "github.com/o/r",
             when: "2026-11-23 10:00",
             prompts: &prompts,
+            tasks: &[],
             reports: &reports,
             recorded: &[],
             related: &[],
@@ -759,7 +769,7 @@ mod tests {
             check.split(" against").next().unwrap_or("").to_string()
         };
         assert_eq!(checked(&prompts, &reports), "\"User requests\"");
-        assert_eq!(checked(&[], &reports), "the reports");
+        assert_eq!(checked(&[], &reports), "the task and the reports");
         assert_eq!(checked(&[], &[]), "");
         assert!(
             user(&Batch {

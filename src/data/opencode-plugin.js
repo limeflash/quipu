@@ -12,6 +12,10 @@ export default Plugin.define({
     const owner = Symbol("quipu");
     const sessions = new Map();
     const send = (payload) => {
+      // OpenCode runs a copy of this plugin per open folder and each copy
+      // sees every event: only the first copy that is still loaded sends. The
+      // others keep what they saw, to go on when that one is unloaded.
+      if ((globalThis.__quipuOwner ??= owner) !== owner) return;
       try {
         const child = spawn(BIN, ["hook", "opencode", "--space", SPACE], {
           stdio: ["pipe", "ignore", "ignore"], detached: true, windowsHide: true,
@@ -32,9 +36,6 @@ export default Plugin.define({
         try {
           for await (const event of { [Symbol.asyncIterator]: () => iterator }) {
             if (stopped) break;
-            // OpenCode runs a copy of this plugin per open folder and each copy
-            // sees every event: only the first copy that is still loaded sends.
-            if ((globalThis.__quipuOwner ??= owner) !== owner) continue;
             try {
               const data = event.data;
               const id = data.sessionID;
@@ -88,7 +89,10 @@ export default Plugin.define({
                   session.calls.delete(data.id);
                   // Without an input the call was never made. A command that
                   // exits with an error comes as a success, with its output.
-                  const cancelled = ["aborted", "permission.rejected"].includes(data.error?.type);
+                  const cancelled = ["aborted", "permission.rejected"].includes(data.error?.type)
+                    // A shell command the person stopped fails like any other.
+                    || data.metadata?.interrupted === true
+                    || data.error?.message === "Command interrupted by the user before it started.";
                   if (call?.name && call.input && !cancelled) {
                     send({ hook_event_name: "PostToolUseFailure", ...base, tool_name: call.name, tool_input: call.input, error: data.error?.message ?? "" });
                   }

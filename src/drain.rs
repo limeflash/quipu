@@ -622,34 +622,33 @@ fn replaces(version: &mut Version, outdated: impl IntoIterator<Item = u128>) {
     }
 }
 
-/// The record that an id in a reply names, of those the draft may refer to.
+/// The record that an id in a reply names, of those the model could be shown.
 fn listed<'a>(id: &str, mine: &'a [Version], related: &'a [Version]) -> Option<&'a Version> {
     mine.iter()
         .chain(related)
         .find(|r| id_hex(r.id).starts_with(id))
 }
 
-/// How many ids in `updates` came to nothing beside the one that `version`
-/// continues: a record continues one, and may replace the others.
-fn beyond_the_first(
+/// How many ids of a draft name a record that `version`, which was made from
+/// it, neither continues nor replaces, whatever the reason. Not counted: those
+/// beyond the number a record may replace.
+fn links_without_effect(
     draft: &Draft,
     version: &Version,
     mine: &[Version],
     related: &[Version],
 ) -> usize {
-    let named = draft
+    let mut named: Vec<u128> = draft
         .updates
         .iter()
-        .filter_map(|id| listed(id, mine, related));
-    let (continued, others): (Vec<&Version>, Vec<&Version>) =
-        named.partition(|r| r.id == version.id);
-    if continued.is_empty() {
-        return 0;
-    }
-    others
-        .iter()
-        .filter(|r| !version.supersedes.contains(&r.id))
-        .count()
+        .chain(draft.supersedes.iter().take(MAX_SUPERSEDES))
+        .filter_map(|id| listed(id, mine, related))
+        .map(|r| r.id)
+        .filter(|id| *id != version.id && !version.supersedes.contains(id))
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+    named.len()
 }
 
 impl Session<'_> {
@@ -951,6 +950,7 @@ impl Session<'_> {
         &mut self,
         project: &str,
         prompts: &[String],
+        tasks: &[String],
         part: &Part,
         touches: &[String],
         final_message: &str,
@@ -992,8 +992,9 @@ impl Session<'_> {
             .chain(touches)
             .map(String::as_str)
             .chain(
-                part.reports
+                tasks
                     .iter()
+                    .chain(&part.reports)
                     .filter_map(|r| r.split_once('\n')?.1.strip_suffix("\n</event>")),
             )
             .collect::<Vec<_>>()
@@ -1046,6 +1047,7 @@ impl Session<'_> {
             project,
             when: &when,
             prompts,
+            tasks,
             reports: &part.reports,
             recorded: &recorded,
             related: &related_lines,
@@ -1183,7 +1185,7 @@ impl Session<'_> {
                 dropped += 1;
                 continue;
             };
-            lost_links += beyond_the_first(&draft, &version, &mine, &related);
+            lost_links += links_without_effect(&draft, &version, &mine, &related);
             // Two drafts of one reply that name the same record: the later
             // one is the fuller state. It replaces what either did.
             if let Some(at) = versions.iter().position(|v: &Version| v.id == version.id) {
@@ -1431,7 +1433,8 @@ impl Session<'_> {
             what.push_str(&if p.program {
                 // The model reads the report longer than it is stored.
                 let text = clean::cut(text, capture::PROMPT_LIMIT);
-                format!("Report: {}\n\n", not_the_users(&text))
+                let label = if p.is_task() { "Task" } else { "Report" };
+                format!("{label}: {}\n\n", not_the_users(&text))
             } else {
                 format!("User: {text}\n\n")
             });
@@ -1546,6 +1549,14 @@ impl Session<'_> {
             .iter()
             .filter(|e| e.kind == Kind::Prompt)
             .partition(|e| e.program);
+        // A helper's task is no report to be read once: every part is shown
+        // it, and it waits for the answer as a question does.
+        let (tasks, reports): (Vec<&Event>, Vec<&Event>) =
+            reports.into_iter().partition(|e| e.is_task());
+        let tasks: Vec<String> = tasks
+            .iter()
+            .map(|e| prompt::event(0, "task", &e.input))
+            .collect();
         self.asked = prompts.iter().map(|e| stem(e)).max().unwrap_or_default();
         let prompts: Vec<String> = prompts.iter().map(|e| e.input.clone()).collect();
         let mut touches: Vec<String> = events
@@ -1629,7 +1640,8 @@ impl Session<'_> {
             r.origin == CAPTURED
                 && r.kind != SUMMARY
                 && r.project == about
-                && (!prompts.is_empty() || !reports.is_empty() && r.kind != EXCHANGE)
+                && (!prompts.is_empty()
+                    || !(tasks.is_empty() && reports.is_empty()) && r.kind != EXCHANGE)
         });
         if !words_only || summary_due || may_correct {
             work.extend(reports);
@@ -1645,6 +1657,7 @@ impl Session<'_> {
                 self.chunk(
                     project,
                     if main { &prompts } else { &[] },
+                    if main { &tasks } else { &[] },
                     &part,
                     if main { &touches } else { &[] },
                     &final_message,
@@ -1664,7 +1677,7 @@ impl Session<'_> {
         if goes_on {
             for question in events
                 .iter()
-                .filter(|e| e.kind == Kind::Prompt && !e.program)
+                .filter(|e| e.kind == Kind::Prompt && (!e.program || e.is_task()))
             {
                 let _ = move_into(&question.path, &space_dir.join(space::SPOOL_DIR));
             }
@@ -2367,7 +2380,7 @@ impl Calls {
         let names: Vec<String> = self.openings.keys().map(|n| format!("<{n}>")).collect();
         (!names.is_empty()).then(|| {
             format!(
-                "{} prompt(s) of the last 24 h began with {} and were taken for your words, but a program may have written them.",
+                "{} prompt(s) read in the last 24 h began with {} and were taken for your words, but a program may have written them.",
                 self.openings.values().sum::<u64>(),
                 names.join(", ")
             )
@@ -2648,9 +2661,13 @@ mod tests {
 
     /// What the hook makes of a payload with these members.
     fn hooked(space: &Path, n: usize, members: &str) {
+        hooked_by("claude", space, n, members);
+    }
+
+    fn hooked_by(agent: &str, space: &Path, n: usize, members: &str) {
         let payload = format!(r#"{{"session_id":"s1","cwd":"/nowhere",{members}}}"#);
         let payload = json::parse(&payload).unwrap();
-        let event = capture::from_payload("claude", &payload, &[], NOW - 60 + n as u64).unwrap();
+        let event = capture::from_payload(agent, &payload, &[], NOW - 60 + n as u64).unwrap();
         let file = format!("{n:020}-1-aaaa.json");
         fs::write(space.join(space::SPOOL_DIR).join(file), event.to_json()).unwrap();
     }
@@ -3669,10 +3686,12 @@ mod tests {
         let links = r#""updates":"abcd1236","supersedes":["abcd1235","abcd1236","abcd1231"]"#;
         let record = run(false, "decision", links);
         assert_eq!(record.supersedes, ids(&[5, 1]));
+        assert_eq!(lost.get(), Some(1), "the rule is not continued");
         assert_ne!(record.id, seeds[6].id, "a rule does not become a decision");
         let record = run(true, "decision", links);
         assert_eq!(record.trust, trust::EXTERNAL);
         assert_eq!(record.supersedes, ids(&[1]));
+        assert_eq!(lost.get(), Some(2), "nor is what is by hand replaced");
         // What the user says now may change what the user said before, but a
         // rule by hand only in a batch that read nothing from outside.
         let record = run(true, "preference", links);
@@ -3690,6 +3709,7 @@ mod tests {
         // A record of the project stays there.
         let record = run(false, "preference", r#""updates":"abcd1230""#);
         assert_ne!(record.id, seeds[0].id);
+        assert_eq!(lost.get(), Some(1));
     }
 
     #[test]
@@ -4107,16 +4127,75 @@ mod tests {
         // The turn goes on: the prompt is read now and again at its end.
         assert_eq!(run().calls, 1);
         assert!(calls_since(&space, "1970").unknown_openings().is_none());
-        let known = ["<task-notification>ok", "<b>why</b>", "<-- this", "a <b-c>"];
+        let too_long = format!("<{}-x> hi", "a".repeat(40));
+        let known = [
+            "<task-notification>ok",
+            "<b>why</b>",
+            "<-- this",
+            "a <b-c>",
+            "<2024-12-01 10:00> the hook failed",
+            "<a-b@c> wrote",
+            &too_long,
+        ];
         for (n, text) in known.iter().enumerate() {
             handed(&space, 50 + n, text);
         }
+        let members = r#""hook_event_name":"UserPromptSubmit","prompt":"<codex-tag> hi""#;
+        hooked_by("codex", &space, 58, members);
         spool(&space, 60, "s1", "turn_end", "", "", "", "Done.");
+        drain(&opts(&space, true), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        assert!(calls_since(&space, "1970").unknown_openings().is_none());
         run();
         let day = calls_since(&space, "1970");
         assert_eq!(day.calls, 2, "the line is no call");
         let said = day.unknown_openings().unwrap();
         assert!(said.starts_with("1 prompt(s)") && said.contains("<new-message>"));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_helper_of_opencode_is_read_with_its_task_until_it_answers() {
+        let space = temp_space();
+        let heard = std::rc::Rc::default();
+        let ear = Listening(std::rc::Rc::clone(&heard));
+        let chain = Chain::new(vec![Box::new(ear)], &space);
+        let task = r#""hook_event_name":"UserPromptSubmit","prompt":"find the slow test","by_program":true"#;
+        hooked_by("opencode", &space, 1, task);
+        // Two rounds, and the second one takes more than one call.
+        for n in 2..42 {
+            spool(&space, n, "s1", "event", "Edit", "/nowhere/a.rs", "- a", "");
+        }
+        drain(&opts(&space, false), &chain).unwrap();
+        assert_eq!(heard.borrow().len(), 1);
+        let long = "cargo test took 14 s. ".repeat(80);
+        for n in 42..62 {
+            spool(&space, n, "s1", "event", "Bash", "", &long, "");
+        }
+        let answer = "Done. ".repeat(20);
+        spool(&space, 62, "s1", "turn_end", "", "", "", &answer);
+        drain(&opts(&space, false), &chain).unwrap();
+
+        let heard = heard.borrow();
+        assert!(heard.len() > 2, "{}", heard.len());
+        for asked in heard.iter() {
+            let (_, given) = asked.split_once("## Task given to this helper").unwrap();
+            assert!(given.contains("<event n=\"0\" task>\nfind the slow test\n</event>"));
+            assert!(!asked.contains("## User requests") && !asked.contains("## Reports from"));
+        }
+        let all = Index::open(&space).unwrap().by_session("s1").unwrap();
+        let kept = all.iter().find(|r| r.kind == EXCHANGE).unwrap();
+        assert!(
+            kept.what
+                .starts_with("Task: find the slow test\n\nAgent: Done.")
+        );
+        assert!(kept.title.starts_with("Done."), "{}", kept.title);
+        assert!(
+            !space
+                .join(space::SPOOL_DIR)
+                .read_dir()
+                .unwrap()
+                .any(|f| f.is_ok())
+        );
         fs::remove_dir_all(&space).unwrap();
     }
 
