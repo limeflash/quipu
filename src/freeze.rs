@@ -19,6 +19,7 @@ use crate::{redact, time};
 /// Payload field carrying the original time of the event, in Unix seconds.
 /// Real agents never send it; the hook honours it so replayed sessions keep
 /// their timeline.
+use crate::answer;
 use crate::capture::AT_FIELD;
 
 #[derive(Debug, Default, PartialEq)]
@@ -51,12 +52,18 @@ const NOT_RUN: &[&str] = &[
     "[Request interrupted by user",
 ];
 
+/// Whether a user's line is a prompt, and no note or notice of the harness.
+pub(crate) fn is_prompt(text: &str) -> bool {
+    let words = without_notes(text.trim());
+    !words.is_empty() && !NOTICES.iter().any(|n| words.starts_with(n))
+}
+
 struct Session {
     out: Vec<Value>,
     stats: Stats,
     tool_uses: HashMap<String, (String, Value)>,
-    /// The agent's last text since the last prompt.
-    last_text: String,
+    /// The agent's texts since the last prompt or working call.
+    texts: Vec<String>,
     active: bool,
     id: String,
     cwd: String,
@@ -77,7 +84,7 @@ impl Session {
 
     fn end_turn(&mut self) {
         if self.active {
-            let message = std::mem::take(&mut self.last_text);
+            let message = answer::join(&std::mem::take(&mut self.texts));
             let stop = self.payload(
                 "Stop",
                 vec![("last_assistant_message".to_string(), Value::Str(message))],
@@ -93,8 +100,7 @@ impl Session {
         if text.is_empty() {
             return;
         }
-        let words = without_notes(text);
-        if words.is_empty() || NOTICES.iter().any(|n| words.starts_with(n)) {
+        if !is_prompt(text) {
             self.stats.injected += 1;
             return;
         }
@@ -145,12 +151,15 @@ impl Session {
                     if let Some(text) = block.str_at("text").filter(|t| !t.trim().is_empty())
                         && !flag("isSidechain")
                     {
-                        self.last_text = text.to_string();
+                        self.texts.push(text.to_string());
                         self.active = true;
                     }
                 }
                 ("assistant", Some("tool_use")) => {
                     if let (Some(id), Some(name)) = (block.str_at("id"), block.str_at("name")) {
+                        if !flag("isSidechain") && !answer::quiet(name) {
+                            self.texts.clear();
+                        }
                         let input = block.get("input").cloned().unwrap_or(Value::Null);
                         self.tool_uses
                             .insert(id.to_string(), (name.to_string(), input));
@@ -204,7 +213,7 @@ pub fn freeze(transcript: &str) -> (Vec<Value>, Stats) {
         out: Vec::new(),
         stats: Stats::default(),
         tool_uses: HashMap::new(),
-        last_text: String::new(),
+        texts: Vec::new(),
         active: false,
         id: String::new(),
         cwd: String::new(),

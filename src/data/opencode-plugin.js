@@ -4,6 +4,11 @@ import { spawn } from "node:child_process";
 const BIN = __QUIPU_BIN__;
 const SPACE = __QUIPU_SPACE__;
 
+// A call of a memory tool or a to-do list is no work on the task: the answer
+// said before it stays part of the turn's end (src/answer.rs).
+const quiet = (name) => ["todowrite", "todoread"].includes(name) ||
+  ["quipu_", "recallium_", "memory_"].some((server) => name?.startsWith(server));
+
 export default Plugin.define({
   id: "quipu",
   setup: async (ctx) => {
@@ -42,7 +47,7 @@ export default Plugin.define({
               if (!id) continue;
               let session = sessions.get(id);
               if (!session) {
-                session = { cwd: "", helper: false, text: "", calls: new Map() };
+                session = { cwd: "", helper: false, texts: [], calls: new Map() };
                 sessions.set(id, session);
               }
               if (event.type === "session.created") {
@@ -68,6 +73,8 @@ export default Plugin.define({
                 case "session.tool.success": {
                   const call = session.calls.get(data.id);
                   session.calls.delete(data.id);
+                  const used = data.metadata?.toolCalls?.length ? data.metadata.toolCalls.map((inner) => inner?.tool) : [call?.name];
+                  if (!used.every(quiet)) session.texts = [];
                   const response = (data.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
                   // Code Mode: the model calls one tool that runs code, and the
                   // tools that code called are listed in its metadata, without
@@ -87,6 +94,7 @@ export default Plugin.define({
                 case "session.tool.failed": {
                   const call = session.calls.get(data.id);
                   session.calls.delete(data.id);
+                  if (!quiet(call?.name)) session.texts = [];
                   // Without an input the call was never made. A command that
                   // exits with an error comes as a success, with its output.
                   const cancelled = ["aborted", "permission.rejected"].includes(data.error?.type)
@@ -99,7 +107,7 @@ export default Plugin.define({
                   break;
                 }
                 case "session.text.ended":
-                  session.text = data.text;
+                  if (data.text?.trim()) session.texts.push(data.text);
                   break;
                 // Every way a turn ends: a failed or interrupted one (Esc, a new
                 // prompt, shutdown) sends no success, and without an end the
@@ -107,9 +115,9 @@ export default Plugin.define({
                 case "session.execution.succeeded":
                 case "session.execution.failed":
                 case "session.execution.interrupted":
-                  send({ hook_event_name: "Stop", ...base, last_assistant_message: session.text ?? "" });
+                  send({ hook_event_name: "Stop", ...base, last_assistant_message: session.texts.join("\n\n") });
                   // session.created comes once: keep the folder for the next turn.
-                  session.text = "";
+                  session.texts = [];
                   session.calls.clear();
                   break;
               }
