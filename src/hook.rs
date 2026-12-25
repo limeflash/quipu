@@ -789,16 +789,7 @@ struct Fence<'a> {
 impl<'a> Fence<'a> {
     fn new(deny: &'a [String], paths: &'a [String], named: &Named) -> Self {
         let mut names = Vec::new();
-        for pattern in paths {
-            let pattern = pattern.trim();
-            let home = pattern
-                .strip_prefix("~/")
-                .or(pattern.strip_prefix("~\\"))
-                .zip(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")));
-            let written = match home {
-                Some((rest, home)) => PathBuf::from(home).join(rest),
-                None => PathBuf::from(pattern),
-            };
+        for written in paths.iter().flat_map(|p| project::written(p)) {
             let resolved = std::fs::canonicalize(&written).ok();
             for path in [Some(written), resolved].into_iter().flatten() {
                 // A drive or the root: every path is looked at whole.
@@ -1058,7 +1049,7 @@ const HOME_SPELLINGS: &[&str] = &[
 
 /// The words after which a bare name is a folder, matched without regard to
 /// case (`cmd` and PowerShell have none).
-const ENTER: &[&str] = &[
+pub(crate) const ENTER: &[&str] = &[
     "cd",
     "chdir",
     "sl",
@@ -1070,33 +1061,42 @@ const ENTER: &[&str] = &[
 /// The same for flags, where case tells them apart (`-c` is not `-C`).
 const ENTER_FLAGS: &[&str] = &["-C", "--cwd", "--directory", "--git-dir", "--work-tree"];
 
-/// A word with a home folder or `$PWD` in front, or a drive as Git Bash
-/// writes it, written out; several when there is more than one reading.
-fn spelled_out(word: &str) -> Vec<PathBuf> {
-    let rest_of = |prefix: &str| -> Option<String> {
-        let rest = word.get(prefix.len()..)?;
-        (word.get(..prefix.len())?.eq_ignore_ascii_case(prefix)
-            && (rest.is_empty() || rest.starts_with(['/', '\\'])))
-        .then(|| rest.trim_start_matches(['/', '\\']).replace('\\', "/"))
-    };
-    if let Some(rest) = HOME_SPELLINGS.iter().find_map(|p| rest_of(p)) {
-        // Git Bash sets a `HOME` of its own beside the Windows profile.
-        return ["HOME", "USERPROFILE"]
-            .iter()
-            .filter_map(std::env::var_os)
+/// What follows `prefix`, a folder, in `word`.
+fn rest_of(word: &str, prefix: &str) -> Option<String> {
+    let rest = word.get(prefix.len()..)?;
+    (word.get(..prefix.len())?.eq_ignore_ascii_case(prefix)
+        && (rest.is_empty() || rest.starts_with(['/', '\\'])))
+    .then(|| rest.trim_start_matches(['/', '\\']).replace('\\', "/"))
+}
+
+/// A word with the home folder in front, written out: every folder a shell
+/// may mean by it, since Git Bash sets a `HOME` of its own beside the Windows
+/// profile. `None` for any other word, `~name/` included.
+pub(crate) fn from_home(word: &str) -> Option<Vec<PathBuf>> {
+    let rest = HOME_SPELLINGS.iter().find_map(|p| rest_of(word, p))?;
+    Some(
+        crate::space::homes()
+            .into_iter()
             .map(|home| {
-                let home = PathBuf::from(home);
                 if rest.is_empty() {
                     home
                 } else {
                     home.join(&rest)
                 }
             })
-            .collect();
+            .collect(),
+    )
+}
+
+/// A word with a home folder or `$PWD` in front, or a drive as Git Bash
+/// writes it, written out; several when there is more than one reading.
+fn spelled_out(word: &str) -> Vec<PathBuf> {
+    if let Some(paths) = from_home(word) {
+        return paths;
     }
     if let Some(rest) = ["$pwd", "${pwd}", "$env:pwd"]
         .iter()
-        .find_map(|p| rest_of(p))
+        .find_map(|p| rest_of(word, p))
     {
         return vec![PathBuf::from(if rest.is_empty() { "." } else { &rest })];
     }
@@ -1124,9 +1124,6 @@ fn split_words(text: &str) -> impl Iterator<Item = &str> {
 fn starts_comment(before: Option<char>) -> bool {
     before.is_none_or(|c| c.is_whitespace() || ";&|(){}".contains(c))
 }
-
-/// After these, a quoted text is a script of its own.
-const SCRIPT_FLAGS: &[&str] = &["-c", "-lc", "-ic", "-command", "/c", "/k"];
 
 /// Places where a name handed over in a prompt may end that are tried.
 const MAX_NAME_ENDS: usize = 8;
@@ -1163,11 +1160,20 @@ fn handed_names(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// The bodies of the here-documents of a command that are text to it, not a
-/// script: `cat > notes.md <<'EOF'`, but not `bash <<EOF`. Found by their
-/// marks alone, inside quotes too: `-m "$(cat <<'EOF'`.
-fn heredocs(text: &str) -> Vec<std::ops::Range<usize>> {
-    let mut found: Vec<std::ops::Range<usize>> = Vec::new();
+/// Whether a quoted text after this word is a script of its own: `-c`, also
+/// as `-lc` or `-euxc`, `-Command`, `/c`.
+fn takes_script(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    let flags = word.strip_prefix('-').and_then(|w| w.strip_suffix('c'));
+    flags.is_some_and(|flags| flags.chars().all(|c| "eilux".contains(c)))
+        || ["-command", "/c", "/k"].contains(&word.as_str())
+}
+
+/// The bodies of the here-documents of a command, each with whether a shell
+/// may read it as a script: `bash <<EOF`, but not `cat > notes.md <<'EOF'`.
+/// Found by their marks alone, inside quotes too: `-m "$(cat <<'EOF'`.
+pub(crate) fn heredocs(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
+    let mut found: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
     if !text.contains("<<") {
         return found;
     }
@@ -1210,13 +1216,11 @@ fn heredocs(text: &str) -> Vec<std::ops::Range<usize>> {
             runs = split_words(&text[start..line_end]).any(crate::trust::is_shell);
         }
         // A second one of the same line starts where the first ends.
-        let body = line_end.max(found.last().map_or(0, |last| last.end));
+        let body = line_end.max(found.last().map_or(0, |(last, _)| last.end));
         let Some(&end) = lines.get(lines.partition_point(|&end| end < body)) else {
             continue;
         };
-        if !runs {
-            found.push(body..end);
-        }
+        found.push((body..end, runs));
         // Past the body, unless the line has another mark.
         if !text[from..line_end.max(from)].contains("<<") {
             from = end;
@@ -1225,21 +1229,111 @@ fn heredocs(text: &str) -> Vec<std::ops::Range<usize>> {
     found
 }
 
+/// A text without the bodies of its here-documents, those that a shell may
+/// read only with `scripts`: an apostrophe in one opens no quote that would
+/// hide what comes after it.
+pub(crate) fn without_heredocs(text: &str, scripts: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (body, runs) in heredocs(text) {
+        if scripts || !runs {
+            out.push_str(&text[from..body.start]);
+            from = body.end;
+        }
+    }
+    out + &text[from..]
+}
+
+/// A command with its escaped quotes written as what opens and ends nothing
+/// where they stand: in single quotes `'\''` as `"`, in double ones `\"` as
+/// `'`, and left out elsewhere. Two backslashes become one. A command whose
+/// quotes do not come out so is given back as it is: nothing is escaped in
+/// `cd "C:\my dir\"`.
+pub(crate) fn without_escaped_quotes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // The quote that is open: `$` stands for `$'`, the single one with escapes.
+    let mut open = None;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match (open, c, rest.chars().next()) {
+            // An apostrophe in a comment opens nothing; `${#x}` is none.
+            (None, '#', _) if starts_comment(out.chars().next_back()) && !out.ends_with("${") => {
+                let end = rest.find('\n').unwrap_or(rest.len());
+                out.push(c);
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+            }
+            (Some('\''), '\'', _) if rest.starts_with("\\''") => {
+                out.push('"');
+                rest = &rest[3..];
+            }
+            (Some('\''), '\\', _) => out.push(c),
+            (_, '\\', Some('\\')) => {
+                out.push(c);
+                rest = &rest[1..];
+            }
+            (Some('"'), '\\', Some('"')) => {
+                out.push('\'');
+                rest = &rest[1..];
+            }
+            (_, '\\', Some('"' | '\'')) => rest = &rest[1..],
+            (_, '"' | '\'', _) => {
+                open = match open {
+                    None if c == '\'' && out.ends_with('$') => Some('$'),
+                    None => Some(c),
+                    Some(quote) if quote == c || (quote == '$' && c == '\'') => None,
+                    other => other,
+                };
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    if open.is_some() {
+        return text.to_string();
+    }
+    out
+}
+
+/// What a here-string of PowerShell holds (`@'`, lines, `'@`) and what comes
+/// after it. `rest` begins behind the `@`. `endless` keeps, for each of the two
+/// quotes, that no end follows any more: it is looked for once.
+fn here_string<'a>(rest: &'a str, endless: &mut [bool; 2]) -> Option<(&'a str, &'a str)> {
+    let quote = rest.chars().next().filter(|c| "'\"".contains(*c))?;
+    let lines = rest[1..].trim_start_matches('\r').strip_prefix('\n')?;
+    let endless = &mut endless[usize::from(quote == '"')];
+    if *endless {
+        return None;
+    }
+    let found = lines.split_once(&format!("\n{quote}@"));
+    *endless = found.is_none();
+    found
+}
+
 /// The words as a shell reads them: a quoted text or an escaped space stays
 /// in its word. Gives each word to `emit`, with whether any of it was quoted,
 /// and returns what was quoted, which may be a command itself, with whether
 /// it follows a flag that makes it one. With `comments`, what follows a `#`
 /// is left out, so that an apostrophe there opens no quote. The words of a
-/// here-document count as quoted. A parenthesis is given too, unquoted: what
-/// is in it may `cd` for itself alone.
-fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> Vec<(&str, bool)> {
+/// here-document that no shell reads count as quoted. What ends a command is
+/// given too, unquoted: a verb is one only at the start, and what is in a
+/// parenthesis may `cd` for itself alone.
+pub(crate) fn shell_words(
+    text: &str,
+    comments: bool,
+    mut emit: impl FnMut(&str, bool),
+) -> Vec<(&str, bool)> {
     let mut quoted = Vec::new();
     let mut word = String::new();
     let (mut marked, mut script) = (false, false);
-    let mut texts = heredocs(text).into_iter().peekable();
+    let mut texts = heredocs(text)
+        .into_iter()
+        .filter_map(|(body, runs)| (!runs).then_some(body))
+        .peekable();
     let mut end_word = |word: &mut String, marked: &mut bool, script: &mut bool| {
         if !word.is_empty() {
-            *script = SCRIPT_FLAGS.iter().any(|f| word.eq_ignore_ascii_case(f));
+            *script = takes_script(word);
             if word.len() < 1024 {
                 emit(word, *marked);
             }
@@ -1249,6 +1343,7 @@ fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> 
     };
     // A quote with no partner (an apostrophe in prose) is an ordinary mark.
     let mut unpaired = [false; 2];
+    let mut endless = [false; 2];
     let mut before = None;
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
@@ -1264,6 +1359,12 @@ fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> 
                 word.push(' ');
                 marked = true;
                 rest = &rest[1..];
+            }
+            '@' if let Some((inner, after)) = here_string(rest, &mut endless) => {
+                word.push_str(inner);
+                marked = true;
+                quoted.push((inner, script));
+                rest = after;
             }
             '"' | '\'' => {
                 let kind = usize::from(c == '"');
@@ -1282,9 +1383,12 @@ fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> 
             }
             c if c.is_whitespace() || "`=;&|()<>,".contains(c) => {
                 end_word(&mut word, &mut marked, &mut script);
-                if matches!(c, '(' | ')') {
+                if matches!(c, '(' | ')' | ';' | '&' | '|' | '\n') {
+                    // A flag still waits for its script in the next line.
+                    let waits = script;
                     word.push(c);
                     end_word(&mut word, &mut false, &mut script);
+                    script = waits;
                 }
             }
             c => word.push(c),
@@ -1293,6 +1397,11 @@ fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> 
     }
     end_word(&mut word, &mut marked, &mut script);
     quoted
+}
+
+/// Whether an unquoted word of [`shell_words`] ends a command.
+pub(crate) fn ends_command(word: &str) -> bool {
+    matches!(word, "(" | ")" | ";" | "&" | "|" | "\n")
 }
 
 /// `cd..`, `cd\x`: `cmd` and PowerShell need no space there.
@@ -1418,6 +1527,9 @@ impl<'a> Walk<'a> {
                     track.place = back;
                 }
             }
+        } else if ends_command(word) {
+            // A verb still waits for its folder: `cd \` goes on in the next
+            // line.
         } else if word.eq_ignore_ascii_case("popd") || word.eq_ignore_ascii_case("pop-location") {
             self.enter = false;
             for Track { place, .. } in &mut self.tracks {
@@ -1653,6 +1765,18 @@ impl Named {
             self.path(cwd, path);
         }
         self.text(cwd, &raw.command, true);
+        let mut read = vec![raw.command.clone()];
+        for scripts in [false, true] {
+            let bare = without_heredocs(&raw.command, scripts);
+            // PowerShell escapes a quote with a backtick.
+            let powershell = bare.replace("`\"", "'");
+            for reading in [without_escaped_quotes(&bare), powershell, bare] {
+                if !read.contains(&reading) {
+                    self.text(cwd, &reading, true);
+                    read.push(reading);
+                }
+            }
+        }
         self.text(cwd, &raw.text, false);
     }
 
@@ -1698,8 +1822,12 @@ impl Named {
             let quoted = shell_words(text, comments, |w, q| walk.word(w, q, self));
             // `bash -c "cd 'a folder' && make"`: one level further in.
             for (inner, script) in quoted {
-                let mut walk = Walk::new(cwd, shell);
-                shell_words(inner, comments, |w, q| walk.word(w, q || !script, self));
+                let bare = without_escaped_quotes(inner);
+                let again = (shell && bare != inner).then_some(&*bare);
+                for inner in [inner].into_iter().chain(again) {
+                    let mut walk = Walk::new(cwd, shell);
+                    shell_words(inner, comments, |w, q| walk.word(w, q || !script, self));
+                }
             }
         }
     }
@@ -2225,6 +2353,7 @@ mod tests {
             "x <<b ".repeat(50_000),
             "b\n".repeat(50_000)
         ));
+        shell_words(&"@'\n".repeat(70_000), false, |_, _| {});
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
@@ -2253,6 +2382,22 @@ mod tests {
             "Set-Location -Path:acmework".to_string(),
             "cd -LiteralPath:'acme work'".to_string(),
             "cd..\\code\\acmework".to_string(),
+            "cat > n.md <<'EOF'\nit's done\nEOF\ncat 'acme work/a.md'".to_string(),
+            "sh -c x; cat > n.md <<'EOF'\nit's done\nEOF\ncat 'acme work/a.md'".to_string(),
+            "cat > n.md <<A\nit's done\nA\nbash <<B\ncat 'acme work/a.md'\nB".to_string(),
+            "git commit -m 'Don'\\''t flush' && cat 'acme work/a.md'".to_string(),
+            "echo don\\'t && cat 'acme work/a.md'".to_string(),
+            "sed 's/\\\"//g' b && cat \"acme work/a.md\"".to_string(),
+            "bash -c \"cat \\\"acme work/a.md\\\"\"".to_string(),
+            "bash -c \"cat acme\\\\ work/a.md\"".to_string(),
+            "# don't stop\nmake; sed 's/\\\"//g' b; cat \"acme work/a.md\"".to_string(),
+            "bash -c 'sed -i \"s/\\\"//g\" \"acme work/a.md\"'".to_string(),
+            "bash <<'EOF'\n# it's\ncat 'acme work/a.md'\nEOF".to_string(),
+            "cat > n.md <<'EOF'\nit's done\nEOF\ntr '\\\\' '/' < a && cat 'acme work/a.md'"
+                .to_string(),
+            "git commit -m @'\nit's done\n'@; cat 'acme work/a.md'".to_string(),
+            "pwsh -Command `\n  \"cat acmew*\"".to_string(),
+            "git commit -m @\"\na 5\" disk\n\"@\n$x = \"a`\"b\"\ncd \"acme work\"".to_string(),
         ] {
             assert!(denied(&code, &command), "{command}");
         }

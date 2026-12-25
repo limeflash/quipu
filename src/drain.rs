@@ -33,7 +33,7 @@ use crate::record::{
 };
 use crate::search::{Query, tokenize};
 use crate::trust;
-use crate::{clean, log, space, spool, time, worth};
+use crate::{clean, hook, log, space, spool, time, worth};
 
 /// A still-running turn is flushed once it has this many changes.
 const MAX_EVENTS: usize = 40;
@@ -249,7 +249,11 @@ fn repo_dir(event: &Event) -> PathBuf {
     let moved = (event.kind == Kind::Change
         && event.target.is_empty()
         && matches!(event.tool.as_str(), "Bash" | "PowerShell" | "shell"))
-    .then(|| command_dir(&event.input, Path::new(&event.cwd)))
+    .then(|| {
+        // In PowerShell the last quote of `"C:\my dir\"` is not escaped.
+        let escapes = event.tool != "PowerShell";
+        command_dir(&event.input, Path::new(&event.cwd), escapes)
+    })
     .flatten();
     [
         target.is_absolute().then(|| target.parent()).flatten(),
@@ -265,33 +269,55 @@ fn repo_dir(event: &Event) -> PathBuf {
 
 /// The first directory a shell command moves into: `cd <dir>`, `cd /d <dir>`,
 /// `Set-Location [-Path|-LiteralPath] <dir>`, `pushd <dir>`, `sl <dir>` at
-/// the start of a statement, or `git -C <dir>` anywhere. Relative to `cwd`.
-fn command_dir(command: &str, cwd: &Path) -> Option<PathBuf> {
-    let unquote = |w: &str| w.trim_matches(|c| c == '"' || c == '\'').to_string();
-    let mut found = None;
-    'statements: for statement in command.split([';', '&', '|', '\n', '(']) {
-        let words: Vec<&str> = statement.split_whitespace().collect();
-        if let Some(first) = words.first()
-            && ["cd", "chdir", "set-location", "pushd", "sl"]
-                .contains(&first.to_ascii_lowercase().as_str())
-        {
-            let arg = words[1..].iter().find(|w| {
-                !w.starts_with('-') && !w.eq_ignore_ascii_case("/d") && !w.starts_with('$')
-            });
-            if let Some(arg) = arg {
-                found = Some(unquote(arg));
-                break 'statements;
-            }
-        }
-        for pair in words.windows(3) {
-            if pair[0] == "git" && pair[1] == "-C" {
-                found = Some(unquote(pair[2]));
-                break 'statements;
-            }
-        }
+/// the start of a statement, or `git -C <dir>` anywhere. Relative to `cwd`;
+/// the home folder in front is written out, someone else's (`~name/`) is not.
+/// What is quoted or in a here-document is text here: a script being written,
+/// a commit message, a command for another machine. Only the script of a
+/// shell that runs here is read (`sh -c '…'`, `sh <<EOF`). `escapes` tells
+/// whether a backslash in front of a quote does.
+fn command_dir(command: &str, cwd: &Path, escapes: bool) -> Option<PathBuf> {
+    let mut bare = hook::without_heredocs(command, true);
+    if escapes {
+        bare = hook::without_escaped_quotes(&bare);
     }
-    let dir = found.filter(|d| !d.is_empty() && d != "-" && d != "~")?;
-    let dir = PathBuf::from(project::from_bash(&dir).unwrap_or(dir));
+    let mut words: Vec<(String, bool)> = Vec::new();
+    let quoted = hook::shell_words(&bare, true, |word, quoted| {
+        words.push((word.to_string(), quoted));
+    });
+    let mut statements = words.split(|(word, quoted)| !quoted && hook::ends_command(word));
+    let enters = |verb: &str| hook::ENTER.iter().any(|v| v.eq_ignore_ascii_case(verb));
+    let dir = statements.find_map(|statement| match statement {
+        [(verb, false), rest @ ..] if enters(verb) => rest.iter().map(|(w, _)| w).find(|w| {
+            !w.starts_with('-')
+                && !w.eq_ignore_ascii_case("/d")
+                && (!w.starts_with('$') || hook::from_home(w).is_some())
+        }),
+        _ => statement
+            .windows(3)
+            .find(|w| w[0] == ("git".to_string(), false) && w[1].0 == "-C")
+            .map(|w| &w[2].0),
+    });
+    let Some(dir) = dir else {
+        // Also behind `sudo`, `timeout 60` or `CI=1`.
+        let runs_shell = |statement: &str| {
+            trust::program_of(&mut statement.split_whitespace())
+                .is_some_and(|program| trust::is_shell(&program.to_ascii_lowercase()))
+        };
+        if !bare.split([';', '&', '|', '\n', '(']).any(runs_shell) {
+            return None;
+        }
+        let bodies = hook::heredocs(command).into_iter();
+        let bodies = bodies.map(|(body, _)| (&command[body], true));
+        let mut texts = quoted.into_iter().chain(bodies);
+        return texts.find_map(|(text, script)| script.then(|| command_dir(text, cwd, escapes))?);
+    };
+    // `cd C:\lib\ && make`: the last `\` was read as one that escapes the space.
+    let dir = dir.trim_end();
+    let dir = match hook::from_home(dir) {
+        // Of two homes, the one that has the folder.
+        Some(homes) => homes.iter().find(|d| d.is_dir()).or(homes.first())?.clone(),
+        None => PathBuf::from(project::from_bash(dir).unwrap_or_else(|| dir.to_string())),
+    };
     Some(if dir.is_absolute() {
         dir
     } else {
@@ -536,11 +562,15 @@ impl Session<'_> {
 
     /// Makes `version` the next version of `old`. What `old` replaced stays
     /// replaced: only the newest version of a record says what it replaces.
-    fn rewrites(version: &mut Version, old: &Version) {
+    fn rewrites(&self, version: &mut Version, old: &Version) {
         version.id = old.id;
         version.based_on = Some(old.identity());
         version.trust = trust::lower(&old.trust, &version.trust).to_string();
         version.seen = old.seen;
+        // Words alone do not tell of a branch.
+        if !self.branches.contains_key(&version.project) {
+            version.branch.clone_from(&old.branch);
+        }
         replaces(version, old.supersedes.iter().copied());
     }
 
@@ -639,7 +669,7 @@ impl Session<'_> {
 
         // 1. Continuation, or a trap of another session met again.
         if let Some(old) = continued {
-            Self::rewrites(&mut version, old);
+            self.rewrites(&mut version, old);
             version.topic_key.clone_from(&old.topic_key);
             // A record that lives under a topic key keeps its kind.
             if !old.topic_key.is_empty() {
@@ -658,7 +688,7 @@ impl Session<'_> {
             match index.by_prefix(&id_hex(id))? {
                 Some(old) if old.origin == BY_HAND && !old.deleted => {}
                 Some(old) if !old.deleted => {
-                    Self::rewrites(&mut version, &old);
+                    self.rewrites(&mut version, &old);
                     version.kind = old.kind;
                     version.topic_key = draft.topic_key;
                     return Ok(version);
@@ -700,7 +730,7 @@ impl Session<'_> {
                         && likeness(&old.title, &version.title) >= MET_AGAIN
                 })
             {
-                Self::rewrites(&mut version, &old);
+                self.rewrites(&mut version, &old);
                 version.seen = old.seen.saturating_add(1);
                 return Ok(version);
             }
@@ -731,7 +761,7 @@ impl Session<'_> {
             {
                 continue;
             }
-            Self::rewrites(&mut version, &old);
+            self.rewrites(&mut version, &old);
             version.seen = old.seen.saturating_add(1);
             let mut sources = old.sources.clone();
             sources.append(&mut version.sources);
@@ -1307,19 +1337,29 @@ impl Session<'_> {
         } else {
             Vec::new()
         };
+        // Where an earlier round of this session last recorded work, if that
+        // was a project. A record that was met again may have been written
+        // last by another session.
+        let worked_in = recorded
+            .iter()
+            .rfind(|r| {
+                r.origin == CAPTURED
+                    && !["", USER_SCOPE].contains(&r.project.as_str())
+                    && r.seen == 0
+                    && !r.deleted
+            })
+            .map(|r| r.project.clone())
+            .or_else(|| by_project.last().map(|(project, _)| project.clone()))
+            .or_else(|| events.first().map(|e| project_of(e, self.opts.machine)))
+            .unwrap_or_default();
+        // First, while every change of every turn is still here: the parts
+        // below archive theirs one by one, and one of them may fail.
+        let last = self.exchanges(&events, &changed, worked_in)?;
+
         // The project with the most changes is what the turn was about: it
         // gets the prompts, the reports where they came in, and the summary.
         let words_only = by_project.is_empty();
-        let (about, mut work) = by_project.pop().unwrap_or_else(|| {
-            let project = events
-                .first()
-                .map(|e| project_of(e, self.opts.machine))
-                .unwrap_or_default();
-            (project, Vec::new())
-        });
-        // First, while every change of every turn is still here: the parts
-        // below archive theirs one by one, and one of them may fail.
-        self.exchanges(&events, &changed, &about)?;
+        let (about, mut work) = by_project.pop().unwrap_or((last, Vec::new()));
 
         // A turn of words only is usually nothing. But when the user wrote
         // something and this session already has records, the words may be
@@ -1365,13 +1405,15 @@ impl Session<'_> {
 
     /// The exchange of every turn that ended in these events, each with its
     /// own prompts and message, under the project most of its changes were
-    /// in (`main` when it made none).
+    /// in. A turn that made none belongs to the repository it ran in when it
+    /// read files there and in no other, else it goes with the turn before
+    /// it, the first one to `worked_in`. Returns the last turn's project.
     fn exchanges(
         &mut self,
         events: &[Event],
         changed: &HashMap<&Path, String>,
-        main: &str,
-    ) -> Result<(), Fail> {
+        mut worked_in: String,
+    ) -> Result<String, Fail> {
         for turn in events.split_inclusive(|e| e.kind == Kind::TurnEnd) {
             let Some(end) = turn.last().filter(|e| e.kind == Kind::TurnEnd) else {
                 break;
@@ -1380,20 +1422,40 @@ impl Session<'_> {
                 .iter()
                 .filter(|e| e.kind == Kind::Prompt && !e.input.trim().is_empty())
                 .collect();
-            let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut counts: BTreeMap<&String, usize> = BTreeMap::new();
             for event in turn {
                 if let Some(project) = changed.get(event.path.as_path()) {
                     *counts.entry(project).or_default() += 1;
                 }
             }
-            let project = counts
-                .into_iter()
-                .max_by_key(|(_, count)| *count)
-                .map_or(main, |(project, _)| project);
-            self.exchange(project, &prompts, end)?;
+            let most = counts.into_iter().max_by_key(|(_, count)| *count);
+            if let Some(project) = most
+                .map(|(project, _)| project.clone())
+                .or_else(|| read_in_place(turn, end, self.opts.machine))
+            {
+                worked_in = project;
+            }
+            self.exchange(&worked_in, &prompts, end)?;
         }
-        Ok(())
+        Ok(worked_in)
     }
+}
+
+/// The project of the directory a turn ended in, when the turn read files of
+/// that project and of no other.
+fn read_in_place(turn: &[Event], end: &Event, machine: u64) -> Option<String> {
+    let here = project::key_for(Path::new(&end.cwd)).project(machine);
+    let mut read = turn
+        .iter()
+        .filter(|e| e.kind == Kind::Touch)
+        .map(|e| Path::new(&e.target))
+        .filter(|file| file.is_absolute())
+        .filter_map(Path::parent)
+        .map(|dir| project::key_for(dir).project(machine))
+        .filter(|project| !project.is_empty())
+        .peekable();
+    read.peek()?;
+    read.all(|project| project == here).then_some(here)
 }
 
 fn prune_archive(space_dir: &Path, now: u64) {
@@ -2069,7 +2131,12 @@ mod tests {
             path: PathBuf::new(),
             event: capture::Event {
                 kind,
-                tool: "PowerShell".into(),
+                tool: if input.contains("-Location") {
+                    "PowerShell"
+                } else {
+                    "Bash"
+                }
+                .into(),
                 cwd: here.to_string_lossy().into_owned(),
                 input: input.into(),
                 target: if kind == Kind::Touch {
@@ -2089,6 +2156,28 @@ mod tests {
             // cmd's form; a slash so that the case holds on every OS.
             "cd /d ../there & git add .".to_string(),
             "sh -c 'set -e; cd ../there; make'".to_string(),
+            "bash -s <<'EOF'\nset -e\ncd ../there\nmake\nEOF".to_string(),
+            "cd ../there\\ && make".to_string(),
+            // An apostrophe, or a lone quote, hides no move after it.
+            "cat > n.md <<'EOF'\nit's done\nEOF\ncd ../there && git commit -m 'x'".to_string(),
+            "git commit -m 'Don'\\''t flush' && cd ../there && git commit -m 'x'".to_string(),
+            "sed 's/\\\"//g' b; echo don\\'t; cd ../there && git commit -m \"x\"".to_string(),
+            "# don't stop\nsed -i \"s/\\\"//g\" b; cd ../there && git commit -m \"x\"".to_string(),
+            // Nothing is escaped between single quotes, nor by a backslash
+            // that is escaped itself.
+            "tr -d '\\\"' < a > b && cd ../there && git commit -m 'x'".to_string(),
+            "tr '\\\\' '/' < a > b && cd ../there && git commit -m 'x'".to_string(),
+            "printf \"a\\\\\" > b; cd ../there && git commit -m \"x\"".to_string(),
+            "git commit -m $'Don\\'t flush' && cd ../there && git commit -m 'x'".to_string(),
+            "git commit -m @'\nit's done\n'@; Push-Location '../there'; make".to_string(),
+            // The shell stands behind other words.
+            "CI=1 timeout 60 bash -euxc 'date; cd ../there; make'".to_string(),
+            "cat <<'EOF' | sudo bash\ncd ../there\nmake\nEOF".to_string(),
+            "sudo -u deploy bash -c 'set -e; cd ../there; make'".to_string(),
+            "arch -x86_64 zsh -c 'set -e; cd ../there; make'".to_string(),
+            "PowerShell.exe -NoProfile -Command \"$x = 1; cd ../there; make\"".to_string(),
+            "cat > run.sh <<'EOF'\ncd ../there\nmake\nEOF\nbash run.sh".to_string(),
+            "git commit -m \"$(cat <<'EOF'\nuse \"x\", a 5\" disk\nEOF\n)\" && cd ../there && git commit -m \"y\"".to_string(),
         ] {
             assert_eq!(
                 project_of(&event(Kind::Change, &command), 7),
@@ -2100,12 +2189,19 @@ mod tests {
         if cfg!(windows) {
             let path = there.to_string_lossy();
             let path = path.replacen(':', "", 1).replace('\\', "/");
-            let command = format!("cd /{path} && git commit -m x");
-            assert_eq!(
-                project_of(&event(Kind::Change, &command), 7),
-                "github.com/acme/there",
-                "{command}"
-            );
+            for command in [
+                format!("cd /{path} && git commit -m x"),
+                format!(
+                    "Set-Location \"{}\\\"; git commit -m \"x\"",
+                    there.display()
+                ),
+            ] {
+                assert_eq!(
+                    project_of(&event(Kind::Change, &command), 7),
+                    "github.com/acme/there",
+                    "{command}"
+                );
+            }
         }
         for command in [
             // Reading another repository stays with the session's project.
@@ -2113,6 +2209,11 @@ mod tests {
             "cargo test".to_string(),
             "cd $root; make".to_string(),
             "cd ../nowhere; make".to_string(),
+            // Not for a shell of this machine, or no script at all.
+            "docker exec web sh -c 'cd ../there && npm ci'".to_string(),
+            "git commit -m \"docs: \\\"make; cd ../there\\\" is gone\"".to_string(),
+            "ssh web1 bash <<'EOF'\ncd ../there\ngit pull\nEOF".to_string(),
+            "grep -c 'cd ../there' a.txt > n.txt".to_string(),
         ] {
             let kind = if command.contains("git log") {
                 Kind::Touch
@@ -4063,6 +4164,40 @@ mod tests {
         fs::remove_dir_all(&space).unwrap();
     }
 
+    #[test]
+    fn a_command_that_moves_below_the_home_folder_is_followed_there() {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        let home = PathBuf::from(home.unwrap());
+        let cwd = Path::new("/Users/me/common");
+        for command in [
+            "cd ~/no-such/app && git commit -m x",
+            "cd \"$HOME/no-such/app\" && git commit -m x",
+            "cd $HOME/no-such/app; git commit -m x",
+            "pushd ${HOME}/no-such/app; git commit -m x",
+            "git -C ~/no-such/app commit -m x",
+            "cd \"$HOME\"/no-such/'app' && git commit -m x",
+            "# it's over there\ncd ~/no-such/app && git commit -m x",
+            "cat > run.sh <<'EOF'\ncd ~/other\nEOF\ncd ~/no-such/app && git add run.sh",
+        ] {
+            let dir = command_dir(command, cwd, true);
+            assert_eq!(dir, Some(home.join("no-such/app")), "{command}");
+        }
+        assert_eq!(command_dir("cd ~; make", cwd, true), Some(home.clone()));
+        // Someone else's home and another variable are not this folder.
+        let other = command_dir("cd ~acme/no-such/app; make", cwd, true).unwrap();
+        assert!(!other.starts_with(&home), "{other:?}");
+        assert_eq!(command_dir("cd $HOMEWORK/app; make", cwd, true), None);
+        // Written down or sent elsewhere: this shell stays where it is.
+        for command in [
+            "cat > run.sh <<'EOF'\nset -e\ncd ~/no-such/app\ngit -C ~/no-such/app pull\nEOF",
+            "ssh web1 'set -e; cd ~/no-such/app; git pull'",
+            "git commit -am 'Docs: how it is built\n\ncd ~/no-such/app first'",
+            "echo cd ~/no-such/app",
+        ] {
+            assert_eq!(command_dir(command, cwd, true), None, "{command}");
+        }
+    }
+
     /// A repository for a test; without a name it has no remote.
     fn repository(base: &Path, folder: &str, remote: Option<&str>) -> PathBuf {
         let root = base.join(folder);
@@ -4072,6 +4207,146 @@ mod tests {
         });
         fs::write(root.join(".git/config"), config).unwrap();
         root
+    }
+
+    #[test]
+    fn a_turn_of_words_belongs_to_the_project_last_worked_in() {
+        let base = crate::newfile::scratch("words-only");
+        let app = repository(&base, "app", Some("app"));
+        let space = temp_space();
+        let ask = |n: usize, prompt: &str, answer: &str| {
+            spool(&space, n, "s1", "prompt", "", "", prompt, "");
+            spool(&space, n + 1, "s1", "turn_end", "", "", "", answer);
+        };
+        let run = |script: Vec<Result<&str, Class>>| {
+            let report = drain(&opts(&space, false), &chain(&space, script)).unwrap();
+            assert_eq!(report.failed, 0);
+            report.calls
+        };
+        let of = |title: &str| {
+            let all = Index::open(&space).unwrap().by_session("s1").unwrap();
+            all.into_iter().find(|r| r.title == title).unwrap()
+        };
+        // Started in a folder of many projects. The second turn may correct
+        // what was kept of the first.
+        let answer = "The flush is made by the capture hook, once for every tool call it sees.";
+        let answer = format!("{answer} Nothing else in the program asks for one.");
+        let nothing = r#"{"records":[],"summary":{"goal":"Ask about the flush"}}"#;
+        ask(1, "what makes the flush?", &answer);
+        assert_eq!(run(vec![]), 0);
+        ask(3, "no, who calls it?", "Looking.");
+        assert_eq!(run(vec![Ok(nothing)]), 1);
+        assert_eq!(of("what makes the flush?").project, "");
+
+        fs::write(app.join(".git/HEAD"), "ref: refs/heads/no-flush\n").unwrap();
+        let change = format!("cd {}; git commit -m x", app.display());
+        spool(&space, 5, "s1", "event", "Bash", "", &change, "");
+        spool(&space, 6, "s1", "turn_end", "", "", "", "Done.");
+        assert_eq!(run(vec![Ok(REPLY)]), 1);
+        let fix = of("Hook does not fsync");
+        assert_eq!(fix.project, "github.com/acme/app");
+        assert_eq!(fix.branch, "no-flush");
+
+        // The words come in a later round, and reach what they are about.
+        ask(7, "that did not help", &answer);
+        let next = format!(
+            r#"{{"records":[{{"kind":"decision","title":"Dropping the flush did not help","what":"The user reported no change.","updates":"{}"}}]}}"#,
+            short_id(fix.id)
+        );
+        assert_eq!(run(vec![Ok(&next)]), 1);
+        let corrected = of("Dropping the flush did not help");
+        assert_eq!((corrected.id, corrected.branch), (fix.id, fix.branch));
+        assert_eq!(of("that did not help").project, "github.com/acme/app");
+
+        // A rule about the user, though recorded last, is no place of work.
+        let rule = r#"{"records":[{"kind":"preference","title":"User wants Rust","what":"Always Rust for scripts."}]}"#;
+        let said = r#"{"said": true, "lasting": true}"#;
+        ask(9, "from now on always use Rust for scripts", "Done.");
+        assert_eq!(run(vec![Ok(rule), Ok(said)]), 2);
+        ask(11, "and the hook itself?", &answer);
+        assert_eq!(run(vec![Ok(nothing)]), 1);
+        assert_eq!(of("and the hook itself?").project, "github.com/acme/app");
+
+        // In one round, words go with the turn before them.
+        let lib = repository(&base, "lib", Some("lib")).join("b.rs");
+        let lib = lib.display().to_string();
+        ask(20, "first words", &answer);
+        spool(&space, 22, "s1", "event", "Edit", &lib, "- b", "");
+        spool(&space, 23, "s1", "turn_end", "", "", "", "Done.");
+        ask(24, "last words", &answer);
+        assert_eq!(run(vec![Ok(REPLY)]), 1);
+        assert_eq!(of("first words").project, "github.com/acme/app");
+        assert_eq!(of("last words").project, "github.com/acme/lib");
+
+        // Another session met a record about the app again, and wrote it last.
+        let met = Version {
+            hlc: NOW * 1000 + 3_600_000,
+            seen: 1,
+            ..of("Dropping the flush did not help")
+        };
+        log::append(&space, 7, &[met]).unwrap();
+        ask(26, "and here?", &answer);
+        assert_eq!(run(vec![Ok(nothing)]), 1);
+        assert_eq!(of("and here?").project, "github.com/acme/lib");
+
+        // The session moved on, and reads files of a third repository only.
+        let docs = repository(&base, "docs", Some("docs"));
+        ask(30, "where is it tested?", &answer);
+        let page = docs.join("tests.md").display().to_string();
+        spool(&space, 31, "s1", "touch", "Read", &page, "", "");
+        spool(&space, 32, "s1", "turn_end", "", "", "", &answer);
+        for path in spool::list(&space.join(space::SPOOL_DIR)).unwrap() {
+            let text = fs::read_to_string(&path).unwrap();
+            let mut event = capture::Event::from_json(&text).unwrap();
+            event.cwd = docs.display().to_string();
+            fs::write(&path, event.to_json()).unwrap();
+        }
+        assert_eq!(run(vec![]), 0);
+        assert_eq!(of("where is it tested?").project, "github.com/acme/docs");
+        // The question after it reads nothing, and is about the same.
+        ask(40, "and is that enough?", &answer);
+        assert_eq!(run(vec![Ok(nothing)]), 1);
+        assert_eq!(of("and is that enough?").project, "github.com/acme/docs");
+        fs::remove_dir_all(&space).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn talk_outside_any_project_does_not_keep_the_session_there() {
+        let base = crate::newfile::scratch("outside-first");
+        let app = repository(&base, "app", Some("app")).display().to_string();
+        let space = temp_space();
+        let answer = "The flush is made by the capture hook, once for every tool call. ".repeat(9);
+        for (n, cwd) in [(1, "/nowhere"), (3, &app)] {
+            spool(
+                &space,
+                n,
+                "s1",
+                "prompt",
+                "",
+                "",
+                "who makes the flush?",
+                "",
+            );
+            spool(&space, n + 1, "s1", "turn_end", "", "", "", &answer);
+            for path in spool::list(&space.join(space::SPOOL_DIR)).unwrap() {
+                let text = fs::read_to_string(&path).unwrap();
+                let mut event = capture::Event::from_json(&text).unwrap();
+                event.cwd = cwd.to_string();
+                fs::write(&path, event.to_json()).unwrap();
+            }
+            let reply = Ok(r#"{"records":[],"summary":{"goal":"Ask"}}"#);
+            drain(&opts(&space, false), &chain(&space, vec![reply])).unwrap();
+        }
+        let kept = Index::open(&space).unwrap().by_session("s1").unwrap();
+        let of = |kind| {
+            let all = kept.iter().filter(|r| r.kind == kind);
+            all.map(|r| r.project.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(of(EXCHANGE), ["", "github.com/acme/app"]);
+        assert_eq!(of(SUMMARY), ["", "github.com/acme/app"]);
+        fs::remove_dir_all(&space).unwrap();
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

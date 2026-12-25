@@ -131,17 +131,9 @@ impl Roots {
     }
 }
 
-/// The person's home directory (the profile on Windows).
+/// The person's home directory, or this one when the system names none.
 pub fn user_home() -> PathBuf {
-    let names: [&str; 2] = if cfg!(windows) {
-        ["USERPROFILE", "HOME"]
-    } else {
-        ["HOME", "USERPROFILE"]
-    };
-    names
-        .iter()
-        .find_map(|n| std::env::var_os(n).filter(|v| !v.is_empty()))
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+    crate::space::user_home().unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Where Monocode keeps a Claude config directory per signed-in account

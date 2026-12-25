@@ -882,9 +882,7 @@ fn touches_private(event: &Event, raw: &Raw, roots: &[PathBuf]) -> bool {
         .collect();
     // The same place written through the home directory: `~/.quipu` and
     // `$HOME/.quipu` name it as surely as the full path does.
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|h| norm(&h.to_string_lossy()));
+    let home = crate::space::user_home().map(|h| norm(&h.to_string_lossy()));
     let roots: Vec<String> = roots
         .iter()
         .map(|root| norm(&root.to_string_lossy()))
