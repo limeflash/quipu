@@ -159,6 +159,7 @@ pub struct Found {
     pub part: usize,
     pub doc: u32,
     pub stage: Stage,
+    /// The record that stands in its place, if it was replaced.
     pub superseded_by: Option<u128>,
 }
 
@@ -457,18 +458,17 @@ impl Searcher<'_> {
     /// Where the current version of record `id` is, if it is live and
     /// passes the query's filters.
     fn current(&self, id: u128) -> io::Result<Option<(usize, u32)>> {
-        let mut best: Option<(usize, u32)> = None;
-        for (part, p) in self.parts.iter().enumerate() {
-            if let Some(doc) = p.find(id)? {
-                let m = self.meta(part, doc);
-                if best.is_none_or(|(bp, bd)| {
-                    (m.hlc, m.machine) > (self.meta(bp, bd).hlc, self.meta(bp, bd).machine)
-                }) {
-                    best = Some((part, doc));
-                }
-            }
+        Ok(newest(self.parts, id)?.filter(|&(part, doc)| self.passes(part, doc)))
+    }
+
+    /// The record that stands in the place of `id`, if it was replaced: what
+    /// replaced it may have been replaced since.
+    fn standing(&self, id: u128) -> Option<u128> {
+        let mut last = *self.supers.get(&id)?;
+        while let Some(&next) = self.supers.get(&last) {
+            last = next;
         }
-        Ok(best.filter(|&(part, doc)| self.passes(part, doc)))
+        Some(last)
     }
 
     /// False when another part holds a newer version of the same record.
@@ -627,6 +627,77 @@ impl Searcher<'_> {
     }
 }
 
+/// The part that holds the current version of record `id`, and the number the
+/// record has there.
+fn newest(parts: &[&dyn Part], id: u128) -> io::Result<Option<(usize, u32)>> {
+    let mut best = None;
+    for (at, part) in parts.iter().enumerate() {
+        if let Some(doc) = part.find(id)? {
+            let m = &part.metas()?[doc as usize];
+            let written = (m.hlc, m.machine);
+            if best.is_none_or(|(last, _)| written > last) {
+                best = Some((written, (at, doc)));
+            }
+        }
+    }
+    Ok(best.map(|(_, place)| place))
+}
+
+/// When a version was written, by which machine, and of which record.
+type Written = (u64, u64, u128);
+
+/// Records that a live record has replaced: old id → the id that replaced it,
+/// the one written last when there are several. Only the current version of a
+/// record says what it replaced. Links that form a circle, as versions up to
+/// 0.3.1 wrote them when a project went back to an earlier choice, leave the
+/// record standing that was written last.
+pub fn superseded(parts: &[&dyn Part]) -> io::Result<HashMap<u128, u128>> {
+    let mut links: HashMap<u128, Vec<Written>> = HashMap::new();
+    for (at, part) in parts.iter().enumerate() {
+        for (old, new) in part.supers()? {
+            if let Some((holder, doc)) = newest(parts, new)?
+                && holder == at
+            {
+                let m = &part.metas()?[doc as usize];
+                let by = (m.hlc, m.machine, new);
+                links.entry(old).or_default().push(by);
+            }
+        }
+    }
+    let mut replaced = HashMap::new();
+    for (&id, by) in &links {
+        let mut by = by.clone();
+        // Only what was itself replaced can lead back.
+        if by.iter().any(|by| links.contains_key(&by.2))
+            && let Some((at, doc)) = newest(parts, id)?
+        {
+            let m = &parts[at].metas()?[doc as usize];
+            let written = (m.hlc, m.machine, id);
+            by.retain(|by| !leads_back(&links, *by, written));
+        }
+        if let Some(last) = by.into_iter().max() {
+            replaced.insert(id, last.2);
+        }
+    }
+    Ok(replaced)
+}
+
+/// Whether the links lead from `from` to `to` through records written before
+/// `to`.
+fn leads_back(links: &HashMap<u128, Vec<Written>>, from: Written, to: Written) -> bool {
+    let (mut seen, mut next) = (HashSet::from([from]), vec![from]);
+    while let Some(at) = next.pop() {
+        if at == to {
+            return true;
+        }
+        if at < to {
+            let on = links.get(&at.2).into_iter().flatten();
+            next.extend(on.filter(|by| seen.insert(**by)));
+        }
+    }
+    false
+}
+
 pub fn search(parts: &[&dyn Part], query: &Query) -> io::Result<Vec<Found>> {
     let limit = if query.limit == 0 {
         DEFAULT_LIMIT
@@ -634,18 +705,16 @@ pub fn search(parts: &[&dyn Part], query: &Query) -> io::Result<Vec<Found>> {
         query.limit
     };
     let mut metas = Vec::with_capacity(parts.len());
-    let mut supers = HashMap::new();
     let (mut docs, mut sum_len) = (0u64, 0f64);
     for part in parts {
         metas.push(part.metas()?);
-        supers.extend(part.supers()?);
         docs += part.docs();
         sum_len += part.sum_len();
     }
     let searcher = Searcher {
         parts,
         metas,
-        supers,
+        supers: superseded(parts)?,
         query,
         project: query.project.map(project_hash),
         user: project_hash(crate::record::USER_SCOPE),
@@ -688,7 +757,7 @@ pub fn search(parts: &[&dyn Part], query: &Query) -> io::Result<Vec<Found>> {
                     part,
                     doc,
                     stage,
-                    superseded_by: searcher.supers.get(&id).copied(),
+                    superseded_by: searcher.standing(id),
                 });
             }
             Ok(())
@@ -722,32 +791,23 @@ pub fn search(parts: &[&dyn Part], query: &Query) -> io::Result<Vec<Found>> {
     // first, whichever of the two matched the words better.
     let mut at = 0;
     while at < hits.len() {
-        let Some(newer) = hits[at].superseded_by else {
-            at += 1;
-            continue;
-        };
-        match hits
-            .iter()
-            .position(|h| searcher.meta(h.part, h.doc).id == newer)
-        {
-            Some(pos) if pos < at => {}
-            Some(pos) => {
-                let hit = hits.remove(pos);
-                hits.insert(at, hit);
-            }
-            None => {
-                if let Some((part, doc)) = searcher.current(newer)? {
-                    let superseded_by = searcher.supers.get(&newer).copied();
-                    hits.insert(
-                        at,
-                        Found {
-                            part,
-                            doc,
-                            stage: hits[at].stage,
-                            superseded_by,
-                        },
-                    );
-                }
+        if let Some(id) = hits[at].superseded_by {
+            let listed = hits
+                .iter()
+                .position(|h| searcher.meta(h.part, h.doc).id == id);
+            let newer = match listed {
+                Some(pos) if pos < at => None,
+                Some(pos) => Some(hits.remove(pos)),
+                None => searcher.current(id)?.map(|(part, doc)| Found {
+                    part,
+                    doc,
+                    stage: hits[at].stage,
+                    superseded_by: None,
+                }),
+            };
+            if let Some(newer) = newer {
+                hits.insert(at, newer);
+                at += 1;
             }
         }
         at += 1;

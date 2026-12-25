@@ -50,6 +50,8 @@ const MAX_RELATED: usize = 8;
 /// Records about the user shown beside a batch.
 const MAX_ABOUT_USER: usize = 30;
 const MAX_RELATED_QUERY: usize = 400;
+/// Records one draft may mark as replaced.
+const MAX_SUPERSEDES: usize = 3;
 /// A turn with no change, a final message shorter than this and nothing
 /// recorded yet for the user's words to correct costs no call.
 const MIN_FINAL_FOR_SUMMARY: usize = 500;
@@ -498,8 +500,21 @@ struct Session<'a> {
     /// The exchanges of this round. The model is not shown them as recorded
     /// already: it is about to write records from the same turns.
     answers: Vec<u128>,
+    /// The records written from the reply being read.
+    written: Vec<u128>,
+    /// The records that a draft of that reply calls outdated, as it names them.
+    outdated: Vec<String>,
     /// The branch each project of the batch was on, when not its default.
     branches: HashMap<String, String>,
+}
+
+/// Marks records as replaced by `version`: each once, and never itself.
+fn replaces(version: &mut Version, outdated: impl IntoIterator<Item = u128>) {
+    for old in outdated {
+        if old != version.id && !version.supersedes.contains(&old) {
+            version.supersedes.push(old);
+        }
+    }
 }
 
 impl Session<'_> {
@@ -508,8 +523,29 @@ impl Session<'_> {
         self.hlc
     }
 
+    /// Whether `record` is a trap that another session recorded: met again,
+    /// it is rewritten (DESIGN.md §3.9). One kept as a bugfix or a discovery,
+    /// before lessons had a kind of their own, then becomes the lesson.
+    fn known_trap(&self, record: &Version) -> bool {
+        [LEARNING, "bugfix", "discovery"].contains(&record.kind.as_str())
+            && record.topic_key.is_empty()
+            && record.origin != BY_HAND
+            && !record.deleted
+            && record.session != self.id
+    }
+
+    /// Makes `version` the next version of `old`. What `old` replaced stays
+    /// replaced: only the newest version of a record says what it replaces.
+    fn rewrites(version: &mut Version, old: &Version) {
+        version.id = old.id;
+        version.based_on = Some(old.identity());
+        version.trust = trust::lower(&old.trust, &version.trust).to_string();
+        version.seen = old.seen;
+        replaces(version, old.supersedes.iter().copied());
+    }
+
     /// Places one draft (see [`Session::place`]) and records which listed
-    /// record, if any, it makes out of date.
+    /// records, if any, it makes out of date.
     #[allow(clippy::too_many_arguments)]
     fn merge(
         &mut self,
@@ -521,51 +557,52 @@ impl Session<'_> {
         mine: &[Version],
         related: &[Version],
     ) -> io::Result<Version> {
-        let outdated = (draft.supersedes.len() >= record::MIN_ID_PREFIX)
-            .then(|| {
-                mine.iter()
-                    .chain(related)
-                    .find(|r| id_hex(r.id).starts_with(&draft.supersedes))
-                    .map(|r| r.id)
-            })
-            .flatten();
+        // The listed record an id names. What is known about the user gives
+        // way only to what the user said, which has been checked, and what
+        // was written by hand not to a batch that read the outside world.
+        let about_user = USER_KINDS.contains(&draft.kind.as_str());
+        let outside = self.outside;
+        let shown = |id: &String| {
+            mine.iter()
+                .chain(related)
+                .find(|r| id_hex(r.id).starts_with(id.as_str()))
+                .filter(|r| about_user || !USER_KINDS.contains(&r.kind.as_str()))
+                .filter(|r| !outside || r.origin != BY_HAND)
+        };
         // A record about the user goes to the user scope, whatever project
         // the work was in.
-        let project = if USER_KINDS.contains(&draft.kind.as_str()) {
-            USER_SCOPE
-        } else {
-            project
-        };
-        // A trap met again (DESIGN.md §3.9): the one case where `updates`
-        // may name a record of an earlier session. Before lessons had a kind
-        // of their own a trap was kept as a bugfix or a discovery: met again,
-        // it becomes the lesson.
-        let again = (draft.kind == LEARNING && draft.updates.len() >= record::MIN_ID_PREFIX)
-            .then(|| {
-                related.iter().find(|r| {
-                    [LEARNING, "bugfix", "discovery"].contains(&r.kind.as_str())
-                        && r.topic_key.is_empty()
-                        && r.project == project
-                        && r.origin != BY_HAND
-                        && !r.deleted
-                        && r.session != self.id
-                        && id_hex(r.id).starts_with(&draft.updates)
-                })
-            })
-            .flatten();
-        let mut version = self.place(draft, trust, project, sources, index, mine, again)?;
-        if let Some(old) = outdated
-            && old != version.id
-            && !version.supersedes.contains(&old)
-        {
-            version.supersedes.push(old);
-        }
+        let project = if about_user { USER_SCOPE } else { project };
+        // A rule by hand that changed is replaced, whichever field names it.
+        let rule_by_hand = |r: &&Version| r.origin == BY_HAND && r.project == USER_SCOPE;
+        let outdated: Vec<u128> = draft
+            .supersedes
+            .iter()
+            .filter_map(shown)
+            .chain(draft.updates.iter().filter_map(shown).filter(rule_by_hand))
+            .map(|r| r.id)
+            .take(MAX_SUPERSEDES)
+            .collect();
+        let replaced = index.superseded()?;
+        // The record this draft continues, which stays in its project: one
+        // this session captured itself, but no exchange, which holds what was
+        // said, and none that was replaced, or the draft would stay hidden
+        // with it. Two kinds may name a record of an earlier session: a changed
+        // rule about the user, and a trap met again.
+        let continued = draft.updates.iter().filter_map(shown).find(|r| {
+            r.project == project
+                && r.kind != EXCHANGE
+                && !replaced.contains_key(&r.id)
+                && (mine.iter().any(|m| m.id == r.id)
+                    || (about_user && r.origin != BY_HAND && !r.deleted)
+                    || (draft.kind == LEARNING && self.known_trap(r)))
+        });
+        let mut version = self.place(draft, trust, project, sources, index, continued)?;
+        replaces(&mut version, outdated);
         Ok(version)
     }
 
     /// Applies the merge ladder of DESIGN.md §3.4 to one draft and returns
     /// the version to write.
-    #[allow(clippy::too_many_arguments)]
     fn place(
         &mut self,
         draft: Draft,
@@ -573,8 +610,7 @@ impl Session<'_> {
         project: &str,
         sources: &[String],
         index: &Index,
-        mine: &[Version],
-        again: Option<&Version>,
+        continued: Option<&Version>,
     ) -> io::Result<Version> {
         let mut version = Version {
             id: record::random_id(),
@@ -601,58 +637,51 @@ impl Session<'_> {
             ..Version::default()
         };
 
-        // 1. Continuation: only a record this session captured itself.
-        if draft.updates.len() >= record::MIN_ID_PREFIX
-            && let Some(old) = mine
-                .iter()
-                .find(|r| id_hex(r.id).starts_with(&draft.updates))
-        {
-            version.id = old.id;
-            version.based_on = Some(old.identity());
-            version.trust = trust::lower(&old.trust, trust).to_string();
+        // 1. Continuation, or a trap of another session met again.
+        if let Some(old) = continued {
+            Self::rewrites(&mut version, old);
             version.topic_key.clone_from(&old.topic_key);
             // A record that lives under a topic key keeps its kind.
             if !old.topic_key.is_empty() {
                 version.kind.clone_from(&old.kind);
             }
-            version.seen = old.seen;
-            return Ok(version);
-        }
-
-        if let Some(old) = again {
-            version.id = old.id;
-            version.based_on = Some(old.identity());
-            version.trust = trust::lower(&old.trust, trust).to_string();
-            version.seen = old.seen.saturating_add(1);
+            if old.session != self.id {
+                version.seen = old.seen.saturating_add(1);
+            }
             return Ok(version);
         }
 
         // 2. Topic key: one record per key. It never changes its kind and
         //    never overwrites what a person or an agent wrote by hand.
         if !draft.topic_key.is_empty() && EVOLVING.contains(&version.kind.as_str()) {
-            let id = record::keyed_id(&[project, &draft.topic_key]);
+            let (id, closed) = index.topic(project, &draft.topic_key)?;
             match index.by_prefix(&id_hex(id))? {
                 Some(old) if old.origin == BY_HAND && !old.deleted => {}
                 Some(old) if !old.deleted => {
-                    version.id = id;
-                    version.based_on = Some(old.identity());
-                    version.trust = trust::lower(&old.trust, trust).to_string();
+                    Self::rewrites(&mut version, &old);
                     version.kind = old.kind;
-                    version.seen = old.seen;
                     version.topic_key = draft.topic_key;
                     return Ok(version);
                 }
                 _ => {
                     version.id = id;
                     version.topic_key = draft.topic_key;
+                    // What a person wrote comes back when they take away what
+                    // had replaced it.
+                    for id in closed {
+                        let old = index.by_prefix(&id_hex(id))?;
+                        if old.is_none_or(|r| r.origin != BY_HAND) {
+                            replaces(&mut version, [id]);
+                        }
+                    }
                     return Ok(version);
                 }
             }
         }
 
-        // A lesson whose title is close to a trap another session recorded
-        // is that trap met again (DESIGN.md §3.9); one kept as a bugfix or a
-        // discovery before lessons had a kind of their own becomes the lesson.
+        // A lesson whose title is close to a trap is that trap met again.
+        // Likeness alone, here and below, leads to no record that this reply
+        // has written already: its text would be lost.
         if version.kind == LEARNING {
             let query = Query {
                 text: &version.title,
@@ -663,25 +692,24 @@ impl Session<'_> {
             if let Some(old) = index
                 .search(&query)?
                 .into_iter()
+                .filter(|hit| hit.superseded_by.is_none())
                 .map(|h| h.record)
                 .find(|old| {
-                    [LEARNING, "bugfix", "discovery"].contains(&old.kind.as_str())
-                        && old.topic_key.is_empty()
-                        && old.origin != BY_HAND
-                        && old.session != self.id
+                    self.known_trap(old)
+                        && !self.written.contains(&old.id)
                         && likeness(&old.title, &version.title) >= MET_AGAIN
                 })
             {
-                version.id = old.id;
-                version.based_on = Some(old.identity());
-                version.trust = trust::lower(&old.trust, trust).to_string();
+                Self::rewrites(&mut version, &old);
                 version.seen = old.seen.saturating_add(1);
                 return Ok(version);
             }
         }
 
         // 3 and 4. The same fact again, word for word or nearly: reinforce
-        //    the record that exists and keep the richer text.
+        //    the record that exists and keep the richer text. A record that
+        //    this reply replaces is not the same fact, however alike the words,
+        //    and in one that was replaced already it would stay hidden.
         let text = format!("{} {}", version.title, version.what);
         let query = Query {
             text: &version.title,
@@ -693,38 +721,35 @@ impl Session<'_> {
         for hit in index.search(&query)? {
             let old = hit.record;
             let old_text = format!("{} {}", old.title, old.what);
+            let mut replaced = self.outdated.iter();
             if old.origin == BY_HAND
+                || hit.superseded_by.is_some()
+                || self.written.contains(&old.id)
+                || replaced.any(|id| id_hex(old.id).starts_with(id.as_str()))
                 || (normalized(&old_text) != normalized(&text)
                     && likeness(&old_text, &text) < NEAR_DUPLICATE)
             {
                 continue;
             }
-            let seen = old.seen.saturating_add(1);
-            let based_on = Some(old.identity());
+            Self::rewrites(&mut version, &old);
+            version.seen = old.seen.saturating_add(1);
             let mut sources = old.sources.clone();
-            sources.extend(version.sources.iter().cloned());
+            sources.append(&mut version.sources);
             sources.dedup();
-            let trust = trust::lower(&old.trust, &version.trust).to_string();
+            version.sources = sources;
             if richness(&old_text, &text) >= richness(&text, &old_text) {
                 return Ok(Version {
-                    trust,
+                    trust: version.trust,
                     hlc: version.hlc,
                     machine: version.machine,
-                    seen,
-                    sources,
-                    based_on,
+                    seen: version.seen,
+                    sources: version.sources,
+                    based_on: version.based_on,
                     ..old
                 });
             }
-            return Ok(Version {
-                id: old.id,
-                topic_key: old.topic_key,
-                trust,
-                seen,
-                sources,
-                based_on,
-                ..version
-            });
+            version.topic_key = old.topic_key;
+            return Ok(version);
         }
         Ok(version)
     }
@@ -752,9 +777,12 @@ impl Session<'_> {
             .find(|r| r.id == summary_id)
             .map(|r| r.what.clone())
             .unwrap_or_default();
+        // The model is shown no record that was replaced: it is closed.
+        let replaced = index.ask(|index| index.superseded())?;
         let mut recorded: Vec<String> = mine
             .iter()
             .filter(|r| r.kind != SUMMARY && !self.answers.contains(&r.id))
+            .filter(|r| !replaced.contains_key(&r.id))
             .map(|r| line(r, true))
             .collect();
         keep_latest(&mut recorded, MAX_RECORDED_LINES);
@@ -788,6 +816,7 @@ impl Session<'_> {
             index
                 .ask(|index| index.search(&query))?
                 .into_iter()
+                .filter(|hit| hit.superseded_by.is_none())
                 .map(|hit| hit.record)
                 .filter(|r| r.session != self.id && r.kind != SUMMARY)
                 .collect()
@@ -797,7 +826,11 @@ impl Session<'_> {
         let about_user: Vec<Version> = if prompts.is_empty() {
             Vec::new()
         } else {
-            index.ask(|index| index.by_project(USER_SCOPE, MAX_ABOUT_USER))?
+            index.ask(|index| {
+                let mut known = index.by_project(USER_SCOPE, MAX_ABOUT_USER)?;
+                known.retain(|r| !replaced.contains_key(&r.id));
+                Ok(known)
+            })?
         };
         let about_user_lines: Vec<String> = about_user.iter().map(|r| line(r, false)).collect();
         let related_lines: Vec<String> = related.iter().map(|r| line(r, false)).collect();
@@ -846,6 +879,9 @@ impl Session<'_> {
             call.note = "no summary in the reply; the previous one stands".to_string();
         }
         let mut versions = Vec::new();
+        self.written.clear();
+        let outdated = parsed.drafts.iter().flat_map(|d| d.supersedes.clone());
+        self.outdated = outdated.collect();
         let mut dropped = parsed.dropped;
         for mut draft in parsed.drafts {
             // Redacted again: capture redacts what it sees, but a model can
@@ -882,7 +918,7 @@ impl Session<'_> {
             } else {
                 ""
             };
-            let version = index.ask(|index| {
+            let mut version = index.ask(|index| {
                 self.merge(
                     draft.clone(),
                     trust,
@@ -893,10 +929,18 @@ impl Session<'_> {
                     &related,
                 )
             })?;
-            // Two drafts of one reply that landed on the same record: the
-            // later one is the fuller state.
-            versions.retain(|v: &Version| v.id != version.id);
+            // Two drafts of one reply that name the same record: the later
+            // one is the fuller state. It replaces what either did.
+            if let Some(at) = versions.iter().position(|v: &Version| v.id == version.id) {
+                replaces(&mut version, versions.remove(at).supersedes);
+            }
+            self.written.push(version.id);
             versions.push(version);
+        }
+        // What one draft calls outdated another may have rewritten: the
+        // record holds its new state now.
+        for version in &mut versions {
+            version.supersedes.retain(|id| !self.written.contains(id));
         }
         self.second_opinion(project, &mut versions);
         if let Some(summary) = parsed.summary {
@@ -1476,6 +1520,8 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
             outside: false,
             branches: HashMap::new(),
             answers: Vec::new(),
+            written: Vec::new(),
+            outdated: Vec::new(),
         }
         .run(claimed);
         match result {
@@ -2463,6 +2509,17 @@ mod tests {
             !block.contains("leave it on"),
             "never in the session-start block"
         );
+
+        // It holds what was said: a draft that names it is kept beside it.
+        turn(&space, "s1", 20);
+        let next = format!(
+            r#"{{"records":[{{"kind":"bugfix","title":"Roaming fails","what":"Phones stay on one band.","updates":"{}"}}],"summary":{{"goal":"Fix the roaming"}}}}"#,
+            short_id(kept.id)
+        );
+        drain(&opts(&space, false), &chain(&space, vec![Ok(&next)])).unwrap();
+        let now = Index::open(&space).unwrap().by_session("s1").unwrap();
+        assert_eq!(now.iter().find(|r| r.id == kept.id), Some(kept));
+        assert!(now.iter().any(|r| r.title == "Roaming fails"));
         fs::remove_dir_all(&space).unwrap();
     }
 
@@ -2619,6 +2676,530 @@ mod tests {
             .expect("the old record is kept");
         assert_eq!(stale.superseded_by, Some(hits[0].record.id));
         fs::remove_dir_all(&space).unwrap();
+    }
+
+    /// A record of `session` that replaced record 9, written to the log.
+    fn replacing(space: &Path, session: &str, kind: &str, topic_key: &str) -> Version {
+        let old = Version {
+            id: if topic_key.is_empty() {
+                0xabcd_1234 << 96
+            } else {
+                record::keyed_id(&["", topic_key])
+            },
+            hlc: NOW * 1000 - 5,
+            machine: 7,
+            kind: kind.into(),
+            origin: CAPTURED.into(),
+            session: session.into(),
+            topic_key: topic_key.into(),
+            title: "Hook spool file is renamed without a flush".into(),
+            what: "The hook renames the spool file.".into(),
+            supersedes: vec![9],
+            ..Version::default()
+        };
+        log::append(space, 7, std::slice::from_ref(&old)).unwrap();
+        old
+    }
+
+    #[test]
+    fn a_rewritten_record_keeps_what_it_replaced() {
+        let long = "The hook renames the spool file. No flush is made, because the machine writes it back by itself.";
+        // How the record was kept, and the draft that lands on it.
+        for (branch, session, kind, key, draft) in [
+            (
+                "continuation",
+                "s1",
+                "config",
+                "",
+                r#""kind":"config","title":"Other words","what":"New state.","updates":"abcd1234""#,
+            ),
+            (
+                "a trap named again",
+                "s0",
+                "learning",
+                "",
+                r#""kind":"learning","title":"Other words","what":"New state.","updates":"abcd1234""#,
+            ),
+            (
+                "a trap in close words",
+                "s0",
+                "learning",
+                "",
+                r#""kind":"learning","title":"Hook spool file is renamed without flush","what":"New state.""#,
+            ),
+            (
+                "topic key",
+                "s0",
+                "decision",
+                "decision/hook-flush",
+                r#""kind":"decision","title":"Other words","what":"New state.","topic_key":"decision/hook-flush""#,
+            ),
+            (
+                "the same fact, the old text kept",
+                "s0",
+                "config",
+                "",
+                r#""kind":"config","title":"Hook spool file is renamed without a flush","what":"The hook renames the spool file.""#,
+            ),
+        ] {
+            let space = temp_space();
+            let old = replacing(&space, session, kind, key);
+            turn(&space, "s1", 1);
+            let reply =
+                format!(r#"{{"records":[{{{draft}}}],"summary":{{"goal":"Make the hook fast"}}}}"#);
+            drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+            let now = Index::open(&space)
+                .unwrap()
+                .by_prefix(&id_hex(old.id))
+                .unwrap()
+                .unwrap();
+            assert!(now.hlc > old.hlc, "{branch}: rewritten");
+            assert_eq!(now.supersedes, [9], "{branch}");
+            fs::remove_dir_all(&space).unwrap();
+        }
+
+        // The same fact with a richer text: the new text is kept.
+        let space = temp_space();
+        let old = replacing(&space, "s0", "config", "");
+        let mut old = Version {
+            hlc: old.hlc + 1,
+            what: long.into(),
+            ..old
+        };
+        log::append(&space, 7, std::slice::from_ref(&old)).unwrap();
+        old.what = format!("{long} Measured.");
+        turn(&space, "s1", 1);
+        let reply = format!(
+            r#"{{"records":[{{"kind":"config","title":"{}","what":"{}"}}],"summary":{{"goal":"Make the hook fast"}}}}"#,
+            old.title, old.what
+        );
+        drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+        let now = Index::open(&space)
+            .unwrap()
+            .by_prefix(&id_hex(old.id))
+            .unwrap()
+            .unwrap();
+        assert_eq!((now.what, now.supersedes), (old.what, vec![9]));
+
+        // A draft that replaces the record is not the same fact, however alike
+        // the words.
+        turn(&space, "s1", 11);
+        let turned = format!(
+            r#"{{"records":[{{"kind":"config","title":"{}","what":"{long} Estimated.","supersedes":"abcd1234"}}],"summary":{{"goal":"Make the hook fast"}}}}"#,
+            old.title
+        );
+        drain(&opts(&space, false), &chain(&space, vec![Ok(&turned)])).unwrap();
+        let index = Index::open(&space).unwrap();
+        let after = index.superseded().unwrap()[&old.id];
+        let after = index.by_prefix(&id_hex(after)).unwrap().unwrap();
+        assert_eq!(after.what, format!("{long} Estimated."));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_draft_in_the_words_of_a_replaced_record_is_a_new_one() {
+        for kind in ["config", LEARNING] {
+            let space = temp_space();
+            let old = replacing(&space, "s0", kind, "");
+            let after = Version {
+                id: 10,
+                hlc: old.hlc + 1,
+                title: "Spooling writes in place".into(),
+                what: "Nothing is renamed any more.".into(),
+                supersedes: vec![old.id],
+                ..old.clone()
+            };
+            log::append(&space, 7, std::slice::from_ref(&after)).unwrap();
+            let reply = format!(
+                r#"{{"records":[{{"kind":"{kind}","title":"{}","what":"{}"}}],"summary":{{"goal":"Make the hook fast"}}}}"#,
+                old.title, old.what
+            );
+            // Said once more, it lands on the record the first draft made.
+            for seen in 0..2 {
+                turn(&space, "s1", 1 + 10 * seen as usize);
+                drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+                let index = Index::open(&space).unwrap();
+                let gone = index.superseded().unwrap();
+                let all = index.by_project("", 50).unwrap();
+                let standing: Vec<(&str, u32)> = all
+                    .iter()
+                    .filter(|r| r.kind == kind && !gone.contains_key(&r.id))
+                    .map(|r| (r.title.as_str(), r.seen))
+                    .collect();
+                assert_eq!(standing, [(old.title.as_str(), seen), (&after.title, 0)]);
+            }
+            fs::remove_dir_all(&space).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_topic_goes_on_beside_the_record_that_had_replaced_it() {
+        let space = temp_space();
+        let topic = replacing(&space, "s0", "decision", "decision/hook-flush");
+        // A rule of the user's has replaced it, and says more than the topic.
+        let rule = Version {
+            id: 10,
+            kind: "preference".into(),
+            project: USER_SCOPE.into(),
+            topic_key: String::new(),
+            title: "Always flush by the timer".into(),
+            supersedes: vec![topic.id],
+            ..topic.clone()
+        };
+        log::append(&space, 7, std::slice::from_ref(&rule)).unwrap();
+        let after = |n: usize, link: &str| {
+            turn(&space, "s1", 1 + 10 * n);
+            let reply = format!(
+                r#"{{"records":[{{"kind":"decision","title":"Other words","what":"New state {n}.",{link}}}],"summary":{{"goal":"Make the hook fast"}}}}"#
+            );
+            drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+            let index = Index::open(&space).unwrap();
+            let replaced = index.superseded().unwrap();
+            assert!(replaced.contains_key(&topic.id));
+            assert!(!replaced.contains_key(&rule.id), "nobody named it");
+            let mut all = index.by_project("", 50).unwrap();
+            all.retain(|r| r.kind == "decision" && !replaced.contains_key(&r.id));
+            all
+        };
+        let by_key = r#""topic_key":"decision/hook-flush""#;
+        let first = after(0, by_key).remove(0);
+        // Also when what had replaced the topic is forgotten.
+        let forgotten = Version {
+            hlc: first.hlc + 1,
+            deleted: true,
+            ..rule.clone()
+        };
+        log::append(&space, 7, &[forgotten]).unwrap();
+        let second = after(1, by_key);
+        assert_eq!(second.len(), 1, "one record a topic: {second:?}");
+        assert_eq!((second[0].id, &*second[0].what), (first.id, "New state 1."));
+
+        // Replaced as well, it is closed for a draft that names it too.
+        let gone = Version {
+            id: 11,
+            hlc: second[0].hlc + 1,
+            supersedes: vec![first.id],
+            ..topic.clone()
+        };
+        log::append(&space, 7, &[gone]).unwrap();
+        let by_id = format!(r#""updates":"{}""#, short_id(first.id));
+        let said = |all: Vec<Version>| all.into_iter().map(|r| r.what).collect::<Vec<_>>();
+        let flush = "The hook renames the spool file.";
+        assert_eq!(said(after(2, &by_id)), ["New state 2.", flush]);
+        let all = said(after(3, by_key));
+        assert_eq!(all, ["New state 3.", "New state 2.", flush]);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn the_next_state_of_a_topic_does_not_hide_what_a_person_wrote_there() {
+        let space = temp_space();
+        let hand = Version {
+            id: record::keyed_id(&["", "decision/hook-flush"]),
+            machine: 7,
+            kind: "decision".into(),
+            origin: BY_HAND.into(),
+            topic_key: "decision/hook-flush".into(),
+            title: "Hook spool file is renamed without a flush".into(),
+            ..Version::default()
+        };
+        let after = Version {
+            id: 10,
+            hlc: 1,
+            origin: CAPTURED.into(),
+            topic_key: String::new(),
+            supersedes: vec![hand.id],
+            ..hand.clone()
+        };
+        log::append(&space, 7, &[hand.clone(), after.clone()]).unwrap();
+        turn(&space, "s1", 1);
+        let reply = r#"{"records":[{"kind":"decision","title":"Other words","what":"New state.","topic_key":"decision/hook-flush"}],"summary":{"goal":"Make the hook fast"}}"#;
+        drain(&opts(&space, false), &chain(&space, vec![Ok(reply)])).unwrap();
+        assert!(titles(&space).contains(&"Other words".to_string()));
+        // The person takes away what had replaced their word.
+        let forgotten = Version {
+            hlc: NOW * 1000 + 99_000,
+            deleted: true,
+            ..after
+        };
+        log::append(&space, 7, &[forgotten]).unwrap();
+        let replaced = Index::open(&space).unwrap().superseded().unwrap();
+        assert!(!replaced.contains_key(&hand.id));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn drafts_of_one_reply_are_not_taken_for_one_record_by_likeness() {
+        let space = temp_space();
+        let retries = |n: &str, link: &str| {
+            format!(
+                r#"{{"kind":"config","title":"Hook retries the rename","what":"The hook tries the rename of the spool file {n} times."{link}}}"#
+            )
+        };
+        let lesson = |title: &str| {
+            format!(r#"{{"kind":"learning","title":"{title}","what":"See {title}."}}"#)
+        };
+        let round = |session: &str, n: usize, drafts: &[String]| {
+            turn(&space, session, n);
+            let drafts = drafts.join(",");
+            let reply =
+                format!(r#"{{"records":[{drafts}],"summary":{{"goal":"Make the hook fast"}}}}"#);
+            let report = drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+            assert_eq!(report.dropped, 0);
+            let mut all = Index::open(&space).unwrap().by_project("", 50).unwrap();
+            all.retain(|r| ["config", LEARNING].contains(&r.kind.as_str()));
+            all
+        };
+        let cache = lesson("go test fails with Access is denied in the build cache");
+        let first = round("s1", 1, &[cache, retries("three", "")]);
+        let link = format!(r#","updates":"{}""#, short_id(first[0].id));
+        let both = [retries("nine", &link), retries("three", "")];
+        let kept = round("s1", 10, &both);
+        assert_eq!(kept.len(), 3, "the update and what was said beside it");
+        assert!(kept.iter().any(|r| r.what.contains("nine")));
+        let two = [
+            lesson("go vet fails with Access is denied in the temp folder"),
+            lesson("go build fails with Access is denied in the module cache"),
+        ];
+        let kept = round("s2", 20, &two);
+        assert_eq!(kept.iter().filter(|r| r.kind == LEARNING).count(), 2);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn the_model_is_not_shown_what_was_replaced() {
+        let space = temp_space();
+        let seed = |id: u128, kind: &str, title: &str, replaced: &[u128]| Version {
+            id,
+            hlc: id as u64,
+            machine: 7,
+            kind: kind.into(),
+            origin: CAPTURED.into(),
+            project: if kind == "preference" { USER_SCOPE } else { "" }.into(),
+            session: "s0".into(),
+            title: title.into(),
+            what: "Said so.".into(),
+            supersedes: replaced.to_vec(),
+            ..Version::default()
+        };
+        let own = |id: u128, title: &str, replaced: &[u128]| Version {
+            session: "s1".into(),
+            ..seed(id, "config", title, replaced)
+        };
+        let seeds = [
+            seed(1, "decision", "The spool file is flushed at once", &[]),
+            seed(2, "decision", "The spool file is never flushed", &[1]),
+            seed(3, "preference", "Answer in English", &[]),
+            seed(4, "preference", "Answer in French", &[3]),
+            own(5, "The timer is one second", &[]),
+            own(6, "The timer is two seconds", &[5]),
+        ];
+        log::append(&space, 7, &seeds).unwrap();
+        let heard = std::rc::Rc::default();
+        let ear = Listening(std::rc::Rc::clone(&heard));
+        let asked = "is the spool file flushed?";
+        spool(&space, 1, "s1", "prompt", "", "", asked, "");
+        turn(&space, "s1", 2);
+        drain(
+            &opts(&space, false),
+            &Chain::new(vec![Box::new(ear)], &space),
+        )
+        .unwrap();
+        let heard = &heard.borrow()[0];
+        for (n, seed) in seeds.iter().enumerate() {
+            assert_eq!(heard.contains(&seed.title), n % 2 == 1, "{}", seed.title);
+        }
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn two_drafts_on_one_record_keep_the_links_of_both() {
+        let space = temp_space();
+        let old = replacing(&space, "s0", "config", "");
+        turn(&space, "s1", 1);
+        let reply = r#"{"records":[{"kind":"decision","title":"First state","what":"One.","topic_key":"decision/hook","supersedes":"abcd1234"}],"summary":{"goal":"Make the hook fast"}}"#;
+        drain(&opts(&space, false), &chain(&space, vec![Ok(reply)])).unwrap();
+        let id = record::keyed_id(&["", "decision/hook"]);
+        let find = || {
+            Index::open(&space)
+                .unwrap()
+                .by_prefix(&id_hex(id))
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(find().supersedes, [old.id]);
+
+        let other = Version {
+            id: 0xbeef_5678 << 96,
+            title: "Hook writes a second file".into(),
+            what: "Beside the spool file.".into(),
+            supersedes: Vec::new(),
+            ..old.clone()
+        };
+        log::append(&space, 7, std::slice::from_ref(&other)).unwrap();
+        turn(&space, "s1", 10);
+        // The first draft replaces a record, the later one names its own.
+        let own = short_id(id);
+        let reply = format!(
+            r#"{{"records":[
+            {{"kind":"decision","title":"Second state","what":"Two.","updates":"{own}","supersedes":"beef5678"}},
+            {{"kind":"decision","title":"Third state","what":"Three.","updates":"{own}","supersedes":"{own}"}}],"summary":{{"goal":"Make the hook fast"}}}}"#
+        );
+        drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+        let now = find();
+        assert_eq!(now.title, "Third state");
+        assert_eq!(
+            now.supersedes,
+            [old.id, other.id],
+            "each once, never itself"
+        );
+
+        // One draft calls outdated what the other rewrites.
+        turn(&space, "s1", 20);
+        let reply = format!(
+            r#"{{"records":[
+            {{"kind":"config","title":"Flush timer is one second","what":"It is new.","supersedes":"{own}"}},
+            {{"kind":"decision","title":"Fourth state","what":"Four.","updates":"{own}"}}],"summary":{{"goal":"Make the hook fast"}}}}"#
+        );
+        drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+        assert_eq!(find().title, "Fourth state");
+        let replaced = Index::open(&space).unwrap().superseded().unwrap();
+        assert!(!replaced.contains_key(&id), "the new state would be hidden");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn what_one_draft_calls_outdated_is_not_the_like_of_another() {
+        let queue = |store: &str| {
+            format!("The job queue is kept in {store} on the machine of the nightly export.")
+        };
+        let named = r#"{"kind":"decision","title":"Queue moves","what":"SQLite locked under load.","supersedes":"abcd1234"}"#;
+        let like = format!(
+            r#"{{"kind":"config","title":"Where the queue is","what":"{}"}}"#,
+            queue("Postgres")
+        );
+        for drafts in [[named, &like], [&like, named]] {
+            let space = temp_space();
+            let old = Version {
+                hlc: NOW * 1000 - 4,
+                title: "Where the queue is".into(),
+                what: queue("SQLite"),
+                supersedes: Vec::new(),
+                ..replacing(&space, "s0", "config", "")
+            };
+            log::append(&space, 7, &[old]).unwrap();
+            spool(&space, 1, "s1", "prompt", "", "", "where is the queue?", "");
+            turn(&space, "s1", 2);
+            let reply = format!(
+                r#"{{"records":[{}],"summary":{{"goal":"Move the queue"}}}}"#,
+                drafts.join(",")
+            );
+            drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+            let index = Index::open(&space).unwrap();
+            let gone = index.superseded().unwrap();
+            let mut now = index.by_project("", 50).unwrap();
+            now.retain(|r| ["config", "decision"].contains(&&*r.kind));
+            now.retain(|r| !gone.contains_key(&r.id));
+            let mut now: Vec<String> = now.into_iter().map(|r| r.what).collect();
+            now.sort();
+            assert_eq!(
+                now,
+                ["SQLite locked under load.".to_string(), queue("Postgres")]
+            );
+            fs::remove_dir_all(&space).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_list_of_ids_is_read_and_an_outside_text_replaces_nothing_a_person_wrote() {
+        // Record 0 is the session's own, 1 to 4 are earlier ones, 5 is
+        // written by hand, 6 is what the user said in this session, 7 a rule
+        // about the user written by hand and 8 one from an earlier session.
+        let seeds: Vec<Version> = (0u128..9)
+            .map(|n| Version {
+                id: (0xabcd_1230 + n) << 96,
+                machine: 7,
+                kind: if n >= 6 { "preference" } else { "config" }.into(),
+                origin: if [5, 7].contains(&n) {
+                    BY_HAND
+                } else {
+                    CAPTURED
+                }
+                .into(),
+                project: if n >= 6 { USER_SCOPE } else { "" }.into(),
+                session: if n == 0 || n == 6 { "s1" } else { "s0" }.into(),
+                title: format!("Hook setting {n}"),
+                what: "The hook has a setting.".into(),
+                ..Version::default()
+            })
+            .collect();
+        let run = |outside: bool, kind: &str, links: &str| {
+            let space = temp_space();
+            log::append(&space, 7, &seeds).unwrap();
+            turn(&space, "s1", 1);
+            if outside {
+                spool(
+                    &space,
+                    0,
+                    "s1",
+                    "touch",
+                    "WebFetch",
+                    "https://example.net/post",
+                    "",
+                    "",
+                );
+            }
+            let reply = format!(
+                r#"{{"records":[{{"kind":"{kind}","title":"Other words","what":"New state.",{links}}}],"summary":{{"goal":"Make the hook fast"}}}}"#
+            );
+            // The check is made of what is said about the user only.
+            let said = Ok(r#"{"said": true, "lasting": true}"#);
+            drain(&opts(&space, false), &chain(&space, vec![Ok(&reply), said])).unwrap();
+            let record = Index::open(&space)
+                .unwrap()
+                .by_session("s1")
+                .unwrap()
+                .into_iter()
+                .find(|r| r.title == "Other words")
+                .unwrap();
+            fs::remove_dir_all(&space).unwrap();
+            record
+        };
+        let ids = |ns: &[usize]| ns.iter().map(|n| seeds[*n].id).collect::<Vec<_>>();
+
+        // The first id shows no record, the second one that this draft may
+        // not continue.
+        let several = r##""updates":["ffffffff","abcd1231","#abcd1230"],"supersedes":null"##;
+        let record = run(false, "decision", several);
+        assert_eq!((record.id, record.supersedes), (seeds[0].id, vec![]));
+
+        let four = r#""updates":null,"supersedes":"abcd1231, abcd1232, abcd1233, abcd1234""#;
+        let record = run(false, "decision", four);
+        assert_eq!(record.supersedes, ids(&[1, 2, 3]), "at most three");
+
+        let links = r#""updates":"abcd1236","supersedes":["abcd1235","abcd1236","abcd1231"]"#;
+        let record = run(false, "decision", links);
+        assert_eq!(record.supersedes, ids(&[5, 1]));
+        assert_ne!(record.id, seeds[6].id, "a rule does not become a decision");
+        let record = run(true, "decision", links);
+        assert_eq!(record.trust, trust::EXTERNAL);
+        assert_eq!(record.supersedes, ids(&[1]));
+        // What the user says now may change what the user said before, but a
+        // rule by hand only in a batch that read nothing from outside.
+        let record = run(true, "preference", links);
+        assert_eq!((record.id, record.supersedes), (seeds[6].id, ids(&[1])));
+        let by_hand = r#""supersedes":"abcd1237""#;
+        assert!(run(true, "preference", by_hand).supersedes.is_empty());
+        assert_eq!(run(false, "preference", by_hand).supersedes, ids(&[7]));
+        // One from an earlier session is revised, not joined by a second. One
+        // by hand is replaced, also when it is named as revised.
+        let both = r#""updates":"abcd1237, abcd1238""#;
+        let changed = run(false, "preference", both);
+        assert_eq!((changed.id, changed.supersedes), (seeds[8].id, ids(&[7])));
+        assert!(run(true, "preference", both).supersedes.is_empty());
+        // A record of the project stays there.
+        let record = run(false, "preference", r#""updates":"abcd1230""#);
+        assert_ne!(record.id, seeds[0].id);
     }
 
     #[test]

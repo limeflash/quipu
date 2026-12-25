@@ -547,6 +547,29 @@ mod tests {
     }
 
     #[test]
+    fn a_record_replaced_twice_leads_to_the_one_that_stands() {
+        let replaced = |id, title, old: &[u128]| Version {
+            supersedes: old.to_vec(),
+            ..record(id, title, "text")
+        };
+        let s = Store::from_versions(vec![
+            replaced(1, "Database is postgres", &[]),
+            replaced(2, "Storage is sqlite", &[1]),
+            replaced(3, "All is kept in plain files", &[2]),
+        ]);
+        let query = Query {
+            text: "postgres",
+            ..Query::default()
+        };
+        let found: Vec<u128> = search(&[&s as &dyn Part], &query)
+            .unwrap()
+            .iter()
+            .map(|f| s.version(f.doc).unwrap().id)
+            .collect();
+        assert_eq!(found, [3, 1], "the one between says no more");
+    }
+
+    #[test]
     fn a_newer_version_in_another_part_hides_the_older_one() {
         let old = Store::from_versions(vec![
             record(1, "Database is postgres", "old text"),

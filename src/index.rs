@@ -27,9 +27,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::log;
-use crate::record::Version;
 #[cfg(test)]
 use crate::record::fnv64;
+use crate::record::{Version, id_hex, keyed_id};
 use crate::run::{self, Run};
 use crate::search::{self, Found, Meta, Part, Query, Stage, id_range};
 use crate::store::Store;
@@ -459,14 +459,28 @@ impl Index {
         self.version(entry.part, entry.doc)
     }
 
-    /// Records that a live record has replaced: old id → the id that
-    /// replaced it.
+    /// See [`search::superseded`].
     pub fn superseded(&self) -> io::Result<HashMap<u128, u128>> {
-        let mut out = HashMap::new();
-        for part in self.parts() {
-            out.extend(part.supers()?);
+        search::superseded(&self.parts())
+    }
+
+    /// The record that the next state of a topic is written to, which may not
+    /// be there yet, and the topic's records that were replaced: written to
+    /// one of them it would stay hidden. One moved to another project would be
+    /// moved back. In both cases the topic goes on in a new one.
+    pub fn topic(&self, project: &str, key: &str) -> io::Result<(u128, Vec<u128>)> {
+        let replaced = self.superseded()?;
+        let (mut closed, mut number) = (Vec::new(), 0);
+        let mut id = keyed_id(&[project, key]);
+        loop {
+            match self.by_prefix(&id_hex(id))? {
+                Some(moved) if moved.project != project => {}
+                _ if replaced.contains_key(&id) => closed.push(id),
+                _ => return Ok((id, closed)),
+            }
+            number += 1;
+            id = keyed_id(&[project, key, &number.to_string()]);
         }
-        Ok(out)
     }
 
     /// The current version of every record whose current version has
@@ -925,6 +939,121 @@ mod tests {
         assert_eq!(found.unwrap().len(), 4);
         assert_eq!(list_runs(&dir).unwrap().len(), 1, "it is still there");
         fs::remove_dir_all(&space).unwrap();
+    }
+
+    /// The records replaced, each with the one that replaced it, after every
+    /// step: all of them read from the log, or `tidied` into a run after four.
+    fn replaced_after(steps: &[Version], tidied: bool) -> Vec<Vec<(u128, u128)>> {
+        let space = temp_space();
+        let after = steps
+            .iter()
+            .map(|step| {
+                log::append(&space, 1, std::slice::from_ref(step)).unwrap();
+                let mut index = Index::open(&space).unwrap();
+                if tidied {
+                    index.maintain().unwrap();
+                }
+                let mut found: Vec<_> = index.superseded().unwrap().into_iter().collect();
+                found.sort_unstable();
+                found
+            })
+            .collect();
+        fs::remove_dir_all(&space).unwrap();
+        after
+    }
+
+    fn choice(id: u128, hlc: u64, title: &str, replaced: &[u128]) -> Version {
+        Version {
+            supersedes: replaced.to_vec(),
+            ..record(id, hlc, title)
+        }
+    }
+
+    #[test]
+    fn a_project_that_went_back_to_an_earlier_choice_has_that_one() {
+        let steps = [
+            choice(1, 10, "storage is postgres", &[]),
+            choice(2, 20, "storage is sqlite", &[1]),
+            choice(3, 30, "storage is files", &[2]),
+            choice(1, 40, "storage is postgres again", &[3]),
+            choice(2, 50, "storage is sqlite again", &[1]),
+        ];
+        for tidied in [false, true] {
+            assert_eq!(
+                replaced_after(&steps, tidied),
+                [
+                    vec![],
+                    vec![(1, 2)],
+                    vec![(1, 2), (2, 3)],
+                    vec![(2, 3), (3, 1)],
+                    vec![(1, 2), (3, 1)],
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_topic_goes_on_in_a_new_record_when_its_own_is_closed() {
+        let space = temp_space();
+        let step = |id: u128, hlc: u64, project: &str, replaced: &[u128]| {
+            let version = Version {
+                project: project.into(),
+                ..choice(id, hlc, "storage", replaced)
+            };
+            log::append(&space, 1, &[version]).unwrap();
+            Index::open(&space).unwrap().topic("acme", "storage")
+        };
+        let (first, closed) = step(9, 1, "acme", &[]).unwrap();
+        assert_eq!((first, closed), (keyed_id(&["acme", "storage"]), vec![]));
+        assert_eq!(step(first, 2, "acme", &[]).unwrap(), (first, vec![]));
+        let (second, closed) = step(9, 3, "acme", &[first]).unwrap();
+        assert_eq!(closed, [first]);
+        // The second one is moved to another project.
+        let (third, closed) = step(second, 4, "other", &[]).unwrap();
+        assert_eq!(closed, [first]);
+        // It is replaced there: that is not this project's topic.
+        let (_, closed) = step(8, 5, "other", &[second]).unwrap();
+        assert_eq!(closed, [first]);
+        // What replaced the first one is forgotten: that one stands again.
+        assert_eq!(step(9, 6, "acme", &[]).unwrap(), (first, vec![]));
+        assert!(![9, first, second].contains(&third));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn what_replaced_a_record_does_not_depend_on_how_the_index_lies_on_disk() {
+        let forgotten = Version {
+            deleted: true,
+            ..record(2, 40, "storage is sqlite")
+        };
+        let steps = [
+            choice(9, 5, "retries are three", &[]),
+            choice(1, 10, "storage is postgres", &[]),
+            choice(3, 20, "storage is files", &[1]),
+            // The one written last is named. A run is made here.
+            choice(2, 30, "storage is sqlite", &[1]),
+            // The run still holds the version with the link.
+            forgotten,
+            choice(4, 50, "storage is a queue", &[1]),
+            // Back to the first choice, which record 3 had replaced as well.
+            choice(1, 60, "storage is postgres again", &[4]),
+            choice(1, 70, "storage is postgres again", &[3, 4]),
+        ];
+        for tidied in [false, true] {
+            assert_eq!(
+                replaced_after(&steps, tidied),
+                [
+                    vec![],
+                    vec![],
+                    vec![(1, 3)],
+                    vec![(1, 2)],
+                    vec![(1, 3)],
+                    vec![(1, 4)],
+                    vec![(1, 3), (4, 1)],
+                    vec![(3, 1), (4, 1)],
+                ]
+            );
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@
 
 use crate::clean;
 use crate::json::{self, Value};
-use crate::record::{EVOLVING, KINDS};
+use crate::record::{EVOLVING, KINDS, MIN_ID_PREFIX};
 
 pub const MAX_RECORDS: usize = 8;
 /// Bounds on a session summary. It is written out again at every turn end
@@ -35,10 +35,10 @@ pub struct Draft {
     pub learned: String,
     pub keywords: Vec<String>,
     pub topic_key: String,
-    /// The id shown in "Already recorded" that this record continues.
-    pub updates: String,
-    /// The id of a listed record that this one makes out of date.
-    pub supersedes: String,
+    /// Ids given for the listed record that this one continues.
+    pub updates: Vec<String>,
+    /// Ids given for listed records that this one makes out of date.
+    pub supersedes: Vec<String>,
     /// Numbers of the events this record rests on.
     pub sources: Vec<usize>,
     /// The last day the record holds, `YYYY-MM-DD`, or empty.
@@ -309,6 +309,29 @@ fn list(v: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The record ids under `key`, whatever shape the model gave them: one string,
+/// several in one string, or a list.
+fn ids(v: &Value, key: &str) -> Vec<String> {
+    let values: &[Value] = match v.get(key) {
+        None => &[],
+        Some(Value::Arr(items)) => items,
+        Some(one) => std::slice::from_ref(one),
+    };
+    let mut found: Vec<String> = Vec::new();
+    for id in values
+        .iter()
+        .filter_map(Value::as_str)
+        .flat_map(|text| text.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|id| id.len() >= MIN_ID_PREFIX && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+    {
+        if !found.contains(&id) {
+            found.push(id);
+        }
+    }
+    found
+}
+
 /// `family/name`: lowercase letters, digits and `-`, one slash.
 fn valid_topic_key(key: &str) -> bool {
     let part = |p: &str| {
@@ -412,12 +435,8 @@ pub fn parse(reply: &str, want_summary: bool, events: usize) -> Result<Parsed, S
             learned: text(record, "learned"),
             keywords,
             topic_key,
-            updates: text(record, "updates")
-                .trim_start_matches('#')
-                .to_lowercase(),
-            supersedes: text(record, "supersedes")
-                .trim_start_matches('#')
-                .to_lowercase(),
+            updates: ids(record, "updates"),
+            supersedes: ids(record, "supersedes"),
             sources,
             until: valid_day(&text(record, "until")),
         });
@@ -525,15 +544,30 @@ mod tests {
         assert_eq!(
             (
                 parsed.drafts[2].topic_key.as_str(),
-                parsed.drafts[2].updates.as_str()
+                parsed.drafts[2].updates.as_slice()
             ),
-            ("", "ab12cd34")
+            ("", &["ab12cd34".to_string()][..])
         );
         let summary = parsed.summary.unwrap();
         assert!(
             summary.render().contains("## Goal\nMake the hook fast")
                 && summary.render().contains("- src/spool.rs")
         );
+    }
+
+    #[test]
+    fn ids_are_read_in_whatever_shape_they_come() {
+        for (given, wanted) in [
+            ("null", ""),
+            (r#""the first one""#, ""),
+            (r##""#AB12CD34""##, "ab12cd34"),
+            (r##"["#ab12cd34", "ef567890"]"##, "ab12cd34 ef567890"),
+            (r##""#ab12cd34, ef567890,ab12cd34""##, "ab12cd34 ef567890"),
+            (r#"[7, null, "ab12cd34"]"#, "ab12cd34"),
+        ] {
+            let record = json::parse(&format!(r#"{{"updates": {given}}}"#)).unwrap();
+            assert_eq!(ids(&record, "updates").join(" "), wanted, "{given}");
+        }
     }
 
     #[test]
