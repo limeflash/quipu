@@ -81,6 +81,8 @@ pub struct Parsed {
     pub summary: Option<Summary>,
     /// Records the model returned that did not pass validation.
     pub dropped: usize,
+    /// Fields `updates` and `supersedes` that say something but hold no id.
+    pub unread_links: usize,
     /// A summary was due and the reply had none.
     pub summary_missing: bool,
 }
@@ -332,6 +334,17 @@ fn ids(v: &Value, key: &str) -> Vec<String> {
     found
 }
 
+/// Whether a field is neither null nor empty.
+fn says_something(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Str(text) => !text.trim().is_empty(),
+        Value::Arr(items) => items.iter().any(says_something),
+        Value::Obj(members) => !members.is_empty(),
+        _ => true,
+    }
+}
+
 /// `family/name`: lowercase letters, digits and `-`, one slash.
 fn valid_topic_key(key: &str) -> bool {
     let part = |p: &str| {
@@ -424,6 +437,12 @@ pub fn parse(reply: &str, want_summary: bool, events: usize) -> Result<Parsed, S
             .unwrap_or_default();
         sources.sort_unstable();
         sources.dedup();
+        let (updates, supersedes) = (ids(record, "updates"), ids(record, "supersedes"));
+        for (key, found) in [("updates", &updates), ("supersedes", &supersedes)] {
+            if found.is_empty() && record.get(key).is_some_and(says_something) {
+                parsed.unread_links += 1;
+            }
+        }
         let mut keywords = list(record, "keywords");
         keywords.truncate(KEYWORDS_LIMIT);
         parsed.drafts.push(Draft {
@@ -435,8 +454,8 @@ pub fn parse(reply: &str, want_summary: bool, events: usize) -> Result<Parsed, S
             learned: text(record, "learned"),
             keywords,
             topic_key,
-            updates: ids(record, "updates"),
-            supersedes: ids(record, "supersedes"),
+            updates,
+            supersedes,
             sources,
             until: valid_day(&text(record, "until")),
         });
@@ -567,6 +586,29 @@ mod tests {
         ] {
             let record = json::parse(&format!(r#"{{"updates": {given}}}"#)).unwrap();
             assert_eq!(ids(&record, "updates").join(" "), wanted, "{given}");
+        }
+    }
+
+    #[test]
+    fn a_link_without_an_id_is_counted_and_an_empty_one_is_not() {
+        for (links, unread) in [
+            (r#""updates":null,"supersedes":"""#, 0),
+            (r#""updates":[],"supersedes":[null," "]"#, 0),
+            (r#""updates":"ab12cd34""#, 0),
+            (r#""updates":"the first one","supersedes":7"#, 2),
+            (
+                r#""updates":["the first one"],"supersedes":["ab12cd34"]"#,
+                1,
+            ),
+        ] {
+            let reply = format!(
+                r#"{{"records":[{{"kind":"config","title":"Port","what":"It is 6432.",{links}}}]}}"#
+            );
+            assert_eq!(
+                parse(&reply, false, 1).unwrap().unread_links,
+                unread,
+                "{links}"
+            );
         }
     }
 

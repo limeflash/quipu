@@ -184,7 +184,7 @@ Order (engram.md §2.2 "cleaning order", `capture.go:158-202`): cut `<private>` 
 
 One JSON object: `{records: [{kind, title, what, why?, where?, learned?, keywords[], topic_key?, updates?, supersedes?, sources[]}], summary?}`.
 
-Local validation, because models ignore schemas (engram.md §3.3–3.4): tolerant extraction of the outermost object; drop records with an unknown kind, empty title/what, or beyond the 8th (counted as `dropped`); `topic_key` only on evolving kinds, matching `family/name`, once per reply; `sources`, `updates` and `supersedes` that point at nothing are stripped; the last two are read as one id, a list or several ids in one string, `updates` taking the first id of a record that the draft may continue and `supersedes` at most three *(tune)*; an empty answer is a failure, never a success (lessons.md agentmemory row 2, claude-mem row 2). One repair round with the rejection reason, then the next backend.
+Local validation, because models ignore schemas (engram.md §3.3–3.4): tolerant extraction of the outermost object; drop records with an unknown kind, empty title/what, or beyond the 8th (counted as `dropped`); `topic_key` only on evolving kinds, matching `family/name`, once per reply; `sources`, `updates` and `supersedes` that point at nothing are stripped; the last two are read as one id, a list or several ids in one string, `updates` taking the first id of a record that the draft may continue and `supersedes` at most three *(tune)*; links that led nowhere are counted per reply as `lost_links` in the call log (§9.3): a field that says something but holds no id, an id of no record the draft may refer to, and an id in `updates` beside the one that was continued, unless that record was replaced; an empty answer is a failure, never a success (lessons.md agentmemory row 2, claude-mem row 2). One repair round with the rejection reason, then the next backend.
 
 ### 3.4 Merging instead of duplicating
 
@@ -614,7 +614,7 @@ The text of a failed call is cleaned before it is stored: the keys that call use
 
 ### 9.3 Accounting and health
 
-- One JSON line per call in `state/calls.jsonl`: time, backend, model, input and output tokens, records, dropped, attempts, ms, error class. Rotated by size.
+- One JSON line per call in `state/calls.jsonl`: time, backend, model, input and output tokens, records, dropped, attempts, ms, error class; `lost_links` when links of the reply led nowhere (§3.3). Rotated by size.
 - **A request to Claude Haiku 5.5 stays under 100,000 tokens.** Above that the whole request is billed at five times the rate, cache reads included (checked against the pricing page on 2026-11-23). Batches are bounded at 24,000 characters, about 20k tokens at worst, so this holds by construction; it must be kept as a checked limit if batch sizes ever become configurable.
 - Budgets: a sliding hourly cap per paid backend (the fork's 20/h) and a daily cap on calls per space. **Quota is the unit**, not tokens (lessons.md claude-mem row 5).
 - **Health = records written** (C4). `quipu status` shows records in the last 24 h, the failure streak, parked batches, blocked or retired backends, last sync. When unhealthy, one line of it is put into the session-start block, so a failure streak reaches the person within one session, not after four days.

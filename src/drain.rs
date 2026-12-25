@@ -622,6 +622,36 @@ fn replaces(version: &mut Version, outdated: impl IntoIterator<Item = u128>) {
     }
 }
 
+/// The record that an id in a reply names, of those the draft may refer to.
+fn listed<'a>(id: &str, mine: &'a [Version], related: &'a [Version]) -> Option<&'a Version> {
+    mine.iter()
+        .chain(related)
+        .find(|r| id_hex(r.id).starts_with(id))
+}
+
+/// How many ids in `updates` came to nothing beside the one that `version`
+/// continues: a record continues one, and may replace the others.
+fn beyond_the_first(
+    draft: &Draft,
+    version: &Version,
+    mine: &[Version],
+    related: &[Version],
+) -> usize {
+    let named = draft
+        .updates
+        .iter()
+        .filter_map(|id| listed(id, mine, related));
+    let (continued, others): (Vec<&Version>, Vec<&Version>) =
+        named.partition(|r| r.id == version.id);
+    if continued.is_empty() {
+        return 0;
+    }
+    others
+        .iter()
+        .filter(|r| !version.supersedes.contains(&r.id))
+        .count()
+}
+
 impl Session<'_> {
     fn next_hlc(&mut self, index: &Index) -> u64 {
         self.hlc = index.next_hlc(self.opts.now * 1000, None).max(self.hlc + 1);
@@ -694,9 +724,7 @@ impl Session<'_> {
         let about_user = USER_KINDS.contains(&draft.kind.as_str());
         let outside = self.outside;
         let shown = |id: &String| {
-            mine.iter()
-                .chain(related)
-                .find(|r| id_hex(r.id).starts_with(id.as_str()))
+            listed(id, mine, related)
                 .filter(|r| about_user || !USER_KINDS.contains(&r.kind.as_str()))
                 .filter(|r| !outside || r.origin != BY_HAND)
         };
@@ -1055,7 +1083,14 @@ impl Session<'_> {
         let outdated = parsed.drafts.iter().flat_map(|d| d.supersedes.clone());
         self.outdated = outdated.collect();
         let mut dropped = parsed.dropped;
+        let mut lost_links = parsed.unread_links;
         for mut draft in parsed.drafts {
+            lost_links += draft
+                .updates
+                .iter()
+                .chain(&draft.supersedes)
+                .filter(|id| listed(id, &mine, &related).is_none())
+                .count();
             // Redacted again: capture redacts what it sees, but a model can
             // spell out a secret the rules missed in its raw form, and a
             // record is read back into every later session.
@@ -1148,6 +1183,7 @@ impl Session<'_> {
                 dropped += 1;
                 continue;
             };
+            lost_links += beyond_the_first(&draft, &version, &mine, &related);
             // Two drafts of one reply that name the same record: the later
             // one is the fuller state. It replaces what either did.
             if let Some(at) = versions.iter().position(|v: &Version| v.id == version.id) {
@@ -1205,6 +1241,7 @@ impl Session<'_> {
         self.count(&call);
         self.report.records += versions.len();
         self.report.dropped += dropped;
+        call.lost_links = lost_links;
         self.log_call(project, &call, versions.len(), dropped, None);
         if self.opts.dry_run {
             self.report.preview.append(&mut versions);
@@ -1341,6 +1378,9 @@ impl Session<'_> {
         ];
         if let Some(error) = error {
             members.push(("error".to_string(), Value::Str(error.to_string())));
+        }
+        if call.lost_links > 0 {
+            members.push(("lost_links".to_string(), Value::Num(call.lost_links as f64)));
         }
         if !call.note.is_empty() {
             members.push(("note".to_string(), Value::Str(call.note.clone())));
@@ -3543,6 +3583,8 @@ mod tests {
                 ..Version::default()
             })
             .collect();
+        // The links that led nowhere, as the last run logged them.
+        let lost = std::cell::Cell::new(None);
         let run = |outside: bool, kind: &str, links: &str| {
             let space = temp_space();
             log::append(&space, 7, &seeds).unwrap();
@@ -3565,6 +3607,9 @@ mod tests {
             // The check is made of what is said about the user only.
             let said = Ok(r#"{"said": true, "lasting": true}"#);
             drain(&opts(&space, false), &chain(&space, vec![Ok(&reply), said])).unwrap();
+            let calls = fs::read_to_string(space.join(CALLS_FILE)).unwrap();
+            let mut calls = calls.lines().map(|line| json::parse(line).unwrap());
+            lost.set(calls.find_map(|call| call.num_at("lost_links")));
             let record = Index::open(&space)
                 .unwrap()
                 .by_session("s1")
@@ -3582,10 +3627,18 @@ mod tests {
         let several = r##""updates":["ffffffff","abcd1231","#abcd1230"],"supersedes":null"##;
         let record = run(false, "decision", several);
         assert_eq!((record.id, record.supersedes), (seeds[0].id, vec![]));
+        assert_eq!(lost.get(), Some(2));
 
         let four = r#""updates":null,"supersedes":"abcd1231, abcd1232, abcd1233, abcd1234""#;
         let record = run(false, "decision", four);
         assert_eq!(record.supersedes, ids(&[1, 2, 3]), "at most three");
+        assert_eq!(lost.get(), None, "written only when it is not zero");
+        run(
+            false,
+            "decision",
+            r#""updates":"that one","supersedes":"beef5678""#,
+        );
+        assert_eq!(lost.get(), Some(2));
 
         let links = r#""updates":"abcd1236","supersedes":["abcd1235","abcd1236","abcd1231"]"#;
         let record = run(false, "decision", links);
@@ -3606,6 +3659,7 @@ mod tests {
         let both = r#""updates":"abcd1237, abcd1238""#;
         let changed = run(false, "preference", both);
         assert_eq!((changed.id, changed.supersedes), (seeds[8].id, ids(&[7])));
+        assert_eq!(lost.get(), None, "the other one was replaced");
         assert!(run(true, "preference", both).supersedes.is_empty());
         // A record of the project stays there.
         let record = run(false, "preference", r#""updates":"abcd1230""#);

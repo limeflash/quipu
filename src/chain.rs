@@ -147,6 +147,9 @@ pub struct Call {
     /// was sent back for repair (a repair costs the whole prompt again), or
     /// what the caller let pass.
     pub note: String,
+    /// Links to other records in the reply that led nowhere, as the caller
+    /// counted them.
+    pub lost_links: usize,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -458,7 +461,7 @@ impl Chain {
                     output_tokens: reply.output_tokens,
                     attempts: 1,
                     ms: started.elapsed().as_millis() as u64,
-                    note: String::new(),
+                    ..Call::default()
                 }),
             Err(failure) => {
                 if failure.class == Class::Auth {
