@@ -644,7 +644,7 @@ The text of a failed call is cleaned before it is stored: the keys that call use
 - **No write tool in v1 — decision.** **Source:** the owner's current setup deliberately exposes none; the fork removed `mem_save` and every record there is captured (engram.md §6.1). The data model keeps `origin=agent` (imports use it) and the redactor covers that door, so a write tool can be added as a measured experiment (engram.md §9.3 q3): does it raise recall, at what noise.
 - **Rejected:** engram's 25-tool surface, save nudges, PreToolUse guards that block on failure (engram.md §6.1–6.2, §9.2.5).
 
-**Built (2026-11-23):** `quipu mcp` (`src/mcp.rs`) with `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`. Search defaults to the project of the directory the agent started in. A replaced record is marked out of date and its replacement is listed before it. While it runs, the server drains the spool and tidies the index once a minute.
+**Built (2026-11-23):** `quipu mcp` (`src/mcp.rs`) with `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`. Search defaults to the project of the directory the agent started in. A replaced record is marked out of date and its replacement is listed before it. Its instructions tell the agent which language the records are written in, as set for the space, so that it searches with words of that language. While it runs, the server drains the spool and tidies the index once a minute.
 
 ### 10.2 CLI
 

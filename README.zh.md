@@ -116,7 +116,7 @@
 - **保留历史，而不是覆盖。** 记录有版本：`quipu history` 列出所有版本，`quipu restore` 恢复某个版本，`quipu forget` 把一条记录从所有设备上的所有回答中移除。
 - **工作与个人从构造上就是分开的。** 一个*空间*拥有自己独立的目录、密钥、存储和模型链。一个进程只会打开一个空间，每条命令都必须带 `--space`，没有默认值。拒绝列表（`deny_remotes`、`deny_paths`）会在写盘之前丢弃那些不该出现在这里的仓库的事件。
 - **记忆核心零 crate。** 存储、索引、全文搜索、JSON、MCP 服务器，以及页面背后的 HTTP 服务器，全都基于 `std` 在本项目中实现。HTTPS 通过系统的 `curl` 完成。
-- **不自己写密码学。** 加密和密钥存储都交给操作系统：macOS 上是 CommonCrypto 和钥匙串，Windows 上是 BCrypt (CNG) 和 DPAPI，通过 `extern` 调用。
+- **不自己写密码学。** 加密交给操作系统：macOS 上是 CommonCrypto，Windows 上是 BCrypt (CNG)，通过 `extern` 调用。密钥是空间文件夹里的一个私有文件 `sync.key`。备份就是 `~/.quipu` 文件夹的一份副本，密钥也在其中。
 - **macOS 和 Windows 同等重要。** 只在其中一个系统上通过的测试，就是缺陷。
 
 “零 crate”唯一的例外是网页本身：`ui/` 是一个独立的包（Leptos，编译为 WebAssembly），记忆的二进制文件既不链接它，也不依赖它。详见 [DEPENDENCIES.md](DEPENDENCIES.md)。
