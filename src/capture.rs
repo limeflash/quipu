@@ -130,6 +130,18 @@ impl Event {
         json::to_string(&Value::Obj(members))
     }
 
+    /// The name of the tag that the person's prompt begins with, if it has a
+    /// hyphen: a program may have written it, in a form not listed yet in
+    /// [`PROGRAM_OPENINGS`].
+    pub fn unknown_opening(&self) -> Option<&str> {
+        let end = self.input.find(|c: char| c == '>' || c.is_whitespace())?;
+        let name = self.input[..end].strip_prefix('<')?;
+        let typed = self.kind == Kind::Prompt && !self.program && self.agent == "claude";
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        let tag = name.len() <= 40 && name.bytes().all(plain) && name.find('-') > Some(0);
+        (typed && tag).then_some(name)
+    }
+
     /// Whether `text` is an event written by a newer version of this
     /// program. A reader that has not been restarted since an update must
     /// leave such a file for the new one, not set it aside as rubbish.

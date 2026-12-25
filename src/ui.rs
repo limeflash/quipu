@@ -605,6 +605,9 @@ impl Server {
             );
         }
 
+        if let Some(line) = day.unknown_openings() {
+            problem(line, None);
+        }
         let unfinished = crate::hook::closed(&self.dir)
             .iter()
             .filter(|c| c.why == crate::hook::Why::Unfinished)

@@ -544,6 +544,9 @@ pub fn status(args: &[String]) -> i32 {
         "compression, last 24 h: {} record(s) from {} call(s), {} input tokens ({} from cache), {} failed round(s)",
         day.records, day.calls, day.input_tokens, day.cached_tokens, day.failed
     );
+    if let Some(line) = day.unknown_openings() {
+        println!("prompts: {line}");
+    }
     if let Some(judge) = &health.judge {
         println!(
             "second opinion: {} — {} record(s) judged in the last 24 h, {} doubted",

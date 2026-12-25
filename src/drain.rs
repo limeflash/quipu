@@ -1670,6 +1670,15 @@ impl Session<'_> {
             }
         }
         done(&events.iter().collect::<Vec<_>>(), !goes_on);
+        // Once for each prompt: only now does it leave the queue.
+        let left = if goes_on || dry_run { &[] } else { &events[..] };
+        for name in left.iter().filter_map(|e| e.unknown_opening()) {
+            let text = |key: &str, value: &str| (key.to_string(), Value::Str(value.to_string()));
+            self.append_call_line(&Value::Obj(vec![
+                text("at", &time::iso_utc(self.opts.now)),
+                text("unknown_opening", name),
+            ]));
+        }
         Ok(())
     }
 
@@ -2349,6 +2358,21 @@ pub struct Calls {
     /// Records a second opinion was had on, and how many it doubted.
     pub judged: u64,
     pub doubted: u64,
+    /// See [`capture::Event::unknown_opening`]: each name and its prompts.
+    openings: BTreeMap<String, u64>,
+}
+
+impl Calls {
+    pub fn unknown_openings(&self) -> Option<String> {
+        let names: Vec<String> = self.openings.keys().map(|n| format!("<{n}>")).collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "{} prompt(s) of the last 24 h began with {} and were taken for your words, but a program may have written them.",
+                self.openings.values().sum::<u64>(),
+                names.join(", ")
+            )
+        })
+    }
 }
 
 /// The real (not dry-run) calls logged at or after `since`, an ISO time.
@@ -2371,6 +2395,8 @@ pub fn calls_since(space_dir: &Path, since: &str) -> Calls {
         if v.get("second_opinion").is_some() {
             total.judged += num("judged");
             total.doubted += num("doubted");
+        } else if let Some(name) = v.str_at("unknown_opening") {
+            *total.openings.entry(name.to_string()).or_default() += 1;
         } else if v.get("user_check").is_some() {
             continue;
         } else if v.get("error").is_some() {
@@ -4067,6 +4093,30 @@ mod tests {
         assert!(heard[0].contains("--- error\nnot found in file"));
         assert!(heard[0].contains("Edit /nowhere/a.rs>"));
         assert!(heard[0].contains("- /nowhere/b.rs (failed)\n"));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_prompt_that_opens_like_an_unknown_program_is_counted_once() {
+        let space = temp_space();
+        let run = || drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        handed(&space, 1, "<new-message from=\"a\">the port is 6432");
+        for n in 2..42 {
+            spool(&space, n, "s1", "event", "Edit", "/nowhere/a.rs", "- a", "");
+        }
+        // The turn goes on: the prompt is read now and again at its end.
+        assert_eq!(run().calls, 1);
+        assert!(calls_since(&space, "1970").unknown_openings().is_none());
+        let known = ["<task-notification>ok", "<b>why</b>", "<-- this", "a <b-c>"];
+        for (n, text) in known.iter().enumerate() {
+            handed(&space, 50 + n, text);
+        }
+        spool(&space, 60, "s1", "turn_end", "", "", "", "Done.");
+        run();
+        let day = calls_since(&space, "1970");
+        assert_eq!(day.calls, 2, "the line is no call");
+        let said = day.unknown_openings().unwrap();
+        assert!(said.starts_with("1 prompt(s)") && said.contains("<new-message>"));
         fs::remove_dir_all(&space).unwrap();
     }
 
