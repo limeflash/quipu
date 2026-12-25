@@ -25,7 +25,7 @@ export default Plugin.define({
     try {
       iterator = ctx.event.subscribe({ types: [
         "session.created", "session.inbox.enqueued", "session.tool.input.started",
-        "session.tool.called", "session.tool.success", "session.text.ended",
+        "session.tool.called", "session.tool.success", "session.tool.failed", "session.text.ended",
         "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
       ] })[Symbol.asyncIterator]();
       (async () => {
@@ -41,14 +41,19 @@ export default Plugin.define({
               if (!id) continue;
               let session = sessions.get(id);
               if (!session) {
-                session = { cwd: "", text: "", calls: new Map() };
+                session = { cwd: "", helper: false, text: "", calls: new Map() };
                 sessions.set(id, session);
               }
-              if (event.type === "session.created") session.cwd = data.location?.directory ?? "";
+              if (event.type === "session.created") {
+                session.cwd = data.location?.directory ?? "";
+                // Only a helper's session is created with a parent; a fork the
+                // person makes comes as session.forked and stays theirs.
+                session.helper = Boolean(data.parentID);
+              }
               const base = { session_id: id, cwd: event.location?.directory ?? session.cwd ?? "" };
               switch (event.type) {
                 case "session.inbox.enqueued":
-                  if (data.item?.type === "user") send({ hook_event_name: "UserPromptSubmit", ...base, prompt: data.item.payload?.text ?? "" });
+                  if (data.item?.type === "user") send({ hook_event_name: "UserPromptSubmit", ...base, prompt: data.item.payload?.text ?? "", by_program: session.helper });
                   break;
                 case "session.tool.input.started":
                   session.calls.set(data.id, { name: data.name });
@@ -75,6 +80,17 @@ export default Plugin.define({
                     }
                   } else if (call?.name) {
                     send({ hook_event_name: "PostToolUse", ...base, tool_name: call.name, tool_input: call.input ?? {}, tool_response: response });
+                  }
+                  break;
+                }
+                case "session.tool.failed": {
+                  const call = session.calls.get(data.id);
+                  session.calls.delete(data.id);
+                  // Without an input the call was never made. A command that
+                  // exits with an error comes as a success, with its output.
+                  const cancelled = ["aborted", "permission.rejected"].includes(data.error?.type);
+                  if (call?.name && call.input && !cancelled) {
+                    send({ hook_event_name: "PostToolUseFailure", ...base, tool_name: call.name, tool_input: call.input, error: data.error?.message ?? "" });
                   }
                   break;
                 }

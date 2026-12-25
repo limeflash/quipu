@@ -79,7 +79,8 @@ pub struct Event {
     /// Its command reaches outside this machine, by all of its text: what is
     /// kept of a long one may not show it.
     pub outside: bool,
-    /// A prompt that a program wrote, not the person (see [`by_program`]).
+    /// A prompt that a program wrote, not the person (see [`by_program`];
+    /// OpenCode's plugin says it).
     /// A field and not a kind: a reader that does not know it still takes
     /// the event.
     pub program: bool,
@@ -278,6 +279,10 @@ pub fn read_payload(
                 prompt = without_notes(prompt);
                 event.program = by_program(prompt);
             }
+            // The plugin knows whether the session is a helper's.
+            if agent == "opencode" {
+                event.program = payload.get("by_program") == Some(&Value::Bool(true));
+            }
             event.kind = Kind::Prompt;
             event.input = clean(prompt, PROMPT_LIMIT);
         }
@@ -301,17 +306,14 @@ pub fn read_payload(
         "StopFailure" | "Interrupt" => {
             event.kind = Kind::TurnEnd;
         }
-        "PostToolUse" => {
+        // A failed call is reported by the second and not by the first.
+        name @ ("PostToolUse" | "PostToolUseFailure") => {
+            event.failed = name == "PostToolUseFailure";
             if agent == "opencode" {
                 tool_event(&mut event, &mut raw, &normalize_opencode(payload)?)?;
             } else {
                 tool_event(&mut event, &mut raw, payload)?;
             }
-        }
-        // Claude Code reports a failed call here and not in `PostToolUse`.
-        "PostToolUseFailure" => {
-            event.failed = true;
-            tool_event(&mut event, &mut raw, payload)?;
         }
         _ => return None,
     }
@@ -479,6 +481,10 @@ fn normalize_opencode(payload: &Value) -> Option<Value> {
         (
             "tool_response".into(),
             payload.get("tool_response").cloned().unwrap_or(Value::Null),
+        ),
+        (
+            "error".into(),
+            payload.get("error").cloned().unwrap_or(Value::Null),
         ),
     ]))
 }
@@ -1100,6 +1106,50 @@ mod tests {
         }
         // The openings are Claude Code's; elsewhere they are only text.
         assert!(!handed("codex", "<task-notification>done").1);
+    }
+
+    #[test]
+    fn opencode_says_which_prompts_are_orders_to_a_helper() {
+        let program = |agent: &str, mark: &str| {
+            let payload = format!(
+                r#"{{"session_id":"s","cwd":"/r","hook_event_name":"UserPromptSubmit","prompt":"find the slow test"{mark}}}"#
+            );
+            from_payload(agent, &json::parse(&payload).unwrap(), &[], 5)
+                .unwrap()
+                .program
+        };
+        assert!(program("opencode", r#","by_program":true"#));
+        assert!(!program("opencode", r#","by_program":false"#));
+        // An older plugin does not say.
+        assert!(!program("opencode", ""));
+        assert!(!program("codex", r#","by_program":true"#));
+    }
+
+    #[test]
+    fn a_failed_call_of_opencode_is_read_like_a_successful_one() {
+        let failed = |tool: &str, input: &str| {
+            let payload = format!(
+                r#"{{"session_id":"s","cwd":"/r","hook_event_name":"PostToolUseFailure","tool_name":"{tool}","tool_input":{input},"error":"not found: DB_PASSWORD=mN8vBq2LxZ7w"}}"#
+            );
+            from_payload("opencode", &json::parse(&payload).unwrap(), &[], 5)
+        };
+        let edit = |file: &str| {
+            let input = format!(r#"{{"path":"{file}","oldString":"before","newString":"after"}}"#);
+            failed("edit", &input).unwrap()
+        };
+        let e = edit("/r/a.rs");
+        assert_eq!(
+            (e.kind, e.failed, e.tool.as_str(), e.target.as_str()),
+            (Kind::Change, true, "Edit", "/r/a.rs")
+        );
+        assert!(e.input.contains("before") && e.output.starts_with("not found"));
+        assert!(!e.output.contains("mN8vBq2LxZ7w"), "{}", e.output);
+        let secret = edit("/r/.env");
+        assert_eq!(
+            (secret.input.as_str(), secret.output.as_str()),
+            (WITHHELD, "")
+        );
+        assert!(failed("quipu_mem_search", "{}").is_none());
     }
 
     #[test]
