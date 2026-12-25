@@ -1145,15 +1145,12 @@ pub fn setup(args: &[String]) -> i32 {
         "1. Claude Code — add to the \"hooks\" object of its settings.json (~/.claude/settings.json, or the settings of the instance this space belongs to):\n"
     );
     println!("{{\n  \"hooks\": {{");
-    println!(
-        "{},",
-        hook(
-            "PostToolUse",
-            "^(Edit|MultiEdit|Write|NotebookEdit|Bash|PowerShell|Read|NotebookRead|Grep|Glob|LS|WebFetch|WebSearch|mcp__.+)$",
-            "hook claude",
-            false
-        )
-    );
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        println!(
+            "{},",
+            hook(event, crate::agents::TOOLS, "hook claude", false)
+        );
+    }
     println!("{},", hook("UserPromptSubmit", "", "hook claude", false));
     println!("{},", hook("Stop", "", "hook claude", false));
     // Other ways a turn ends: an API error, Esc (Claude Code 2.1 and later).

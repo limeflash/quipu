@@ -33,7 +33,7 @@ pub enum Kind {
     Change,
     /// A tool call that only read: its target is kept, its content is not.
     Touch,
-    /// What the user wrote.
+    /// What was handed to the agent as a prompt (see [`Event::program`]).
     Prompt,
     /// The agent's turn ended; carries its final message.
     TurnEnd,
@@ -79,6 +79,13 @@ pub struct Event {
     /// Its command reaches outside this machine, by all of its text: what is
     /// kept of a long one may not show it.
     pub outside: bool,
+    /// A prompt that a program wrote, not the person (see [`by_program`]).
+    /// A field and not a kind: a reader that does not know it still takes
+    /// the event.
+    pub program: bool,
+    /// A tool call that failed: `input` is what was tried, not what was
+    /// done, and `output` is the error.
+    pub failed: bool,
     /// Unix seconds.
     pub at: u64,
 }
@@ -107,6 +114,12 @@ impl Event {
         }
         if self.outside {
             members.push(("outside".to_string(), Value::Bool(true)));
+        }
+        if self.program {
+            members.push(("program".to_string(), Value::Bool(true)));
+        }
+        if self.failed {
+            members.push(("failed".to_string(), Value::Bool(true)));
         }
         members.push(("at".to_string(), Value::Str(crate::time::iso_utc(self.at))));
         json::to_string(&Value::Obj(members))
@@ -139,10 +152,42 @@ impl Event {
             input: field("input"),
             output: field("output"),
             outside: v.get("outside") == Some(&Value::Bool(true)),
+            program: v.get("program") == Some(&Value::Bool(true)),
+            failed: v.get("failed") == Some(&Value::Bool(true)),
             at: crate::time::parse_iso_utc(v.str_at("at")?)?,
         };
         (!event.session.is_empty()).then_some(event)
     }
+}
+
+/// How the prompts begin that Claude Code hands to the agent by itself: the
+/// reports of helper agents and commands, messages of other sessions.
+const PROGRAM_OPENINGS: &[&str] = &[
+    "<task-notification>",
+    "<agent-message",
+    "<cross-session-message",
+    "Another Claude session sent a message:",
+    "<bash-input>",
+];
+
+/// Whether a prompt of Claude Code was written by a program. Its payload
+/// does not say who wrote it, so the text's opening tells.
+fn by_program(prompt: &str) -> bool {
+    PROGRAM_OPENINGS.iter().any(|p| prompt.starts_with(p))
+}
+
+/// A prompt of Claude Code without the notes that the program it runs in
+/// (the desktop app, the SDK) puts in front of the person's words.
+pub fn without_notes(prompt: &str) -> &str {
+    let mut rest = prompt.trim_start();
+    // A program closes its notes: an opening that nothing closes was typed.
+    while let Some((_, after)) = rest
+        .strip_prefix("<system-reminder>")
+        .and_then(|note| note.split_once("</system-reminder>"))
+    {
+        rest = after.trim_start();
+    }
+    rest
 }
 
 /// The payload's own words, as the fences look at them: before `clean` cuts
@@ -157,14 +202,17 @@ pub struct Raw {
     pub command: String,
     /// Other arguments, as text.
     pub text: String,
+    /// A prompt with the notes in front of it: the answer may be about a
+    /// file that only a note names.
+    pub prompt: String,
 }
 
 /// One payload, read.
 pub struct Captured {
     pub event: Event,
     pub raw: Raw,
-    /// About the memory's own files: never written. The caller still learns
-    /// what else the call touched.
+    /// About the memory's own files, or a prompt of notes alone: never
+    /// written. The caller still learns what else the call touched.
     pub private: bool,
 }
 
@@ -221,9 +269,14 @@ pub fn read_payload(
     };
     match payload.str_at("hook_event_name")? {
         "UserPromptSubmit" => {
-            let prompt = payload.str_at("prompt")?;
+            let mut prompt = payload.str_at("prompt")?;
             if prompt.trim().is_empty() {
                 return None;
+            }
+            raw.prompt = prompt.to_string();
+            if agent == "claude" {
+                prompt = without_notes(prompt);
+                event.program = by_program(prompt);
             }
             event.kind = Kind::Prompt;
             event.input = clean(prompt, PROMPT_LIMIT);
@@ -255,9 +308,15 @@ pub fn read_payload(
                 tool_event(&mut event, &mut raw, payload)?;
             }
         }
+        // Claude Code reports a failed call here and not in `PostToolUse`.
+        "PostToolUseFailure" => {
+            event.failed = true;
+            tool_event(&mut event, &mut raw, payload)?;
+        }
         _ => return None,
     }
-    let private = touches_private(&event, &raw, private_roots);
+    let private = touches_private(&event, &raw, private_roots)
+        || (event.kind == Kind::Prompt && event.input.is_empty());
     // After the checks that need the paths as they were. A file name can
     // hold a secret and a patch header can be made to; nothing else in the
     // event reaches the disk unredacted or unbounded either.
@@ -503,7 +562,12 @@ fn tool_event(event: &mut Event, raw: &mut Raw, payload: &Value) -> Option<()> {
     let tool = payload.str_at("tool_name")?;
     let empty = Value::Null;
     let input = payload.get("tool_input").unwrap_or(&empty);
-    let response = payload.get("tool_response").unwrap_or(&empty);
+    let response = if event.failed {
+        payload.get("error")
+    } else {
+        payload.get("tool_response")
+    }
+    .unwrap_or(&empty);
     let arg = |key: &str| input.str_at(key).unwrap_or("");
     event.tool = tool.to_string();
 
@@ -641,6 +705,10 @@ fn tool_event(event: &mut Event, raw: &mut Raw, payload: &Value) -> Option<()> {
     } else {
         clean(&content, CONTENT_LIMIT)
     };
+    // The error of a file tool may quote the file.
+    if event.failed && !sensitive {
+        event.output = clean(&text_of(response), CONTENT_LIMIT);
+    }
     Some(())
 }
 
@@ -689,7 +757,7 @@ fn patch_paths(patch: &str, cwd: &str) -> Vec<String> {
 
 /// Flattens a tool response into text: plain strings, `stdout`/`stderr`
 /// objects, and lists of content blocks.
-fn text_of(value: &Value) -> String {
+pub(crate) fn text_of(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::Str(s) => s.clone(),
@@ -1006,11 +1074,110 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_says_whether_a_program_wrote_it() {
+        let handed = |agent: &str, prompt: &str| {
+            let payload = format!(
+                r#"{{"session_id":"s","cwd":"/r","hook_event_name":"UserPromptSubmit","prompt":"{prompt}"}}"#
+            );
+            let e = from_payload(agent, &json::parse(&payload).unwrap(), &[], 5).unwrap();
+            assert_eq!(Event::from_json(&e.to_json()).as_ref(), Some(&e));
+            (e.kind, e.program, e.to_json().contains("\"program\""))
+        };
+        for text in [
+            "<task-notification>done",
+            "\\n<agent-message from='a'>done",
+            "<cross-session-message>hi",
+            "Another Claude session sent a message: hi",
+            "<bash-input>ls",
+            "<system-reminder>a file changed</system-reminder>\\n<task-notification>done",
+        ] {
+            assert_eq!(handed("claude", text), (Kind::Prompt, true, true), "{text}");
+        }
+        for text in ["<b> is not closed", "what is a <task-notification>?"] {
+            assert_eq!(
+                handed("claude", text),
+                (Kind::Prompt, false, false),
+                "{text}"
+            );
+        }
+        // The openings are Claude Code's; elsewhere they are only text.
+        assert!(!handed("codex", "<task-notification>done").1);
+    }
+
+    #[test]
+    fn notes_in_front_of_a_prompt_are_not_the_persons_words() {
+        let note = format!(
+            "<system-reminder>\n{}\n</system-reminder>",
+            "x".repeat(3000)
+        );
+        let words = "keep the old format, too. ".repeat(60);
+        for (prompt, words) in [
+            // The limit is on the words, not on what stands before them.
+            (format!("{note}\n\n{note}\n{words}"), words.as_str()),
+            (
+                "why is <system-reminder>a</system-reminder> here?".to_string(),
+                "why is <system-reminder>a</system-reminder> here?",
+            ),
+            // A picture without a word.
+            (note.clone(), ""),
+            (
+                format!("{note}\n<system-reminder> tags end up in my exports"),
+                "<system-reminder> tags end up in my exports",
+            ),
+        ] {
+            let payload = Value::Obj(
+                [
+                    ("session_id", "s"),
+                    ("hook_event_name", "UserPromptSubmit"),
+                    ("prompt", &prompt),
+                ]
+                .map(|(k, v)| (k.to_string(), Value::Str(v.to_string())))
+                .to_vec(),
+            );
+            let event = from_payload("claude", &payload, &[], 5);
+            assert_eq!(event.map_or(String::new(), |e| e.input), words);
+        }
+    }
+
+    #[test]
     fn write_command_keeps_output() {
         let e = event(r#"{"session_id":"s","cwd":"/r","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cargo test"},"tool_response":{"stdout":"ok","stderr":"warn"}}"#).unwrap();
         assert_eq!(
             (e.kind, e.input.as_str(), e.output.as_str()),
             (Kind::Change, "cargo test", "ok\nwarn")
+        );
+    }
+
+    #[test]
+    fn a_failed_call_keeps_its_error_and_says_that_it_failed() {
+        let failed = |tool: &str, input: &str| {
+            event(&format!(
+                r#"{{"session_id":"s","cwd":"/r","hook_event_name":"PostToolUseFailure","tool_name":"{tool}","tool_input":{input},"error":"Exit code 1: DB_PASSWORD=mN8vBq2LxZ7w"}}"#
+            ))
+            .unwrap()
+        };
+        let e = failed("Bash", r#"{"command":"npm test"}"#);
+        assert_eq!((e.kind, e.failed), (Kind::Change, true));
+        assert!(e.output.starts_with("Exit code 1"), "{}", e.output);
+        assert!(!e.output.contains("mN8vBq2LxZ7w"), "{}", e.output);
+        assert_eq!(Event::from_json(&e.to_json()), Some(e));
+
+        let edit = |file: &str| {
+            let input = format!(r#"{{"file_path":"{file}","old_string":"a","new_string":"b"}}"#);
+            failed("Edit", &input)
+        };
+        assert!(edit("/r/a.rs").failed && edit("/r/a.rs").output.starts_with("Exit code 1"));
+        // The error is withheld with the content.
+        let secret = edit("/r/.env");
+        assert_eq!(
+            (secret.failed, secret.input.as_str(), secret.output.as_str()),
+            (true, WITHHELD, "")
+        );
+        // Of a read only the target is kept, as ever.
+        let read = failed("Read", r#"{"file_path":"/r/a.rs"}"#);
+        assert_eq!(
+            (read.kind, read.failed, read.output.as_str()),
+            (Kind::Touch, true, "")
         );
     }
 

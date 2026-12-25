@@ -730,7 +730,9 @@ fn reaches(
     named.push(cwd.to_path_buf(), false);
     named.path(cwd, &event.target);
     named.call(cwd, raw);
-    // What is recorded is looked at too: a prompt, the text of an edit.
+    named.text(cwd, &raw.prompt, false);
+    named.handed(cwd, &raw.prompt);
+    // What is recorded is looked at too: the text of an edit.
     named.text(cwd, &event.input, false);
     named.text(cwd, &event.target, false);
     if named.overflow {
@@ -1125,6 +1127,41 @@ fn starts_comment(before: Option<char>) -> bool {
 
 /// After these, a quoted text is a script of its own.
 const SCRIPT_FLAGS: &[&str] = &["-c", "-lc", "-ic", "-command", "/c", "/k"];
+
+/// Places where a name handed over in a prompt may end that are tried.
+const MAX_NAME_ENDS: usize = 8;
+
+/// The names that an `@` may hand over, of the line behind it. Where one ends
+/// is not told (`@plan.md, please`, `@plan.mdを`), so every place is tried.
+/// None ends inside its quotes, in a pattern (`@acme/*`, `@acme/{ui,api}`) or
+/// in a setting (`@acme:registry=`).
+fn handed_names(line: &str) -> Vec<String> {
+    if let Some(quoted) = line.strip_prefix('"') {
+        return quoted.split('"').take(1).map(str::to_string).collect();
+    }
+    let ends = |&(at, c): &(usize, char)| {
+        let before = line[..at].chars().next_back();
+        match c {
+            '/' | '\\' | '.' | '_' | '-' => false,
+            '*' | '{' | '[' | '(' | '<' | '$' => before != Some('/'),
+            ':' => !line[at + 1..].starts_with(char::is_alphabetic),
+            _ if c.is_whitespace() => before != Some('\\'),
+            _ if c.is_alphanumeric() => {
+                !c.is_ascii() && before.is_some_and(|b| b.is_ascii_alphanumeric())
+            }
+            _ => true,
+        }
+    };
+    line.char_indices()
+        .filter(ends)
+        .map(|(at, _)| at)
+        .take(MAX_NAME_ENDS)
+        .chain([line.len()])
+        .map(|end| line[..end].trim_end_matches(['.', '/', '\\']))
+        .filter(|name| name.starts_with(|c: char| !c.is_whitespace()))
+        .map(|name| name.replace("\\ ", " "))
+        .collect()
+}
 
 /// The bodies of the here-documents of a command that are text to it, not a
 /// script: `cat > notes.md <<'EOF'`, but not `bash <<EOF`. Found by their
@@ -1619,6 +1656,31 @@ impl Named {
         self.text(cwd, &raw.text, false);
     }
 
+    /// What a prompt hands to the agent, which no call tells of: `@file`,
+    /// `@"a file"`, `@a\ file`, `[@file#L1-3]`. A name that is not there hands
+    /// over nothing: a package (`@acme/ui`), a person. Nor does an address
+    /// (`me@corp`, `https://a.test/@corp`).
+    fn handed(&mut self, cwd: &Path, prompt: &str) {
+        for (n, (at, _)) in prompt.match_indices('@').enumerate() {
+            self.overflow |= n % 256 == 255 && self.started.elapsed() > self.limits.time;
+            let in_address = |c: char| c.is_ascii_alphanumeric() || c == '/';
+            if self.overflow || prompt[..at].ends_with(in_address) {
+                continue;
+            }
+            // Cut first: a prompt may be one long line full of them.
+            let rest = &prompt[at + 1..];
+            let rest = &rest[..rest.floor_char_boundary(1024)];
+            let names = handed_names(rest.lines().next().unwrap_or(""));
+            for path in names.iter().flat_map(|name| spelled_out(name)) {
+                let path = cwd.join(path);
+                // Another machine is not asked here: see `Fence::elsewhere`.
+                if project::on_network(&path) || path.exists() {
+                    self.push(path, false);
+                }
+            }
+        }
+    }
+
     /// The paths in a command or a text. `shell` also reads it as a shell
     /// would, and lets patterns be patterns.
     fn text(&mut self, cwd: &Path, text: &str, shell: bool) {
@@ -1723,6 +1785,91 @@ mod tests {
         ]);
         let got = capture::read_payload("claude", &payload, &[], 0).unwrap();
         is_denied(&got.event, &got.raw, deny, paths, space)
+    }
+
+    #[test]
+    fn a_prompt_is_judged_whole_with_the_notes_in_front_of_it() {
+        let base = crate::newfile::scratch("fence-prompt");
+        let refused = [
+            "corp",
+            "old work",
+            "Документы/Корп",
+            "株式会社アクメ資料集",
+            "Old Work (2024), plans and notes",
+        ]
+        .map(|name| base.join(name));
+        for folder in refused.iter().chain([&base.join("corp notes")]) {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("plan.md"), "").unwrap();
+        }
+        let plan = refused[0].join("plan.md");
+        let paths = refused.map(|p| p.to_string_lossy().into_owned());
+        let denied = |prompt: String| {
+            let payload = [
+                ("session_id", format!("s{:x}", crate::time::random_u64())),
+                ("cwd", base.to_string_lossy().into_owned()),
+                ("hook_event_name", "UserPromptSubmit".to_string()),
+                ("prompt", prompt),
+            ]
+            .map(|(k, v)| (k.to_string(), json::Value::Str(v)))
+            .to_vec();
+            let payload = json::Value::Obj(payload);
+            let got = capture::read_payload("claude", &payload, &[], 0).unwrap();
+            is_denied(&got.event, &got.raw, &[], &paths, &base.join("space"))
+        };
+        let note = |file: &Path| {
+            let file = file.display();
+            format!("<system-reminder>\nThe user attached {file}\n</system-reminder>\n")
+        };
+        assert!(denied(note(&plan) + "sum it up"));
+        assert!(denied(note(&plan)), "without a word of the person");
+        let story = "and then it rained ".repeat(300);
+        assert!(denied(format!("{story}{} {story}", plan.display())));
+        assert!(!denied(note(&base.join("notes.md")) + "sum it up"));
+        for named in [
+            format!("sum up @{}", plan.display()),
+            "sum up @corp/plan.md#L1-3".to_string(),
+            "don't sum up @\"old work/plan.md\"".to_string(),
+            "it's old: what is in @corp? It isn't mine".to_string(),
+            "what @\"old work/plan.md\" says isn't mine".to_string(),
+            "sum up @old\\ work/plan.md".to_string(),
+            "- [@corp/plan.md], (@notes.md)".to_string(),
+            "**@corp/plan.md:12**, @corp/ and @corp: old".to_string(),
+            "сверь @Документы/Корп/plan.md с этим".to_string(),
+            "@株式会社アクメ資料集/plan.mdを要約して".to_string(),
+            "read @\"Old Work (2024), plans and notes/plan.md\", please".to_string(),
+            "read @Old\\ Work\\ (2024),\\ plans\\ and\\ notes/plan.md now".to_string(),
+            "要約して@corp/plan.mdを、@notes.mdも".to_string(),
+        ] {
+            assert!(denied(named.clone()), "{named}");
+        }
+        for other in [
+            "mail me@corp about @notes.md",
+            "bump @corp/ui to 2.0",
+            "bump all @corp/* and @corp/{ui,api}, not @corp/<name>",
+            "add @corp:registry=https://npm.example.net to .npmrc",
+            "what does https://example.net/@corp say?",
+            "sum up @\"corp notes/plan.md\"",
+            "is me@corp/plan.md an address?",
+            "@@ -1,3 +1,3 @@ @",
+        ] {
+            assert!(!denied(other.to_string()), "{other}");
+        }
+        let mut named = Named::default();
+        named.limits.time = Duration::ZERO;
+        named.handed(&base, &"@a ".repeat(256));
+        assert!(named.overflow, "more than there is time for");
+        // Windows would look for that machine for seconds.
+        let started = Instant::now();
+        let host = format!("q{:x}", crate::time::random_u64() >> 24);
+        assert!(!denied(format!("see @//{host}/share/a.txt")));
+        assert!(started.elapsed().as_secs() < 1, "{:?}", started.elapsed());
+        // One long line is not read again for each of them.
+        let started = Instant::now();
+        let line = "{\"a\":\"@x/y\"},".repeat(255) + &"x".repeat(32_000_000);
+        Named::default().handed(&base, &line);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

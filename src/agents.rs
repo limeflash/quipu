@@ -2,7 +2,7 @@
 //!
 //! An agent (Claude Code, Codex) is connected to the memory by exactly three
 //! things, and uninstalling removes those three and nothing else:
-//! - its capture hooks (seven in Claude Code's `settings.json`; a marked
+//! - its capture hooks (eight in Claude Code's `settings.json`; a marked
 //!   block of `config.toml` in Codex);
 //! - the memory's MCP server;
 //! - a marked paragraph in the agent's instructions file (`CLAUDE.md`,
@@ -27,8 +27,11 @@ const CODEX_END: &str = "# <<< quipu memory <<<";
 
 /// The events of Claude Code that the memory listens to, and whether the
 /// hook waits (the session-start hook gives the block back).
-const CLAUDE_EVENTS: [&str; 5] = [
+const CLAUDE_EVENTS: [&str; 6] = [
     "PostToolUse",
+    // A failed call comes here and nowhere else. Counted: without it the
+    // memory never learns of a failure, and an older install has to be told.
+    "PostToolUseFailure",
     "UserPromptSubmit",
     "Stop",
     "SessionEnd",
@@ -525,7 +528,7 @@ fn claude_hook(event: &str, binary: &str, space: &str) -> Value {
         hook.push(("async".to_string(), Value::Bool(true)));
     }
     let mut entry = Vec::new();
-    if event == "PostToolUse" {
+    if event.starts_with("PostToolUse") {
         entry.push(("matcher".to_string(), s(TOOLS)));
     }
     entry.push(("hooks".to_string(), Value::Arr(vec![Value::Obj(hook)])));
@@ -1574,7 +1577,7 @@ command = \"true\"
         assert!(!before.any(), "{before:?}");
         install("claude-code", &roots, bin, "personal", &backups).unwrap();
         let after = standing("claude-code", &roots);
-        assert_eq!(after.hooks, (5, 5));
+        assert_eq!(after.hooks, (6, 6));
         assert!(
             after.paragraph && after.mcp && after.installed(),
             "{after:?}"
@@ -1592,8 +1595,11 @@ command = \"true\"
             "both files were copied first"
         );
 
-        // A turn that ends by an API error or by Esc ends the same way.
         let parsed = json::parse(&settings).unwrap();
+        let failure = parsed.get("hooks").unwrap().get("PostToolUseFailure");
+        let failure = &failure.unwrap().as_array().unwrap()[0];
+        assert_eq!(failure.str_at("matcher"), Some(TOOLS));
+        // A turn that ends by an API error or by Esc ends the same way.
         for event in ["StopFailure", "Interrupt"] {
             let entry = &parsed
                 .get("hooks")
@@ -1618,7 +1624,7 @@ command = \"true\"
                 .unwrap()
                 .matches("hook claude")
                 .count(),
-            6
+            7
         );
         assert_eq!(
             fs::read_to_string(roots.claude_md())
@@ -1628,18 +1634,24 @@ command = \"true\"
             1
         );
 
-        // An install made before the turn-end hooks existed is still whole.
-        let mut older = json::parse(&fs::read_to_string(roots.settings()).unwrap()).unwrap();
-        if let Value::Obj(members) = &mut older {
-            for (key, value) in members.iter_mut() {
-                if let (true, Value::Obj(hooks)) = (key == "hooks", value) {
-                    hooks.retain(|(event, _)| !CLAUDE_TURN_ENDS.contains(&event.as_str()));
+        // An install made before the turn-end hooks existed is still whole,
+        // one made before failed calls were listened to is not.
+        let without = |events: &[&str]| {
+            let mut older = json::parse(&fs::read_to_string(roots.settings()).unwrap()).unwrap();
+            if let Value::Obj(members) = &mut older {
+                for (key, value) in members.iter_mut() {
+                    if let (true, Value::Obj(hooks)) = (key == "hooks", value) {
+                        hooks.retain(|(event, _)| !events.contains(&event.as_str()));
+                    }
                 }
             }
-        }
-        fs::write(roots.settings(), json::to_string_pretty(&older)).unwrap();
-        let older = standing("claude-code", &roots);
-        assert!(older.installed() && older.hooks == (5, 5), "{older:?}");
+            fs::write(roots.settings(), json::to_string_pretty(&older)).unwrap();
+            standing("claude-code", &roots)
+        };
+        let older = without(&CLAUDE_TURN_ENDS);
+        assert!(older.installed() && older.hooks == (6, 6), "{older:?}");
+        let older = without(&["PostToolUseFailure"]);
+        assert!(!older.installed() && older.hooks == (5, 6), "{older:?}");
         install("claude-code", &roots, bin, "personal", &backups).unwrap();
 
         uninstall("claude-code", &roots, &backups).unwrap();

@@ -405,7 +405,7 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
                     "{}: {}{}",
                     s.label,
                     c.1,
-                    if s.hooked { "" } else { " (no hooks)" }
+                    if s.hooked { "" } else { " (hooks incomplete)" }
                 )
             })
             .collect();
@@ -658,8 +658,9 @@ fn hooked_tool(name: &str) -> bool {
         && !name.starts_with("mcp__quipu__")
 }
 
-/// Text Claude Code writes as the user's but that is no prompt: a local
-/// command and its output, a reminder, a notice. Such turns run no hook.
+/// Text that may be Claude Code's own and not a typed prompt: a local command
+/// and its output, a reminder, a notice. Most of it runs no hook, so none of
+/// it counts as a prompt that should have been captured.
 fn markup(text: &str) -> bool {
     text.trim_start().starts_with('<')
 }
@@ -1351,7 +1352,7 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(
             lines[0].starts_with(
-                "capture: 2 of 3 recent session(s) have no events (claude: 1, claude account 356dac96: 1 (no hooks)) — run quipu install?"
+                "capture: 2 of 3 recent session(s) have no events (claude: 1, claude account 356dac96: 1 (hooks incomplete)) — run quipu install?"
             ),
             "{lines:?}"
         );
@@ -1768,7 +1769,7 @@ mod tests {
         let root = crate::newfile::scratch("coverage-sources");
         let home = root.join("home");
         fs::create_dir_all(home.join(".claude")).unwrap();
-        // The default directory, installed here (all five hooks).
+        // The default directory, installed here (all six hooks).
         let hook = |event: &str| {
             let command = if event == "SessionStart" {
                 "quipu context --space personal"
@@ -1779,6 +1780,7 @@ mod tests {
         };
         let events = [
             "PostToolUse",
+            "PostToolUseFailure",
             "UserPromptSubmit",
             "Stop",
             "SessionEnd",
