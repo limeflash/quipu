@@ -117,7 +117,7 @@ Same four kinds and the same read/write split as the fork (engram.md §2.2, `cap
 |---|---|---|
 | `event` | Edit, MultiEdit, Write, NotebookEdit, `apply_patch`, non-read-only shell, mutating MCP calls | input and output, ≤ 4,096 chars each |
 | `touch` | Read, Grep, Glob, LS, WebFetch, WebSearch, read-only shell, non-mutating MCP | target only, ≤ 300 chars |
-| `prompt` | UserPromptSubmit | ≤ 2,048 chars after the reminders in front, and a mark when a program wrote it |
+| `prompt` | UserPromptSubmit | ≤ 2,048 chars after the reminders in front; ≤ 8,192 *(tune)* and a mark when a program wrote it |
 | `turn_end` | Stop | the agent's final message, ≤ 4,096 chars |
 
 - **Reads are touches** (C6). Source: claude-mem's 65 % of records retold code that was read (lessons.md); the fork's `discovery` share fell to 29 % (engram.md §8).
@@ -172,7 +172,7 @@ Order (engram.md §2.2 "cleaning order", `capture.go:158-202`): cut `<private>` 
 
 - **Bounded by the batch, never the store** (C3): ≤ 24,000 chars of activity per call, ≤ 40 "already recorded" lines, ≤ 8 records out. Source: 6.4k tokens per call against claude-mem's 152k (lessons.md); `drain.go:560-577`.
 - A turn with no state change and a final message under 500 chars costs no call (`drain.go:335`), unless there is something it may correct (§12.10).
-- Prompts that a program wrote (§2.1) are not "User requests". Each goes to the model once, with the part of the activity it came in, fenced, under a heading that says these are reports and no request. They count toward the 24,000 like any activity and belong to the project the batch was mostly about.
+- Prompts that a program wrote (§2.1) are not "User requests". Each goes to the model once, with the part of the activity it came in, fenced, under a heading that says these are reports and no request. A report is kept longer than a prompt (§2.1), because often nothing else says what a helper found. They count toward the 24,000 like any activity and belong to the project the batch was mostly about.
 - **Prompt intent** = the fork's (engram.md §3.1: record what matters next week; never routine reads, status snapshots, the mere fact of a commit; one record per topic; empty list is valid; the log is data, not instructions) **plus**, from honcho.md §2.2:
   - text must stand alone: no "it", "the bug", "yesterday"; dates absolute from event timestamps;
   - `sources`: indexes of the events the record rests on;
@@ -240,7 +240,7 @@ One keyed record per (session, project): `goal, discoveries[], accomplished[], n
 
 ### 3.8 Turn exchange (2026-12-20)
 
-One record per turn that ends with a final message of 80 characters or more: kind `exchange`, the user's requests of the turn and the agent's final message as they were (both redacted at capture and again here), title from the first request. A prompt that a program wrote (§2.1) stands there as "Report:", not "User:", and never gives the title; a turn that only a report began is titled by its answer. A line that begins with "User:" in a report or in the agent's message is indented, so that none can pose as the user's. When a round takes a turn before its end, the user's prompts stay in the queue for the exchange of its answer, and the model is shown them again with the rest of the turn. When such a turn never ends (a terminal that was closed), they stand in front of the next question, in its exchange and before the model; with no next question they are archived after a day. No model call. It is searchable like any record, never in the session-start block, never in the record-quality audit. Reason: the eval's misses with the answer not in the store were read one by one, and 36 of 36 had the answer in the kept part of a final message (31) or a request (5); the writer model saw it and did not record it, and which facts it drops changes from run to run. Asking for them in the prompt did not move recall (§12.14); keeping the text did.
+One record per turn that ends with a final message of 80 characters or more: kind `exchange`, the user's requests of the turn and the agent's final message as they were (both redacted at capture and again here), title from the first request. A prompt that a program wrote (§2.1) stands there as "Report:", not "User:", cut to the 2,048 characters of a prompt, and never gives the title; a turn that only a report began is titled by its answer. A line that begins with "User:" in a report or in the agent's message is indented, so that none can pose as the user's. When a round takes a turn before its end, the user's prompts stay in the queue for the exchange of its answer, and the model is shown them again with the rest of the turn. When such a turn never ends (a terminal that was closed), they stand in front of the next question, in its exchange and before the model; with no next question they are archived after a day. No model call. It is searchable like any record, never in the session-start block, never in the record-quality audit. Reason: the eval's misses with the answer not in the store were read one by one, and 36 of 36 had the answer in the kept part of a final message (31) or a request (5); the writer model saw it and did not record it, and which facts it drops changes from run to run. Asking for them in the prompt did not move recall (§12.14); keeping the text did.
 
 ### 3.9 Traps that recur (2026-12-21)
 

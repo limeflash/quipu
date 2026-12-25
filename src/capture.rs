@@ -16,7 +16,11 @@ const CONTENT_LIMIT: usize = 4096;
 const TARGET_LIMIT: usize = 300;
 /// A session id or a tool name.
 pub(crate) const NAME_LIMIT: usize = 128;
-const PROMPT_LIMIT: usize = 2048;
+/// The person's prompt, and a report where an exchange keeps it.
+pub(crate) const PROMPT_LIMIT: usize = 2048;
+/// A prompt that a program wrote: a helper's findings are what is left of
+/// its work.
+const REPORT_LIMIT: usize = 8192;
 /// See [`redacted_strings`].
 const ARGS_EDGE: usize = 128 * 1024;
 const TRANSCRIPT_TAIL: u64 = 512 * 1024;
@@ -284,7 +288,12 @@ pub fn read_payload(
                 event.program = payload.get("by_program") == Some(&Value::Bool(true));
             }
             event.kind = Kind::Prompt;
-            event.input = clean(prompt, PROMPT_LIMIT);
+            let limit = if event.program {
+                REPORT_LIMIT
+            } else {
+                PROMPT_LIMIT
+            };
+            event.input = clean(prompt, limit);
         }
         "Stop" => {
             event.kind = Kind::TurnEnd;
@@ -1106,6 +1115,23 @@ mod tests {
         }
         // The openings are Claude Code's; elsewhere they are only text.
         assert!(!handed("codex", "<task-notification>done").1);
+    }
+
+    #[test]
+    fn a_report_is_kept_longer_than_a_prompt() {
+        let kept = |opening: &str| {
+            let words = "tests took 14 s. ".repeat(600);
+            let payload = format!(
+                r#"{{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"{opening}{words}"}}"#
+            );
+            let input = event(&payload).unwrap().input;
+            assert!(input.contains("chars omitted"));
+            input.chars().count()
+        };
+        let marker = 40;
+        assert!((PROMPT_LIMIT..PROMPT_LIMIT + marker).contains(&kept("")));
+        let report = kept("<task-notification>");
+        assert!((REPORT_LIMIT..REPORT_LIMIT + marker).contains(&report));
     }
 
     #[test]
