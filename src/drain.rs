@@ -581,6 +581,19 @@ pub(crate) fn same_fact(a: &str, b: &str) -> bool {
     normalized(a) == normalized(b) || likeness(a, b) >= NEAR_DUPLICATE
 }
 
+/// How often a text says no. A word of these that comes or goes turns the
+/// sense around, however alike the texts are.
+fn denials(text: &str) -> usize {
+    const WORDS: [&str; 8] = [
+        "not", "no", "never", "without", "nor", "neither", "none", "cannot",
+    ];
+    text.to_lowercase()
+        .replace('\u{2019}', "'")
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| WORDS.contains(word) || word.ends_with("n't"))
+        .count()
+}
+
 /// How much a text says: its length plus a bonus for words the other lacks.
 fn richness(text: &str, other: &str) -> usize {
     let theirs = tokenize(other);
@@ -980,12 +993,14 @@ impl Session<'_> {
                 continue;
             }
             // What changed has its last wording, however short: a rule by any
-            // difference, another fact by a word that is new ("port 5433").
+            // difference, another fact by a word that is new ("port 5433") or
+            // by a "not" that came or went.
             let changed = if version.project == USER_SCOPE {
                 normalized(&old_text) != normalized(&text)
             } else {
                 let known = tokenize(&old_text);
-                tokenize(&text).iter().any(|word| !known.contains(word))
+                denials(&old_text) != denials(&text)
+                    || tokenize(&text).iter().any(|word| !known.contains(word))
             };
             let keep_text =
                 later || !changed && richness(&old_text, &text) >= richness(&text, &old_text);
@@ -4927,6 +4942,32 @@ pub(crate) mod tests {
         let kept = crate::log::history(&space, all[0].id).unwrap();
         assert!(kept.iter().any(|v| v.what.contains("5432")));
         fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_decision_that_loses_its_not_has_the_new_wording() {
+        let space = temp_space();
+        let what = "keep the uploaded files of a deleted account in the archive bucket";
+        for (n, start) in [(1, "We do not"), (11, "We do")] {
+            turn(&space, "s1", n);
+            let reply = format!(
+                r#"{{"records":[{{"kind":"decision","title":"Files of deleted accounts","what":"{start} {what}","sources":[1]}}]}}"#
+            );
+            drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+        }
+        let mut all = Index::open(&space).unwrap().by_project("", 50).unwrap();
+        all.retain(|r| r.kind == "decision");
+        assert_eq!(all.len(), 1);
+        assert!(all[0].what.starts_with("We do keep"), "{}", all[0].what);
+        let kept = crate::log::history(&space, all[0].id).unwrap();
+        assert!(kept.iter().any(|v| v.what.contains("do not")));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_denial_is_counted_in_each_way_it_is_written() {
+        assert_eq!(denials("Never do it, don't ask; it can\u{2019}t work"), 3);
+        assert_eq!(denials("A notable note about nothing known"), 0);
     }
 
     #[test]
