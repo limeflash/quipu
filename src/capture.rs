@@ -232,6 +232,9 @@ pub struct Raw {
     /// A prompt with the notes in front of it: the answer may be about a
     /// file that only a note names.
     pub prompt: String,
+    /// Made by a helper agent of the session. Claude Code alone says so
+    /// and also says when a command failed.
+    pub helper: bool,
 }
 
 /// One payload, read.
@@ -292,6 +295,7 @@ pub fn read_payload(
     }
     let mut raw = Raw {
         cwd: event.cwd.clone(),
+        helper: agent == "claude" && payload.str_at("agent_id").is_some_and(|id| !id.is_empty()),
         ..Raw::default()
     };
     match payload.str_at("hook_event_name")? {

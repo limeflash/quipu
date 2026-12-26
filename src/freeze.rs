@@ -183,6 +183,12 @@ impl Session {
                         rest.push(("tool_response".to_string(), response));
                         "PostToolUse"
                     };
+                    // A helper's calls are marked as its hooks mark them.
+                    if flag("isSidechain")
+                        && let Some(id) = entry.str_at("agentId")
+                    {
+                        rest.push(("agent_id".to_string(), Value::Str(id.to_string())));
+                    }
                     let call = self.payload(hook, rest);
                     self.out.push(call);
                     self.stats.tools += 1;
@@ -196,6 +202,27 @@ impl Session {
             self.prompt(&typed.join("\n"));
         }
     }
+}
+
+/// [`freeze`] with the calls from the helpers' own transcripts, each put in
+/// by its time.
+pub fn freeze_with_helpers(transcript: &str, helpers: &[String]) -> (Vec<Value>, Stats) {
+    let (mut payloads, mut stats) = freeze(transcript);
+    let at = |p: &Value| match p.get(AT_FIELD) {
+        Some(Value::Num(at)) => *at,
+        _ => 0.0,
+    };
+    for helper in helpers {
+        let (calls, more) = freeze(helper);
+        stats.unparsed += more.unparsed;
+        // A helper has no prompts or turns of the person's: only its calls.
+        for call in calls.into_iter().filter(|p| p.get("agent_id").is_some()) {
+            let after = payloads.iter().position(|p| at(p) > at(&call));
+            payloads.insert(after.unwrap_or(payloads.len()), call);
+            stats.tools += 1;
+        }
+    }
+    (payloads, stats)
 }
 
 /// Converts a whole transcript (JSON lines) into payloads, in order.
@@ -320,6 +347,31 @@ not json
         assert_eq!((stats.prompts, stats.stops, stats.injected), (2, 2, 2));
         let prompts: Vec<_> = payloads.iter().filter_map(|p| p.str_at("prompt")).collect();
         assert_eq!(prompts, handed);
+    }
+
+    #[test]
+    fn the_calls_of_a_helper_are_put_in_by_time_and_marked() {
+        let call = |minute: u8, command: &str, helper: &str| {
+            format!(
+                r#"{{"type":"assistant","sessionId":"s1","cwd":"/r","timestamp":"2026-01-01T00:0{minute}:00Z",{helper}"message":{{"content":[{{"type":"tool_use","id":"{command}","name":"Bash","input":{{"command":"{command}"}}}}]}}}}
+{{"type":"user","sessionId":"s1","cwd":"/r","timestamp":"2026-01-01T00:0{minute}:00Z",{helper}"message":{{"content":[{{"type":"tool_result","tool_use_id":"{command}","content":"ok"}}]}}}}
+"#
+            )
+        };
+        let main = format!("{}{}", call(1, "one", ""), call(3, "three", ""));
+        let helper = call(2, "two", r#""isSidechain":true,"agentId":"a1","#);
+        let (payloads, stats) = freeze_with_helpers(&main, &[helper]);
+        let calls: Vec<_> = payloads
+            .iter()
+            .filter_map(|p| {
+                Some((
+                    p.get("tool_input")?.str_at("command")?,
+                    p.str_at("agent_id"),
+                ))
+            })
+            .collect();
+        assert_eq!(calls, [("one", None), ("two", Some("a1")), ("three", None)]);
+        assert_eq!(stats.tools, 3);
     }
 
     #[test]

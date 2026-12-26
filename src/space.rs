@@ -128,6 +128,8 @@ pub struct Config {
     /// `remind = on`: the prompt reminder may speak (see `remind`). Off by
     /// default; an experiment.
     pub remind: bool,
+    /// `helper_commands`, as the config has it (see `helper_commands`).
+    pub helper_commands: String,
     /// The language records are written in, as the config has it; read it
     /// through [`Config::language`], which supplies the default.
     language: String,
@@ -174,6 +176,9 @@ fn parse_config(text: &str) -> Config {
         }
         if key.trim() == "remind" {
             config.remind = value.trim() == "on";
+        }
+        if key.trim() == "helper_commands" {
+            config.helper_commands = value.trim().to_string();
         }
         if key.trim() == "language" {
             config.language = value.trim().to_string();
