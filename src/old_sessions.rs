@@ -67,7 +67,7 @@ struct Found {
 }
 
 pub fn run(args: &Args) -> i32 {
-    let usage = "usage: quipu import sessions claude --space <name> [--since YYYY-MM-DD] [--project <key>] [--dry-run]";
+    let usage = "usage: quipu import sessions claude --space <name> [--since YYYY-MM-DD] [--project <key>] [--dry-run | --cancel]";
     match args.rest.get(1).map(String::as_str) {
         Some("claude") => {}
         Some("codex") => {
@@ -93,6 +93,17 @@ pub fn run(args: &Args) -> i32 {
         Err(e) => return fail(&format!("the space's config cannot be read: {e}")),
     };
     let name = args.get("space").unwrap_or("");
+    if args.has("cancel") {
+        return match cancel(&dir) {
+            Ok(count) => {
+                println!(
+                    "{count} old session(s) taken out of the queue; what is in the spool stays"
+                );
+                0
+            }
+            Err(e) => fail(&format!("cancel failed: {e}")),
+        };
+    }
     let take = Take {
         dir: &dir,
         config: &config,
@@ -574,6 +585,30 @@ fn queued_session(path: &Path) -> Option<String> {
     Some(name.split_once('-')?.1.to_string())
 }
 
+/// Empties the queue of old sessions and says how many there were. Their
+/// turns may be taken again; a part already in the spool stays there.
+fn cancel(space_dir: &Path) -> io::Result<usize> {
+    let _lock = take_lock(space_dir)?;
+    let tmp = space_dir.join(TMP_DIR);
+    fs::create_dir_all(&tmp)?;
+    let mut count = 0;
+    for path in entries(&space_dir.join(QUEUE_DIR)) {
+        let Some(name) = queued_session(&path) else {
+            continue;
+        };
+        // Out of the queue in one step: a drain cannot take half of it.
+        let gone = tmp.join(&name);
+        let _ = fs::remove_dir_all(&gone);
+        if fs::rename(&path, &gone).is_err() {
+            continue;
+        }
+        write_done(space_dir, &name, 0, &HashSet::new())?;
+        fs::remove_dir_all(&gone)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 /// Moves the next queued part into the spool; `false` when there is none. A
 /// drain calls it while it holds the space's lock. A kill part-way leaves
 /// the rest queued.
@@ -797,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fork_brings_only_what_it_added() {
+    fn a_fork_brings_only_what_it_added_and_a_cancel_forgets_the_queue() {
         let (dir, root, cwd) = space_and_folder("old-sessions-fork");
         let first = turn("s1", &cwd, "2026-03-01", "a");
         write(&root, "s1", std::slice::from_ref(&first));
@@ -811,6 +846,13 @@ mod tests {
         assert_eq!((found.sessions, found.turns), (2, 2));
         let again = take(&dir, &config, false).all(&roots).unwrap();
         assert_eq!((again.sessions, again.taken), (0, 2));
+
+        captured(&dir, "other", "2026-03-05T10:00:00Z");
+        assert_eq!(cancel(&dir).unwrap(), 2);
+        assert_eq!(status(&dir), None);
+        assert_eq!(spool::list(&dir.join(space::SPOOL_DIR)).unwrap().len(), 1);
+        let after = take(&dir, &config, false).all(&roots).unwrap();
+        assert_eq!((after.sessions, after.turns), (2, 2));
     }
 
     fn options(dir: &Path) -> Options<'_> {

@@ -23,6 +23,7 @@ const SWITCHES: &[&str] = &[
     "dry-run",
     "quiet",
     "paced",
+    "cancel",
     "json",
     "retry-parked",
     "no-open",

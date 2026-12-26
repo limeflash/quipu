@@ -174,7 +174,7 @@ const USAGE: &str =
     "usage: quipu import engram <export.json> --space <name> [--map <file>] [--dry-run] [--force]
        quipu import quipu <file> --space <name> [--own] [--dry-run]
        quipu import recallium --space <name> [--map <file>] [--port <n>] [--dry-run]
-       quipu import sessions claude --space <name> [--since <date>] [--project <key>] [--dry-run]
+       quipu import sessions claude --space <name> [--since <date>] [--project <key>] [--dry-run | --cancel]
        quipu import translate --space <name> --next <n> | --apply <file> | --keep <id>…";
 
 pub fn run(args: &[String]) -> i32 {
