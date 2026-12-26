@@ -8,8 +8,7 @@ use crate::{
 };
 use leptos::prelude::*;
 
-pub const AMBER: &str = "#F5C518";
-pub const RED: &str = "#FF6B6B";
+pub use crate::screens::bits::AMBER;
 
 /// The words under the name of a model whose limit is spent.
 pub fn spent(limit: &api::Limit) -> &'static str {
@@ -131,26 +130,24 @@ pub fn hint(
     };
     let link = link.starts_with("https://").then(|| {
         view! {
-            <a class="btn" href=link target="_blank" rel="noopener noreferrer" style="display: inline-flex; align-items: center; gap: 8px; text-decoration: none; color: #F2F2F3">
+            <a class="btn md-go" href=link target="_blank" rel="noopener noreferrer">
                 {tr("Turn on Use balance")}
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8"></path></svg>
             </a>
         }
     });
     view! {
-        <div class="acc-hint" role="note">
-            <div style="display: flex; align-items: baseline; gap: 16px; padding-top: 12px; border-top: 1px solid #232428">
-                <span style="flex: 1; min-width: 0; font-size: 13px; line-height: 20px; color: #C9CACE">{text}</span>
-                {seen.map(|t| view! { <span class="mono t3" style="flex: none; font-size: 11px">{tf("seen {time}", &[("time", when(&t))])}</span> })}
-            </div>
-            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px">
-                {link}
-                <button type="button" class="t3" aria-expanded=move || if open.get() { "true" } else { "false" } on:click=flip style="display: inline-flex; align-items: center; gap: 6px; height: 32px; font-size: 12px">
+        <div class="md-hint" role="note">
+            <p>{text}</p>
+            {link}
+            <div class="md-hr">
+                <button type="button" class="md-rb" aria-expanded=move || open.get().to_string() on:click=flip>
                     {move || if open.get() { tr("Hide the provider’s answer") } else { tr("Show the provider’s answer") }}
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style=move || format!("flex:none;transition:transform .18s cubic-bezier(.2,.7,.2,1);transform:rotate({}deg)", if open.get() { 180 } else { 0 })><path d="M6 9l6 6 6-6"></path></svg>
+                    {crate::screens::bits::chevron()}
                 </button>
+                {seen.map(|t| view! { <span class="t3">{tf("seen {time}", &[("time", when(&t))])}</span> })}
             </div>
-            {move || open.get().then(|| view! { <div class="mono fade" dir="ltr" style="max-height: 160px; overflow: auto; padding: 12px; border-radius: 8px; background: #17181B; border: 1px solid #232428; font-size: 12px; line-height: 20px; color: #9A9BA1; white-space: pre-wrap; overflow-wrap: anywhere">{raw.clone()}</div> })}
+            {move || open.get().then(|| view! { <div class="mono md-raw q-in" dir="ltr">{raw.clone()}</div> })}
         </div>
     }
 }

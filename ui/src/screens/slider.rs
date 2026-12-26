@@ -173,10 +173,13 @@ pub fn Slider(
     #[prop(into)] saved: Signal<u64>,
     #[prop(into)] busy: Signal<bool>,
     save: Callback<u64>,
+    /// Set while the field holds what is not saved, for a form around it.
+    #[prop(optional)]
+    bad: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let draft = RwSignal::new(saved.get_untracked());
     let text = RwSignal::new(scale.field(saved.get_untracked()));
-    let wrong = RwSignal::new(false);
+    let wrong = bad.unwrap_or_else(|| RwSignal::new(false));
     // Moved and not saved yet: an answer that arrives leaves it alone. The
     // slider is never disabled for a save, or the keyboard would lose it.
     let moving = RwSignal::new(false);
@@ -271,12 +274,13 @@ pub fn Slider(
         .enumerate()
         .map(|(k, &(value, spare))| {
             let default = value == scale.default;
+            let end = k == last && scale.place(value) >= 1.0;
             let mut words = (scale.short)(value);
             if default {
                 words = format!("{words} · {}", tr("default"));
             }
             view! {
-                <span class="sl-k" class:sl-a=k == 0 class:sl-z=k == last class:sl-d=default class:sl-m=spare style=format!("inset-inline-start: {:.2}%", scale.place(value) * 100.0)><i></i><em>{words}</em></span>
+                <span class="sl-k" class:sl-a=k == 0 class:sl-z=end class:sl-d=default class:sl-m=spare style=format!("inset-inline-start: {:.2}%", scale.place(value) * 100.0)><i></i><em>{words}</em></span>
             }
         })
         .collect_view();

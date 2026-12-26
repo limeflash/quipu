@@ -10,14 +10,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "There is no backup. If this model stops answering, sessions wait until it is back",
         "No hay respaldo. Si este modelo deja de responder, las sesiones esperan hasta que vuelva",
     ),
-    (
-        "The main model is not answering. Backup {n} is writing the records, within its hourly limit",
-        "El modelo principal no responde. El respaldo {n} está escribiendo los registros, dentro de su límite por hora",
-    ),
-    (
-        "The main model is not answering. Backup {n} is writing the records",
-        "El modelo principal no responde. El respaldo {n} está escribiendo los registros",
-    ),
     ("off", "desactivado"),
     ("main", "principal"),
     ("backup {n}", "respaldo {n}"),
@@ -33,7 +25,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "{n} call this hour, no limit|{n} calls this hour, no limit",
         "{n} llamada esta hora, sin límite|{n} llamadas esta hora, sin límite",
     ),
-    ("Switched off by hand", "Desactivado manualmente"),
     ("Trying…", "Probando…"),
     (
         "Has options set by hand, kept as they are",
@@ -45,10 +36,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Move down", "Bajar"),
     ("Remove", "Quitar"),
     ("Models and cost", "Modelos y costo"),
-    (
-        "A model turns each captured session into records. They are tried from the top down, and every change is written at once",
-        "Un modelo convierte cada sesión capturada en registros. Se prueban de arriba abajo y cada cambio se guarda al instante",
-    ),
     ("Probing", "Probando"),
     ("Probe all", "Probar todos"),
     ("No model yet", "Aún no hay modelos"),
@@ -148,9 +135,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Change the model", "Cambiar el modelo"),
     ("Its options were set by hand in the config file. Change it there", "Sus opciones se pusieron a mano en el archivo de configuración. Cámbialo allí"),
     ("Save", "Guardar"),
-    ("{provider} offers", "{provider} ofrece"),
-    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter guarda, Esc cancela. El cambio se escribe al momento y el modelo conserva su lugar en la cadena"),
-    ("Changed to {model}. Try it with Probe", "Cambiado a {model}. Pruébalo con Probar"),
     ("Not saved. A model name is letters, digits and . _ - : /", "No guardado. Un nombre de modelo son letras, dígitos y . _ - : /"),
     ("Not saved. Effort is one short word, like think or high", "No guardado. El esfuerzo es una palabra corta, como think o high"),
     ("Not saved. Calls per hour is a number, or empty for no limit", "No guardado. Llamadas por hora es un número, o vacío si no hay límite"),
@@ -303,22 +287,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     // Models: a model that is not signed in or whose key was refused
     (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
-        "{agent} no ha iniciado sesión en este equipo. La reserva {n} está escribiendo los registros, dentro de su límite por hora",
-    ),
-    (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
-        "{agent} no ha iniciado sesión en este equipo. La reserva {n} está escribiendo los registros",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
-        "{provider} rechazó la clave del modelo principal. La reserva {n} está escribiendo los registros, dentro de su límite por hora",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records",
-        "{provider} rechazó la clave del modelo principal. La reserva {n} está escribiendo los registros",
-    ),
-    (
         "Sign-in needed",
         "Hay que iniciar sesión",
     ),
@@ -458,9 +426,5 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "Hide the provider’s answer",
         "Ocultar la respuesta del proveedor",
-    ),
-    (
-        "{provider} has used up its limit. Backup {n} is writing the records until it resets",
-        "{provider} agotó su límite. El respaldo {n} escribe los registros hasta que se renueve",
     ),
 ];

@@ -10,14 +10,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "There is no backup. If this model stops answering, sessions wait until it is back",
         "백업이 없어요. 이 모델이 응답하지 않으면 다시 돌아올 때까지 세션이 대기해요",
     ),
-    (
-        "The main model is not answering. Backup {n} is writing the records, within its hourly limit",
-        "메인 모델이 응답하지 않아요. 백업 {n} 모델이 시간당 한도 안에서 기록을 작성하고 있어요",
-    ),
-    (
-        "The main model is not answering. Backup {n} is writing the records",
-        "메인 모델이 응답하지 않아요. 백업 {n} 모델이 기록을 작성하고 있어요",
-    ),
     ("off", "꺼짐"),
     ("main", "메인"),
     ("backup {n}", "백업 {n}"),
@@ -30,7 +22,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Use {model}", "{model} 사용"),
     ("{used} of {limit} calls this hour", "이번 시간 호출 {used}/{limit}회"),
     ("{n} call this hour, no limit|{n} calls this hour, no limit", "이번 시간 호출 {n}회, 한도 없음"),
-    ("Switched off by hand", "수동으로 꺼짐"),
     ("Trying…", "테스트하는 중…"),
     ("Has options set by hand, kept as they are", "직접 설정한 옵션이 있어 그대로 두었어요"),
     ("Make main", "메인으로 지정"),
@@ -39,10 +30,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Move down", "아래로"),
     ("Remove", "제거"),
     ("Models and cost", "모델 및 비용"),
-    (
-        "A model turns each captured session into records. They are tried from the top down, and every change is written at once",
-        "모델이 수집된 세션을 기록으로 바꿔요. 위에서부터 차례로 시도하며, 변경 사항은 바로 저장돼요",
-    ),
     ("Probing", "테스트 중"),
     ("Probe all", "모두 테스트"),
     ("No model yet", "아직 모델이 없어요"),
@@ -124,9 +111,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Change the model", "모델 변경"),
     ("Its options were set by hand in the config file. Change it there", "옵션이 설정 파일에서 직접 지정되어 있어요. 거기에서 변경하세요"),
     ("Save", "저장"),
-    ("{provider} offers", "{provider} 제공"),
-    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter로 저장, Esc로 취소해요. 변경은 바로 기록되고 모델은 체인에서 제자리를 지켜요"),
-    ("Changed to {model}. Try it with Probe", "{model}(으)로 변경했어요. 테스트로 확인해 보세요"),
     ("Not saved. A model name is letters, digits and . _ - : /", "저장하지 못했어요. 모델 이름은 영문자, 숫자와 . _ - : / 로 이루어져요"),
     ("Not saved. Effort is one short word, like think or high", "저장하지 못했어요. 강도는 think나 high 같은 짧은 한 단어예요"),
     ("Not saved. Calls per hour is a number, or empty for no limit", "저장하지 못했어요. 시간당 호출 수는 숫자이고, 제한이 없으면 비워 두세요"),
@@ -254,22 +238,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "수집은 이벤트당 약 10ms짜리 훅으로 실행되므로 메모리에는 보이지 않아요",
     ),
     // Models: a model that is not signed in or whose key was refused
-    (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
-        "이 컴퓨터의 {agent}에 로그인되어 있지 않습니다. 백업 {n}이 시간당 한도 안에서 기록을 쓰고 있습니다",
-    ),
-    (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
-        "이 컴퓨터의 {agent}에 로그인되어 있지 않습니다. 백업 {n}이 기록을 쓰고 있습니다",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
-        "{provider}가 메인 모델의 키를 거부했습니다. 백업 {n}이 시간당 한도 안에서 기록을 쓰고 있습니다",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records",
-        "{provider}가 메인 모델의 키를 거부했습니다. 백업 {n}이 기록을 쓰고 있습니다",
-    ),
     (
         "Sign-in needed",
         "로그인 필요",
@@ -410,9 +378,5 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "Hide the provider’s answer",
         "제공자의 응답 숨기기",
-    ),
-    (
-        "{provider} has used up its limit. Backup {n} is writing the records until it resets",
-        "{provider}: 한도를 모두 썼습니다. 초기화될 때까지 예비 {n}이 기록을 씁니다",
     ),
 ];

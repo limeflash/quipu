@@ -10,14 +10,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "There is no backup. If this model stops answering, sessions wait until it is back",
         "Yedek yok. Bu model yanıt vermeyi bırakırsa oturumlar geri gelene kadar bekler",
     ),
-    (
-        "The main model is not answering. Backup {n} is writing the records, within its hourly limit",
-        "Ana model yanıt vermiyor. Yedek {n}, saatlik sınırı içinde kayıtları yazıyor",
-    ),
-    (
-        "The main model is not answering. Backup {n} is writing the records",
-        "Ana model yanıt vermiyor. Yedek {n} kayıtları yazıyor",
-    ),
     ("off", "kapalı"),
     ("main", "ana"),
     ("backup {n}", "yedek {n}"),
@@ -30,7 +22,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Use {model}", "{model} kullan"),
     ("{used} of {limit} calls this hour", "Bu saat {limit} çağrıdan {used} kullanıldı"),
     ("{n} call this hour, no limit|{n} calls this hour, no limit", "Bu saat {n} çağrı, sınır yok"),
-    ("Switched off by hand", "Elle kapatıldı"),
     ("Trying…", "Deneniyor…"),
     (
         "Has options set by hand, kept as they are",
@@ -42,10 +33,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Move down", "Aşağı taşı"),
     ("Remove", "Kaldır"),
     ("Models and cost", "Modeller ve maliyet"),
-    (
-        "A model turns each captured session into records. They are tried from the top down, and every change is written at once",
-        "Bir model, yakalanan her oturumu kayıtlara dönüştürür. Yukarıdan aşağıya doğru denenirler ve her değişiklik hemen yazılır",
-    ),
     ("Probing", "Yoklanıyor"),
     ("Probe all", "Hepsini yokla"),
     ("No model yet", "Henüz model yok"),
@@ -136,9 +123,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Change the model", "Modeli değiştir"),
     ("Its options were set by hand in the config file. Change it there", "Seçenekleri yapılandırma dosyasında elle ayarlanmış. Orada değiştirin"),
     ("Save", "Kaydet"),
-    ("{provider} offers", "{provider} şunları sunuyor"),
-    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter kaydeder, Esc iptal eder. Değişiklik hemen yazılır ve model zincirdeki yerini korur"),
-    ("Changed to {model}. Try it with Probe", "{model} olarak değiştirildi. Yokla ile sınayın"),
     ("Not saved. A model name is letters, digits and . _ - : /", "Kaydedilmedi. Model adı harf, rakam ve . _ - : / içerir"),
     ("Not saved. Effort is one short word, like think or high", "Kaydedilmedi. Çaba, think veya high gibi tek kısa bir sözcüktür"),
     ("Not saved. Calls per hour is a number, or empty for no limit", "Kaydedilmedi. Saatlik çağrı bir sayıdır, sınır yoksa boş bırakılır"),
@@ -282,22 +266,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     // Models: a model that is not signed in or whose key was refused
     (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
-        "{agent} bu bilgisayarda oturum açmamış. Kayıtları yedek {n} saatlik sınırı içinde yazıyor",
-    ),
-    (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
-        "{agent} bu bilgisayarda oturum açmamış. Kayıtları yedek {n} yazıyor",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
-        "{provider} ana modelin anahtarını reddetti. Kayıtları yedek {n} saatlik sınırı içinde yazıyor",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records",
-        "{provider} ana modelin anahtarını reddetti. Kayıtları yedek {n} yazıyor",
-    ),
-    (
         "Sign-in needed",
         "Oturum açılmalı",
     ),
@@ -437,9 +405,5 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "Hide the provider’s answer",
         "Sağlayıcının yanıtını gizle",
-    ),
-    (
-        "{provider} has used up its limit. Backup {n} is writing the records until it resets",
-        "{provider} sınırını doldurdu. Sıfırlanana kadar kayıtları yedek {n} yazıyor",
     ),
 ];
