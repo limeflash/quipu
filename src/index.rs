@@ -489,6 +489,18 @@ impl Index {
         loop {
             match self.by_prefix(&id_hex(id))? {
                 Some(moved) if moved.project != project => {}
+                // One moved here from another project keeps its id. What has
+                // replaced the topic's own record is none.
+                None if closed.is_empty() => {
+                    let mut here = self.current_with(&search::topic_term(key))?;
+                    here.retain(|(m, ..)| {
+                        !m.deleted
+                            && m.project == search::project_hash(project)
+                            && !replaced.contains_key(&m.id)
+                    });
+                    let last = here.iter().max_by_key(|(m, ..)| (m.hlc, m.id));
+                    return Ok((last.map_or(id, |(m, ..)| m.id), closed));
+                }
                 _ if replaced.contains_key(&id) => closed.push(id),
                 _ => return Ok((id, closed)),
             }
@@ -1017,6 +1029,25 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn a_topic_goes_on_in_the_record_that_was_moved_with_it() {
+        let space = temp_space();
+        let id = keyed_id(&["acme", "decision/storage"]);
+        for (hlc, project) in [(1, "acme"), (2, "other")] {
+            let version = Version {
+                project: project.into(),
+                topic_key: "decision/storage".into(),
+                ..record(id, hlc, "storage is sqlite")
+            };
+            log::append(&space, 1, &[version]).unwrap();
+        }
+        let index = Index::open(&space).unwrap();
+        assert_eq!(index.topic("other", "decision/storage").unwrap().0, id);
+        assert_ne!(index.topic("acme", "decision/storage").unwrap().0, id);
+        assert_ne!(index.topic("third", "decision/storage").unwrap().0, id);
+        fs::remove_dir_all(&space).unwrap();
     }
 
     #[test]
