@@ -601,7 +601,7 @@ Not built: acknowledgements and compaction, the server, `local_only` for a named
 ### 7.4 Local data at rest
 
 **Decision:** Quipu does not encrypt its local files; it relies on full-disk encryption and reports its absence. **Reason:** the hook and the session-start block must not touch the key store (a Keychain read per tool call is latency and, on macOS, a possible prompt), and search needs the index in the clear. **Rejected:** encrypting `log/` and `events/` locally — it would protect against exactly the case full-disk encryption already covers. This is the owner's call too (§11.4).
-- **Settings files.** A space's `config` is read, edited and replaced under a lock file (`config.lock`, waited for up to 10 s); the replacement is created owner-only and flushed to disk before it is renamed into place. In an agent's own files Quipu edits only between its block markers and refuses a file whose markers are not in pairs. Numbers in a person's JSON are written back as they were. `uninstall` fails rather than report success over a file it cannot read.
+- **Settings files.** A space's `config` is read, edited and replaced under a lock file (`config.lock`, waited for up to 10 s, `newfile::ChangeLock`; the bot's settings have a lock of the same kind); the replacement is created owner-only and flushed to disk before it is renamed into place. In an agent's own files Quipu edits only between its block markers and refuses a file whose markers are not in pairs. Numbers in a person's JSON are written back as they were. `uninstall` fails rather than report success over a file it cannot read.
 
 ---
 
