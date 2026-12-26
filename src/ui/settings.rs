@@ -428,6 +428,20 @@ impl Server {
             }
             None => (agent, &self.agents),
         };
+        // OpenCode loads one plugin file: writing this space's would end the
+        // capture into the other without a word.
+        if agent == "opencode"
+            && let Some(other) = crate::agents::spaces(agent, roots)
+                .into_iter()
+                .find(|x| *x != self.space)
+        {
+            return Err(Problem(
+                409,
+                format!(
+                    "OpenCode's plugin is installed for the space {other}; change it from that space's page"
+                ),
+            ));
+        }
         let done = if put_in {
             let binary = std::env::current_exe().map_err(|e| bad(e.to_string()))?;
             crate::agents::install(agent, roots, &binary, &self.space, &backups)
@@ -708,6 +722,26 @@ mod tests {
             403,
             "no token"
         );
+    }
+
+    #[test]
+    fn a_plugin_of_another_space_is_not_replaced() {
+        let server = server("ui-opencode-other", "personal");
+        let binary = std::env::current_exe().unwrap();
+        let backups = server.dir.join("backups");
+        crate::agents::install("opencode", &server.agents, &binary, "work", &backups).unwrap();
+        let plugin = server.agents.opencode_plugin();
+        let before = fs::read_to_string(&plugin).unwrap();
+        for change in ["install", "uninstall"] {
+            let path = format!("/api/agents/{change}");
+            let (status, answer) = post(&server, &path, ",\"agent\":\"opencode\"");
+            assert_eq!(status, 409, "{change}");
+            assert!(json::to_string(&answer).contains("the space work"));
+            assert_eq!(fs::read_to_string(&plugin).unwrap(), before);
+        }
+        crate::agents::install("opencode", &server.agents, &binary, "personal", &backups).unwrap();
+        let install = post(&server, "/api/agents/install", ",\"agent\":\"opencode\"");
+        assert_eq!(install.0, 200);
     }
 
     #[test]
