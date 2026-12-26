@@ -78,7 +78,7 @@ const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
 const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
-const POSTED: [&str; 27] = [
+const POSTED: [&str; 28] = [
     REOPEN_PATH,
     "/api/telegram/connect",
     "/api/telegram/code",
@@ -92,6 +92,7 @@ const POSTED: [&str; 27] = [
     "/api/agents/install",
     "/api/agents/uninstall",
     "/api/settings/language",
+    "/api/settings/writer",
     "/api/settings/second-opinion",
     "/api/settings/deny",
     "/api/index/rebuild",
@@ -578,19 +579,20 @@ impl Server {
         let none_ready = models
             .iter()
             .all(|m| m.condition != chain::Condition::Ready || m.access.is_some());
-        if health.waiting > 0 && models.is_empty() {
+        let waiting = health.wait_for_model();
+        if waiting > 0 && models.is_empty() {
             problem(
                 format!(
                     "No model is connected, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
-                    health.waiting
+                    waiting
                 ),
                 None,
             );
-        } else if health.waiting > 0 && none_ready {
+        } else if waiting > 0 && none_ready {
             problem(
                 format!(
                     "No model can be reached, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
-                    health.waiting
+                    waiting
                 ),
                 None,
             );
@@ -1561,6 +1563,7 @@ impl Server {
             ["resources"] => self.resources(),
             ["settings"] => self.settings(),
             ["settings", "language"] => self.settings_language(request),
+            ["settings", "writer"] => self.settings_writer(request),
             ["settings", "second-opinion"] => self.settings_second_opinion(request),
             ["settings", "deny"] => self.settings_deny(request),
             ["quality"] => self.quality(),

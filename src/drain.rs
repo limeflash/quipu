@@ -34,6 +34,7 @@ use crate::record::{
 };
 use crate::search::{Query, tokenize};
 use crate::trust;
+use crate::writer::{self, Facts, Writer};
 use crate::{clean, hook, log, space, spool, time, worth};
 
 /// A still-running turn is flushed once it has this many changes.
@@ -135,6 +136,7 @@ pub struct Options<'a> {
     /// Must also find a record about the user to be a lasting rule the user
     /// stated; `None` in a space without a `user_check` line.
     pub user_check: Option<&'a worth::Judge>,
+    pub writer: Writer,
 }
 
 /// A captured event and the spool file it is in.
@@ -492,7 +494,11 @@ fn captured_at(stem: &str) -> Option<u64> {
 /// after a failure may no longer see where the work was.
 fn exchange_id(session: &str, end: &Event) -> Option<u128> {
     (end.kind == Kind::TurnEnd && end.output.trim().chars().count() >= MIN_EXCHANGE)
-        .then(|| record::keyed_id(&[session, EXCHANGE, &stem(end)]))
+        .then(|| turn_id(session, end))
+}
+
+fn turn_id(session: &str, end: &Event) -> u128 {
+    record::keyed_id(&[session, EXCHANGE, &stem(end)])
 }
 
 fn normalized(text: &str) -> String {
@@ -1412,15 +1418,18 @@ impl Session<'_> {
         project: &str,
         prompts: &[&Event],
         end: &Event,
+        facts: &Facts,
         index: &mut Index,
     ) -> io::Result<Option<Version>> {
-        let Some(id) = exchange_id(&self.id, end) else {
+        let said_enough = exchange_id(&self.id, end);
+        let Some(id) = said_enough.or((!facts.is_empty()).then(|| turn_id(&self.id, end))) else {
             return Ok(None);
         };
         self.answers.push(id);
-        let final_message = end.output.trim();
-        if index.ask(|index| index.by_prefix(&id_hex(id)))?.is_some() {
-            return Ok(None);
+        let ended = end.kind == Kind::TurnEnd;
+        let final_message = if ended { end.output.trim() } else { "" };
+        if let Some(old) = index.ask(|index| index.by_prefix(&id_hex(id)))? {
+            return Ok(facts.complete(old, self.next_hlc(index), self.opts.machine));
         }
         // No line of what a program or the agent wrote can pose as the user's.
         let not_the_users = |text: &str| {
@@ -1439,13 +1448,15 @@ impl Session<'_> {
                 format!("User: {text}\n\n")
             });
         }
-        what.push_str("Agent: ");
-        what.push_str(&not_the_users(final_message));
+        if !final_message.is_empty() {
+            what.push_str("Agent: ");
+            what.push_str(&not_the_users(final_message));
+        }
         let first = prompts
             .iter()
             .find(|p| !p.program)
-            .map_or(final_message, |p| p.input.as_str());
-        Ok(Some(Version {
+            .map_or_else(|| facts.title(final_message), |p| p.input.as_str());
+        let mut exchange = Version {
             id,
             hlc: self.next_hlc(index),
             machine: self.opts.machine,
@@ -1464,7 +1475,9 @@ impl Session<'_> {
             sources: vec![stem(end)],
             trust: if self.outside { trust::EXTERNAL } else { "" }.to_string(),
             ..Version::default()
-        }))
+        };
+        facts.add_to(&mut exchange);
+        Ok(Some(exchange))
     }
 
     /// Processes every event of a claimed session. On error the events not
@@ -1625,6 +1638,15 @@ impl Session<'_> {
         // First, while every change of every turn is still here: the parts
         // below archive theirs one by one, and one of them may fail.
         let last = self.exchanges(&events, &changed, worked_in, &mut index)?;
+        let by_model = self.opts.writer.needs_model();
+        if self.opts.writer == Writer::Labels && !dry_run {
+            for (project, call, error) in writer::label(self.opts, self.chain, &self.answers)? {
+                if error.is_none() {
+                    self.count(&call);
+                }
+                self.log_call(&project, &call, 0, 0, error.as_deref());
+            }
+        }
 
         // The project with the most changes is what the turn was about: it
         // gets the prompts, the reports where they came in, and the summary.
@@ -1643,7 +1665,9 @@ impl Session<'_> {
                 && (!prompts.is_empty()
                     || !(tasks.is_empty() && reports.is_empty()) && r.kind != EXCHANGE)
         });
-        if !words_only || summary_due || may_correct {
+        if !by_model {
+            by_project.clear();
+        } else if !words_only || summary_due || may_correct {
             work.extend(reports);
             work.sort_by(|a, b| a.path.cmp(&b.path));
             by_project.push((about.clone(), work));
@@ -1673,7 +1697,7 @@ impl Session<'_> {
         note_outside(still_outside);
         // The question of a turn that goes on waits for its answer, and what
         // comes with that is the rest of a turn.
-        let goes_on = !turn_ended && !words_only && !dry_run;
+        let goes_on = by_model && !turn_ended && !words_only && !dry_run;
         if goes_on {
             for question in events
                 .iter()
@@ -1709,9 +1733,13 @@ impl Session<'_> {
     ) -> io::Result<String> {
         let mut written = Vec::new();
         for turn in events.split_inclusive(|e| e.kind == Kind::TurnEnd) {
-            let Some(end) = turn.last().filter(|e| e.kind == Kind::TurnEnd) else {
+            // Without a model a turn that never ended is kept as it is.
+            let by_model = self.opts.writer.needs_model();
+            let Some(end) = turn.last().filter(|e| !by_model || e.kind == Kind::TurnEnd) else {
                 break;
             };
+            let did = turn.iter().filter(|_| !by_model).map(|e| &e.event);
+            let facts = Facts::of(did, &end.cwd);
             let prompts: Vec<&Event> = turn
                 .iter()
                 .filter(|e| e.kind == Kind::Prompt && !e.input.trim().is_empty())
@@ -1729,7 +1757,10 @@ impl Session<'_> {
             {
                 worked_in = project;
             }
-            written.extend(self.exchange(&worked_in, &prompts, end, index)?);
+            written.extend(self.exchange(&worked_in, &prompts, end, &facts, index)?);
+        }
+        if !self.opts.writer.needs_model() {
+            self.report.records += written.len();
         }
         if self.opts.dry_run {
             self.report.preview.append(&mut written);
@@ -1887,18 +1918,24 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
         // ends and has no change: after a day it is taken as it is, or it
         // would be read again on every round for ever.
         let abandoned = opts.now.saturating_sub(newest) >= ABANDONED_SECS;
-        let ready = ended || changes >= MAX_EVENTS || (idle && changes > 0) || abandoned;
+        // Only a model has to take a long turn in parts.
+        let in_parts = changes >= MAX_EVENTS || (idle && changes > 0);
+        let ready = ended || abandoned || (in_parts && opts.writer.needs_model());
         if !ready {
             continue;
         }
 
         // A prompt typed after the last end opens the next turn, and waits
         // for it with all that follows: taken now, the question would be
-        // missing from the exchange of its answer.
+        // missing from the exchange of its answer. Without a model all that
+        // follows waits: it would be recorded nowhere.
         if let Some(end) = events.iter().rposition(|e| e.kind == Kind::TurnEnd)
-            && let Some(next) = events[end..].iter().position(|e| e.kind == Kind::Prompt)
+            && let Some(next) = events[end..]
+                .iter()
+                .skip(1)
+                .position(|e| e.kind == Kind::Prompt || !opts.writer.needs_model())
         {
-            events.truncate(end + next);
+            events.truncate(end + 1 + next);
         }
 
         // Without a model only the exchanges can be written. A session that
@@ -2286,6 +2323,7 @@ pub struct Health {
     pub judge: Option<worth::Judge>,
     /// The check on records about the user this space asked for, if any.
     pub user_check: Option<worth::Judge>,
+    pub writer: Writer,
     config: Option<space::Config>,
 }
 
@@ -2303,7 +2341,11 @@ impl Health {
                 vec![format!("the space's config cannot be read: {e}")],
             ),
         };
-        let (chain, unusable) = crate::chain::from_config(&backends, space_dir);
+        let line = config.as_ref().map_or("", |c| c.writer.as_str());
+        let writer = Writer::from_config(line);
+        problems.extend(writer.clone().err());
+        let writer = writer.unwrap_or_default();
+        let (chain, unusable) = crate::chain::from_config(writer.backends(&backends), space_dir);
         problems.extend(unusable);
         let line = config.as_ref().map_or("", |c| c.second_opinion.as_str());
         let judge = worth::from_config(line, space_dir).unwrap_or_else(|problem| {
@@ -2322,6 +2364,7 @@ impl Health {
             problems,
             judge,
             user_check,
+            writer,
             config,
         }
     }
@@ -2329,7 +2372,12 @@ impl Health {
     /// Something is stuck: sessions are parked, or events wait with no
     /// model to turn them into records.
     pub fn stuck(&self) -> bool {
-        self.parked > 0 || (self.waiting > 0 && self.chain.is_empty())
+        self.parked > 0 || (self.wait_for_model() > 0 && self.chain.is_empty())
+    }
+
+    /// Events that only a model can turn into records.
+    pub fn wait_for_model(&self) -> usize {
+        self.waiting * usize::from(self.writer.needs_model())
     }
 
     /// What a drain of this space runs with, or why it cannot run.
@@ -2354,6 +2402,7 @@ impl Health {
             now,
             judge: self.judge.as_ref(),
             user_check: self.user_check.as_ref(),
+            writer: self.writer,
         })
     }
 }
@@ -2720,6 +2769,7 @@ mod tests {
             now: NOW,
             judge: None,
             user_check: None,
+            writer: Writer::Model,
         }
     }
 

@@ -7,6 +7,7 @@
 
 use super::store::bad;
 use super::*;
+use crate::writer::Writer;
 use crate::{chain, worth};
 
 /// Code, the name the writing model is told, the language's own name.
@@ -64,6 +65,19 @@ const DECISION_MODELS: [(&str, &str, &str); 7] = [
 /// set (DESIGN.md §12.10), unless the space holds its own `quality.json`.
 const SNAPSHOT: &str = r#"{"taken":"2026-11-24","source":"the frozen set of 240 questions and 254 records, quipu eval","hook_ms":[{"what":"Edit, 4 KB","p50":3.0,"p95":3.6},{"what":"Shell, 200 KB","p50":4.4,"p95":4.8},{"what":"Read","p50":2.7,"p95":3.3},{"what":"Prompt","p50":2.7,"p95":3.3}],"recall":{"questions":240,"correct":150,"partial":35,"wrong":23,"not_found":32},"audit":{"records":254,"useful":72,"noise":24,"duplicate":4}}"#;
 
+fn writer_of(config: &space::Config) -> Value {
+    let (writer, problem) = match Writer::from_config(&config.writer) {
+        Ok(writer) => (writer, Value::Null),
+        Err(why) => (Writer::default(), s(&why)),
+    };
+    let names = Writer::ALL.map(|w| s(w.as_str()));
+    obj(vec![
+        ("name", s(writer.as_str())),
+        ("options", Value::Arr(names.to_vec())),
+        ("problem", problem),
+    ])
+}
+
 impl Server {
     /// `GET /api/settings`.
     pub(super) fn settings(&self) -> Answer {
@@ -86,6 +100,7 @@ impl Server {
             ("token", s(&self.token)),
             ("space", s(&self.space)),
             ("work", Value::Bool(is_work(&self.space))),
+            ("writer", writer_of(&config)),
             (
                 "language",
                 obj(vec![
@@ -161,6 +176,20 @@ impl Server {
             .ok_or_else(|| bad("that language is not one of the list"))?;
         let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
         space::set_line(&self.dir, "language", Some(name))?;
+        Ok(obj(vec![("ok", Value::Bool(true)), ("name", s(name))]))
+    }
+
+    /// `POST /api/settings/writer`: `name`. The default removes the line.
+    pub(super) fn settings_writer(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let name = body.str_at("name").unwrap_or("");
+        let writer = Writer::ALL
+            .into_iter()
+            .find(|w| w.as_str() == name)
+            .ok_or_else(|| bad("that writer is not one of the list"))?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let line = (writer != Writer::default()).then_some(name);
+        space::set_line(&self.dir, "writer", line)?;
         Ok(obj(vec![("ok", Value::Bool(true)), ("name", s(name))]))
     }
 
@@ -404,6 +433,24 @@ mod tests {
             path,
             &format!("{{\"token\":\"{TOKEN}\"{fields}}}"),
         )
+    }
+
+    #[test]
+    fn the_writer_is_chosen_from_the_list_and_the_default_leaves_no_line() {
+        let server = server("ui-writer", "personal");
+        let named = || {
+            let (_, info) = ask(&server, "GET", "/api/settings", "");
+            let writer = info.get("writer").unwrap();
+            writer.str_at("name").unwrap().to_string()
+        };
+        assert_eq!(named(), "model");
+        let path = "/api/settings/writer";
+        assert_eq!(post(&server, path, ",\"name\":\"exchanges\"").0, 200);
+        assert_eq!(named(), "exchanges");
+        assert_eq!(post(&server, path, ",\"name\":\"nobody\"").0, 400);
+        assert_eq!(named(), "exchanges");
+        assert_eq!(post(&server, path, ",\"name\":\"model\"").0, 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().writer, "");
     }
 
     #[test]
