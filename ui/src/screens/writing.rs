@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::api;
 use crate::app::{Screen, ctx};
 use crate::i18n::{tf, tn, tr};
+use crate::screens::settings::AgentList;
 use crate::screens::slider::{Scale, Slider};
 
 const RED: &str = "#FF6B6B";
@@ -173,11 +174,16 @@ fn odd(problem: impl Fn() -> Option<String> + Send + Sync + 'static) -> impl Int
 }
 
 #[component]
-pub fn Writing(info: RwSignal<api::SettingsInfo>, reload: Callback<()>) -> impl IntoView {
+pub fn Writing(
+    info: RwSignal<api::SettingsInfo>,
+    reload: Callback<()>,
+    agents: AgentList,
+) -> impl IntoView {
     let shared = ctx();
     let busy = RwSignal::new(false);
     // What the last request said when it failed, under the part that asked.
     let failed = RwSignal::new(None::<(&'static str, String)>);
+    const WRITER: &str = "/api/settings/writer";
     // Sends one setting. `apply` puts it into what the page shows at once;
     // when it is refused, what was shown before comes back.
     let send = move |path: &'static str, body: Value, apply: Box<dyn FnOnce(&mut api::SettingsInfo)>| {
@@ -194,6 +200,10 @@ pub fn Writing(info: RwSignal<api::SettingsInfo>, reload: Callback<()>) -> impl 
             if let Err(failure) = api::post_json::<Value>(path, &body).await {
                 failed.set(Some((path, failure.sentence())));
                 info.set(before);
+            } else if path == WRITER {
+                // The instructions an agent was given may not fit any more.
+                agents.load();
+                crate::app::ask_status(shared.status);
             }
             busy.set(false);
             reload.run(());
@@ -211,7 +221,6 @@ pub fn Writing(info: RwSignal<api::SettingsInfo>, reload: Callback<()>) -> impl 
     let arrival = Signal::derive(move || {
         if info.with(|i| i.arrival) { "on" } else { "off" }.to_string()
     });
-    const WRITER: &str = "/api/settings/writer";
     const PACES: &str = "/api/settings/pace";
     const START: &str = "/api/settings/start-chars";
     const HELPER: &str = "/api/settings/helper-commands";
@@ -232,6 +241,16 @@ pub fn Writing(info: RwSignal<api::SettingsInfo>, reload: Callback<()>) -> impl 
     let save_start = Callback::new(move |chars: u64| {
         send(START, json!({ "chars": chars }), Box::new(move |i| i.start_chars.value = chars))
     });
+    // Only while it is true: the paragraph of Claude Code is behind.
+    let install_again = move || {
+        let space = info.with(|i| i.space.clone());
+        writer.with(|w| w == "agent")
+            && agents.info.with(|a| {
+                a.agents.iter().any(|x| {
+                    x.id == "claude-code" && x.repair.is_some() && !x.outdated_elsewhere(&space)
+                })
+            })
+    };
     let uses_models = move || writer.with(|w| w == "model" || w == "labels");
     view! {
         <section class="card" style="padding: 0 20px">
@@ -239,6 +258,9 @@ pub fn Writing(info: RwSignal<api::SettingsInfo>, reload: Callback<()>) -> impl 
             {choice("Who writes the records", "Holds from the next turn. Records already written stay", "writer", &WRITERS, writer, busy.into(), pick_writer)}
             {odd(move || info.with(|i| i.writer.problem.clone()))}
             {said(WRITER)}
+            <Show when=install_again>
+                <span role="status" style=format!("display: block; padding-bottom: 14px; font-size: 12px; color: {AMBER}")>{tr("Then press Update for Claude Code above: its instructions change.")}</span>
+            </Show>
             <Show when=uses_models>
                 <button type="button" class="t2" on:click=move |_| shared.go(Screen::Models) style="display: block; margin-bottom: 14px; font-size: 12px">{tr("Models and cost →")}</button>
             </Show>

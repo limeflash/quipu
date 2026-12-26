@@ -146,12 +146,7 @@ pub const TABLE: &[(&str, &str)] = &[
         "Ask your agent to translate the waiting imported records. It uses this command:",
         "에이전트에게 기다리는 가져온 기록을 번역해 달라고 하세요. 이 명령을 써요:",
     ),
-    ("Outdated plugin", "오래된 플러그인"),
     ("Update", "업데이트"),
-    (
-        "The installed OpenCode plugin is not the one this program installs. Run: {command}",
-        "설치된 OpenCode 플러그인이 이 프로그램이 설치하는 것과 달라요. 실행: {command}",
-    ),
     ("Permissions", "권한"),
     (
         "Something you said reads like a lasting permission. It counts only if you say yes.",
@@ -210,4 +205,24 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Noted by the agent while it worked", "에이전트가 일하면서 적음"),
     ("agent's note", "에이전트 메모"),
+    ("Outdated", "오래됨"),
+    ("Needs an update: {outdated}. Run: {repair}", "업데이트 필요: {outdated}. 실행: {repair}"),
+    ("Needs an update: {outdated}.", "업데이트 필요: {outdated}."),
+    (
+        "Then press Update for Claude Code above: its instructions change.",
+        "그다음 위의 Claude Code에서 ‘업데이트’를 누르세요. 지침이 바뀌어요.",
+    ),
+    (
+        "Not in force. Should this stand as a record of {project}, where every agent reads it?",
+        "아직 적용되지 않아요. 모든 에이전트가 읽는 {project}의 기록으로 둘까요?",
+    ),
+    ("from an import", "가져오기에서"),
+    ("noted by the agent while it worked", "에이전트가 일하면서 적음"),
+    ("from your export, written by hand", "내보낸 파일에서, 직접 작성"),
+    ("Recording without a model", "모델 없이 기록 중"),
+    ("[ RECORDS IN 24 H ]", "[ 24시간 기록 ]"),
+    (
+        "model calls: {calls}, tokens in: {input}, out: {output}",
+        "모델 호출: {calls}, 입력 토큰: {input}, 출력: {output}",
+    ),
 ];

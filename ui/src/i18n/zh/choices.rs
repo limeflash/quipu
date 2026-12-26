@@ -140,12 +140,7 @@ pub const TABLE: &[(&str, &str)] = &[
         "Ask your agent to translate the waiting imported records. It uses this command:",
         "请让你的代理翻译等待中的导入记录。它会使用这条命令：",
     ),
-    ("Outdated plugin", "插件已过期"),
     ("Update", "更新"),
-    (
-        "The installed OpenCode plugin is not the one this program installs. Run: {command}",
-        "已安装的 OpenCode 插件不是本程序会安装的版本。请运行：{command}",
-    ),
     ("Permissions", "权限"),
     (
         "Something you said reads like a lasting permission. It counts only if you say yes.",
@@ -201,4 +196,24 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Noted by the agent while it worked", "由代理在工作时记下"),
     ("agent's note", "代理笔记"),
+    ("Outdated", "已过期"),
+    ("Needs an update: {outdated}. Run: {repair}", "需要更新：{outdated}。运行：{repair}"),
+    ("Needs an update: {outdated}.", "需要更新：{outdated}。"),
+    (
+        "Then press Update for Claude Code above: its instructions change.",
+        "然后点击上方 Claude Code 的“更新”：它的说明会改变。",
+    ),
+    (
+        "Not in force. Should this stand as a record of {project}, where every agent reads it?",
+        "未生效。要把它作为 {project} 的记录保留，让每个代理都能读到吗？",
+    ),
+    ("from an import", "来自导入"),
+    ("noted by the agent while it worked", "由代理在工作时记下"),
+    ("from your export, written by hand", "来自你的导出，手工编写"),
+    ("Recording without a model", "不使用模型记录"),
+    ("[ RECORDS IN 24 H ]", "[ 24 小时内的记录 ]"),
+    (
+        "model calls: {calls}, tokens in: {input}, out: {output}",
+        "模型调用：{calls}，输入 token：{input}，输出：{output}",
+    ),
 ];

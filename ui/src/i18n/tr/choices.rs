@@ -173,12 +173,7 @@ pub const TABLE: &[(&str, &str)] = &[
         "Ask your agent to translate the waiting imported records. It uses this command:",
         "Ajanınızdan bekleyen içe aktarılmış kayıtları çevirmesini isteyin. Şu komutu kullanır:",
     ),
-    ("Outdated plugin", "Eski eklenti"),
     ("Update", "Güncelle"),
-    (
-        "The installed OpenCode plugin is not the one this program installs. Run: {command}",
-        "Kurulu OpenCode eklentisi bu programın kurduğu değil. Çalıştırın: {command}",
-    ),
     ("Permissions", "İzinler"),
     (
         "Something you said reads like a lasting permission. It counts only if you say yes.",
@@ -240,4 +235,27 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Noted by the agent while it worked", "Ajan çalışırken not aldı"),
     ("agent's note", "ajan notu"),
+    ("Outdated", "Eski"),
+    (
+        "Needs an update: {outdated}. Run: {repair}",
+        "Güncelleme gerekli: {outdated}. Çalıştırın: {repair}",
+    ),
+    ("Needs an update: {outdated}.", "Güncelleme gerekli: {outdated}."),
+    (
+        "Then press Update for Claude Code above: its instructions change.",
+        "Ardından yukarıda Claude Code için Güncelle'ye basın: yönergeleri değişir.",
+    ),
+    (
+        "Not in force. Should this stand as a record of {project}, where every agent reads it?",
+        "Yürürlükte değil. Her ajanın okuduğu {project} kaydı olarak kalsın mı?",
+    ),
+    ("from an import", "içe aktarmadan"),
+    ("noted by the agent while it worked", "ajan çalışırken not aldı"),
+    ("from your export, written by hand", "dışa aktarımınızdan, elle yazılmış"),
+    ("Recording without a model", "Modelsiz kaydediliyor"),
+    ("[ RECORDS IN 24 H ]", "[ 24 SAATTEKİ KAYITLAR ]"),
+    (
+        "model calls: {calls}, tokens in: {input}, out: {output}",
+        "model çağrısı: {calls}, giren token: {input}, çıkan: {output}",
+    ),
 ];

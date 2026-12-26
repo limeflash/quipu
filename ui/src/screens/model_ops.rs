@@ -70,10 +70,7 @@ impl Ops {
 
     /// Asks for the status now instead of at its next turn.
     fn refresh(self) {
-        leptos::task::spawn_local(async move {
-            let answer = api::get::<api::Status>("/api/status").await;
-            self.status.set(Some(answer));
-        });
+        crate::app::ask_status(self.status);
         self.reload();
         self.version.update(|v| *v += 1);
     }

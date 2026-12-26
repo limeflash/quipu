@@ -170,12 +170,7 @@ pub const TABLE: &[(&str, &str)] = &[
         "Ask your agent to translate the waiting imported records. It uses this command:",
         "از عامل خود بخواهید رکوردهای واردشدهٔ منتظر را ترجمه کند. از این فرمان استفاده می‌کند:",
     ),
-    ("Outdated plugin", "افزونهٔ قدیمی"),
     ("Update", "به‌روزرسانی"),
-    (
-        "The installed OpenCode plugin is not the one this program installs. Run: {command}",
-        "افزونهٔ OpenCode نصب‌شده همانی نیست که این برنامه نصب می‌کند. اجرا کنید: {command}",
-    ),
     ("Permissions", "مجوزها"),
     (
         "Something you said reads like a lasting permission. It counts only if you say yes.",
@@ -237,4 +232,27 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Noted by the agent while it worked", "عامل هنگام کار یادداشت کرده است"),
     ("agent's note", "یادداشت عامل"),
+    ("Outdated", "قدیمی"),
+    (
+        "Needs an update: {outdated}. Run: {repair}",
+        "به‌روزرسانی لازم است: {outdated}. اجرا کنید: {repair}",
+    ),
+    ("Needs an update: {outdated}.", "به‌روزرسانی لازم است: {outdated}."),
+    (
+        "Then press Update for Claude Code above: its instructions change.",
+        "سپس در بالا برای Claude Code «به‌روزرسانی» را بزنید: دستورهایش عوض می‌شود.",
+    ),
+    (
+        "Not in force. Should this stand as a record of {project}, where every agent reads it?",
+        "برقرار نیست. آیا به‌عنوان رکورد {project} بماند که هر عاملی آن را می‌خواند؟",
+    ),
+    ("from an import", "از درون‌برد"),
+    ("noted by the agent while it worked", "عامل هنگام کار یادداشت کرده است"),
+    ("from your export, written by hand", "از برون‌برد شما، دست‌نویس"),
+    ("Recording without a model", "ثبت بدون مدل"),
+    ("[ RECORDS IN 24 H ]", "[ رکوردهای ۲۴ ساعت ]"),
+    (
+        "model calls: {calls}, tokens in: {input}, out: {output}",
+        "فراخوانی مدل: {calls}، توکن ورودی: {input}، خروجی: {output}",
+    ),
 ];

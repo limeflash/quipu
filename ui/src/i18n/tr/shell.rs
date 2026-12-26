@@ -103,12 +103,7 @@ pub const TABLE: &[(&str, &str)] = &[
         "Oturumlar yakalanıyor ama kayıtlara dönüştürülmüyor",
     ),
     (" · tried again at {time}", " · {time} tekrar denenecek"),
-    ("[ LAST 24 HOURS ]", "[ SON 24 SAAT ]"),
     ("{n} record|{n} records", "{n} kayıt"),
-    (
-        "from {calls} calls, {input} tokens in, {output} out",
-        "{calls} çağrıdan, {input} token girdi, {output} çıktı",
-    ),
     ("{n} failed round|{n} failed rounds", "{n} başarısız tur"),
     (
         "second opinion: {judged} judged, {doubted} doubted",

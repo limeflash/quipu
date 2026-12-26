@@ -224,6 +224,10 @@ pub struct Permission {
     pub state: String,
     pub title: String,
     pub what: String,
+    /// `@user`, or the key of the project it is a record of.
+    pub project: String,
+    /// `captured`, `imported`, `agent` or `agent-note`.
+    pub origin: String,
     pub session: String,
     pub at: String,
     /// The titles of the rules a yes replaces.
@@ -1042,6 +1046,8 @@ pub struct MonocodeAccount {
     pub space: Option<String>,
     /// That space, when it is not this page's: changed only from there.
     pub elsewhere: Option<String>,
+    /// What is behind in it, as a sentence.
+    pub outdated: Option<String>,
     pub installed: bool,
     pub any: bool,
     pub hooks: HookCount,
@@ -1064,8 +1070,18 @@ pub struct AgentInfo {
     pub hooks: HookCount,
     pub mcp: bool,
     pub paragraph: bool,
-    /// The command that replaces an outdated plugin, when it is one.
+    /// What is behind in it, as a sentence, and the command that repairs it.
+    pub outdated: Option<String>,
     pub repair: Option<String>,
+}
+
+impl AgentInfo {
+    /// Whether what is behind belongs to another space: its repair is a
+    /// command there, and this page changes nothing in it.
+    pub fn outdated_elsewhere(&self, space: &str) -> bool {
+        let here = format!(" --space {space}");
+        self.repair.as_ref().is_some_and(|r| !r.ends_with(&here))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

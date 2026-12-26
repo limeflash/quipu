@@ -68,6 +68,15 @@ pub fn ctx() -> Ctx {
     expect_context::<Ctx>()
 }
 
+/// Asks for the status now. A change that the status tells of calls this
+/// instead of waiting for the next turn.
+pub fn ask_status(status: RwSignal<Option<Result<Status, Failure>>>) {
+    leptos::task::spawn_local(async move {
+        let answer = api::get::<Status>("/api/status").await;
+        status.set(Some(answer));
+    });
+}
+
 impl Ctx {
     /// This machine's id, empty until the status is known.
     pub fn machine(&self) -> String {
@@ -268,12 +277,7 @@ pub fn App() -> impl IntoView {
     provide_context(shared);
     crate::screens::permissions::count(shared);
 
-    let ask = move || {
-        leptos::task::spawn_local(async move {
-            let answer = api::get::<Status>("/api/status").await;
-            shared.status.set(Some(answer));
-        });
-    };
+    let ask = move || ask_status(shared.status);
     ask();
     let _ = set_interval_with_handle(ask, std::time::Duration::from_millis(STATUS_EVERY_MS));
 

@@ -66,6 +66,7 @@ pub fn Settings() -> impl IntoView {
     });
     reload.run(());
     let space = Memo::new(move |_| info.with(|i| i.space.clone()));
+    let agents = AgentList::new();
 
     view! {
         <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px">
@@ -74,13 +75,13 @@ pub fn Settings() -> impl IntoView {
                 <h1 style="margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em">{tr("Settings")}</h1>
                 <span class="t2">{move || tf("For the {space} space. Every change is written at once", &[("space", space.get())])}</span>
             </div>
-            <Agents/>
+            <Agents list=agents/>
             {move || match load.get() {
                 Load::Waiting => ().into_any(),
                 Load::Failed(failure) => view! { <Failed failure=failure/> }.into_any(),
                 Load::Ready => view! {
                     <Memory info=info reload=reload/>
-                    <crate::screens::writing::Writing info=info reload=reload/>
+                    <crate::screens::writing::Writing info=info reload=reload agents=agents/>
                     <KeptOut info=info reload=reload/>
                 }
                 .into_any(),
@@ -140,9 +141,38 @@ fn store_codex_note(state: &str) {
     }
 }
 
+/// The agents as the server sees them. Shared with the choice of the writer,
+/// which can put an agent's instructions behind.
+#[derive(Clone, Copy)]
+pub(crate) struct AgentList {
+    pub info: RwSignal<api::AgentsInfo>,
+    /// What the last request said when it failed.
+    note: RwSignal<Option<String>>,
+}
+
+impl AgentList {
+    fn new() -> Self {
+        let list = AgentList {
+            info: RwSignal::new(api::AgentsInfo::default()),
+            note: RwSignal::new(None),
+        };
+        list.load();
+        list
+    }
+
+    pub fn load(self) {
+        leptos::task::spawn_local(async move {
+            match api::get::<api::AgentsInfo>("/api/agents").await {
+                Ok(fresh) => self.info.set(fresh),
+                Err(failure) => self.note.set(Some(failure.sentence())),
+            }
+        });
+    }
+}
+
 #[component]
-fn Agents() -> impl IntoView {
-    let agents = RwSignal::new(api::AgentsInfo::default());
+fn Agents(list: AgentList) -> impl IntoView {
+    let AgentList { info: agents, note } = list;
     let status = ctx().status;
     let space = move || {
         status.with(|s| match s {
@@ -150,8 +180,6 @@ fn Agents() -> impl IntoView {
             _ => String::new(),
         })
     };
-    // What the last request said when it failed.
-    let note = RwSignal::new(None::<String>);
     // The agent a request is running for, and whether it removes.
     let busy = RwSignal::new(None::<(String, bool)>);
     // The agent whose uninstall panel is open.
@@ -165,15 +193,6 @@ fn Agents() -> impl IntoView {
         codex_note.set(state);
         store_codex_note(state);
     };
-    let load = Callback::new(move |()| {
-        leptos::task::spawn_local(async move {
-            match api::get::<api::AgentsInfo>("/api/agents").await {
-                Ok(fresh) => agents.set(fresh),
-                Err(failure) => note.set(Some(failure.sentence())),
-            }
-        });
-    });
-    load.run(());
 
     let run = move |id: String, removing: bool| {
         if busy.with_untracked(Option::is_some) {
@@ -201,7 +220,7 @@ fn Agents() -> impl IntoView {
                 Ok(_) => {}
             }
             busy.set(None);
-            load.run(());
+            list.load();
         });
     };
 
@@ -227,16 +246,15 @@ fn Agents() -> impl IntoView {
                             OUTLINE.to_string()
                         };
                         let file = [("file", agent.file.clone())];
-                        // The repair of a plugin that belongs to another space
-                        // is a command there; the button installs for this one.
                         let repair = agent.repair.clone();
-                        let elsewhere = repair.as_ref().is_some_and(|command| {
-                            !command.ends_with(&format!(" --space {}", space()))
-                        });
+                        let elsewhere = agent.outdated_elsewhere(&space());
                         let detail = if let Some(command) = &repair {
                             tf(
-                                "The installed OpenCode plugin is not the one this program installs. Run: {command}",
-                                &[("command", command.clone())],
+                                "Needs an update: {outdated}. Run: {repair}",
+                                &[
+                                    ("outdated", agent.outdated.clone().unwrap_or_default()),
+                                    ("repair", command.clone()),
+                                ],
                             )
                         } else if on {
                             tf("Hooks, the MCP server and a block in {file}", &file)
@@ -268,7 +286,7 @@ fn Agents() -> impl IntoView {
                             Some(true) => (tr("Removing…"), "#85868C"),
                             Some(false) => (tr("Installing…"), "#85868C"),
                             None if on => (tr("Installed for this space"), "#C9CACE"),
-                            None if repair.is_some() => (tr("Outdated plugin"), AMBER),
+                            None if repair.is_some() => (tr("Outdated"), AMBER),
                             None if agent.any => (tr("Partly installed"), AMBER),
                             None => (tr("Not installed"), "#85868C"),
                         };
@@ -446,7 +464,7 @@ fn monocode_rows(
     // The default account is `~/.claude`: its square is Claude Code's.
     let default_swatch = agents.with(|a| match a.agents.iter().find(|x| x.id == "claude-code") {
         Some(x) if x.installed => square(GREEN),
-        Some(x) if x.any => square(AMBER),
+        Some(x) if x.any || x.repair.is_some() => square(AMBER),
         _ => OUTLINE.to_string(),
     });
     let rows = accounts
@@ -465,6 +483,7 @@ fn monocode_rows(
                     "#85868C",
                 ),
                 (None, None) if on => (square(GREEN), tr("Installed for this space").to_string(), "#C9CACE"),
+                (None, None) if account.outdated.is_some() => (square(AMBER), tr("Outdated").to_string(), AMBER),
                 (None, None) if account.any => (square(AMBER), tr("Partly installed").to_string(), AMBER),
                 (None, None) => (OUTLINE.to_string(), tr("Not installed").to_string(), "#85868C"),
             };
@@ -508,6 +527,7 @@ fn monocode_rows(
                     <span style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
                         <span style="overflow: hidden; text-overflow: ellipsis">{account.email.clone()}</span>
                         <span class="t3" style="font-size: 12px">{tf("Last used {when}", &[("when", fmt::ago(&account.used))])}</span>
+                        {account.outdated.clone().filter(|_| account.elsewhere.is_none()).map(|outdated| view! { <span class="t3" style="font-size: 12px">{tf("Needs an update: {outdated}.", &[("outdated", outdated)])}</span> })}
                     </span>
                     <span style=format!("font-size: 12px; white-space: nowrap; color: {color}")>{state}</span>
                     {button}

@@ -146,12 +146,7 @@ pub const TABLE: &[(&str, &str)] = &[
         "Ask your agent to translate the waiting imported records. It uses this command:",
         "待機中の取り込み記録を翻訳するようエージェントに頼んでください。使うコマンドは次のとおりです:",
     ),
-    ("Outdated plugin", "プラグインが古い"),
     ("Update", "更新"),
-    (
-        "The installed OpenCode plugin is not the one this program installs. Run: {command}",
-        "インストール済みの OpenCode プラグインは、このプログラムが入れるものと違います。実行: {command}",
-    ),
     ("Permissions", "許可"),
     (
         "Something you said reads like a lasting permission. It counts only if you say yes.",
@@ -210,4 +205,24 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Noted by the agent while it worked", "エージェントが作業中に記録"),
     ("agent's note", "エージェントのメモ"),
+    ("Outdated", "古い版"),
+    ("Needs an update: {outdated}. Run: {repair}", "更新が必要です: {outdated}。実行: {repair}"),
+    ("Needs an update: {outdated}.", "更新が必要です: {outdated}。"),
+    (
+        "Then press Update for Claude Code above: its instructions change.",
+        "次に上の Claude Code で「更新」を押してください。指示文が変わります。",
+    ),
+    (
+        "Not in force. Should this stand as a record of {project}, where every agent reads it?",
+        "まだ有効ではありません。{project} の記録として残し、すべてのエージェントが読めるようにしますか？",
+    ),
+    ("from an import", "インポートから"),
+    ("noted by the agent while it worked", "エージェントが作業中に記録"),
+    ("from your export, written by hand", "自分のエクスポートから、手書き"),
+    ("Recording without a model", "モデルなしで記録中"),
+    ("[ RECORDS IN 24 H ]", "[ 24時間の記録 ]"),
+    (
+        "model calls: {calls}, tokens in: {input}, out: {output}",
+        "モデル呼び出し: {calls}、入力トークン: {input}、出力: {output}",
+    ),
 ];

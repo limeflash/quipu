@@ -173,12 +173,7 @@ pub const TABLE: &[(&str, &str)] = &[
         "Ask your agent to translate the waiting imported records. It uses this command:",
         "Pide a tu agente que traduzca los registros importados en espera. Usa este comando:",
     ),
-    ("Outdated plugin", "Plugin desactualizado"),
     ("Update", "Actualizar"),
-    (
-        "The installed OpenCode plugin is not the one this program installs. Run: {command}",
-        "El plugin de OpenCode instalado no es el que instala este programa. Ejecuta: {command}",
-    ),
     ("Permissions", "Permisos"),
     (
         "Something you said reads like a lasting permission. It counts only if you say yes.",
@@ -240,4 +235,27 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Noted by the agent while it worked", "Anotado por el agente mientras trabajaba"),
     ("agent's note", "nota del agente"),
+    ("Outdated", "Desactualizado"),
+    (
+        "Needs an update: {outdated}. Run: {repair}",
+        "Hay que actualizar: {outdated}. Ejecuta: {repair}",
+    ),
+    ("Needs an update: {outdated}.", "Hay que actualizar: {outdated}."),
+    (
+        "Then press Update for Claude Code above: its instructions change.",
+        "Después pulsa Actualizar en Claude Code, más arriba: sus instrucciones cambian.",
+    ),
+    (
+        "Not in force. Should this stand as a record of {project}, where every agent reads it?",
+        "No está en vigor. ¿Debe quedar como registro de {project}, donde lo lee cada agente?",
+    ),
+    ("from an import", "de una importación"),
+    ("noted by the agent while it worked", "anotado por el agente mientras trabajaba"),
+    ("from your export, written by hand", "de tu exportación, escrito a mano"),
+    ("Recording without a model", "Se registra sin modelo"),
+    ("[ RECORDS IN 24 H ]", "[ REGISTROS EN 24 H ]"),
+    (
+        "model calls: {calls}, tokens in: {input}, out: {output}",
+        "llamadas al modelo: {calls}, tokens de entrada: {input}, de salida: {output}",
+    ),
 ];

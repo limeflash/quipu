@@ -173,12 +173,7 @@ pub const TABLE: &[(&str, &str)] = &[
         "Ask your agent to translate the waiting imported records. It uses this command:",
         "Попросите агента перевести ожидающие перенесённые записи. Он использует эту команду:",
     ),
-    ("Outdated plugin", "Плагин устарел"),
     ("Update", "Обновить"),
-    (
-        "The installed OpenCode plugin is not the one this program installs. Run: {command}",
-        "Установленный плагин OpenCode не тот, который ставит эта программа. Выполните: {command}",
-    ),
     ("Permissions", "Разрешения"),
     (
         "Something you said reads like a lasting permission. It counts only if you say yes.",
@@ -246,4 +241,27 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Noted by the agent while it worked", "Записано агентом во время работы"),
     ("agent's note", "заметка агента"),
+    ("Outdated", "Устарело"),
+    (
+        "Needs an update: {outdated}. Run: {repair}",
+        "Нужно обновить: {outdated}. Выполните: {repair}",
+    ),
+    ("Needs an update: {outdated}.", "Нужно обновить: {outdated}."),
+    (
+        "Then press Update for Claude Code above: its instructions change.",
+        "Затем нажмите «Обновить» у Claude Code выше: его инструкции меняются.",
+    ),
+    (
+        "Not in force. Should this stand as a record of {project}, where every agent reads it?",
+        "Не действует. Оставить это записью проекта {project}, где её читает каждый агент?",
+    ),
+    ("from an import", "из импорта"),
+    ("noted by the agent while it worked", "записано агентом во время работы"),
+    ("from your export, written by hand", "из вашего экспорта, написано вручную"),
+    ("Recording without a model", "Запись без модели"),
+    ("[ RECORDS IN 24 H ]", "[ ЗАПИСИ ЗА 24 ЧАСА ]"),
+    (
+        "model calls: {calls}, tokens in: {input}, out: {output}",
+        "вызовов модели: {calls}, токенов на входе: {input}, на выходе: {output}",
+    ),
 ];

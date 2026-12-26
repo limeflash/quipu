@@ -97,12 +97,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ("None connected", "연결된 모델 없음"),
     ("Sessions are captured but not turned into records", "세션은 수집되지만 기록으로 바뀌지 않아요"),
     (" · tried again at {time}", " · {time}에 다시 시도"),
-    ("[ LAST 24 HOURS ]", "[ 최근 24시간 ]"),
     ("{n} record|{n} records", "기록 {n}개"),
-    (
-        "from {calls} calls, {input} tokens in, {output} out",
-        "호출 {calls}회, 입력 토큰 {input}개, 출력 {output}개",
-    ),
     ("{n} failed round|{n} failed rounds", "실패한 라운드 {n}회"),
     ("second opinion: {judged} judged, {doubted} doubted", "두 번째 의견: {judged}개 평가, {doubted}개 의심"),
     ("[ SYNC ]", "[ 동기화 ]"),
