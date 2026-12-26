@@ -128,6 +128,9 @@ pub struct Config {
     /// `remind = on`: the prompt reminder may speak (see `remind`). Off by
     /// default; an experiment.
     pub remind: bool,
+    /// `arrival = on`: a session that moves into another project is given
+    /// its memory (see `arrival`). Off by default.
+    pub arrival: bool,
     /// The language records are written in, as the config has it; read it
     /// through [`Config::language`], which supplies the default.
     language: String,
@@ -174,6 +177,9 @@ fn parse_config(text: &str) -> Config {
         }
         if key.trim() == "remind" {
             config.remind = value.trim() == "on";
+        }
+        if key.trim() == "arrival" {
+            config.arrival = value.trim() == "on";
         }
         if key.trim() == "language" {
             config.language = value.trim().to_string();

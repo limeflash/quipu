@@ -382,6 +382,8 @@ Heuristics as code, not as an agent (honcho.md §10.1.8): when the first query's
 - Honcho's dialectic agent on the recall path: 1–11 model calls and up to 120 s (honcho.md §3.4, `mcp/server.ts:312`).
 - A synchronous per-prompt injection hook. A synchronous UserPromptSubmit hook is what blocked 77 prompts (lessons.md). It may return as an experiment only as an `async` hook, and only if §12.1 shows agents do not search on their own.
 
+**A project the session moves into** (`arrival = on` in the space's config, off by default until measured). The session-start block has the memory of the project the session began in only. When a tool call belongs to another one (by the same rule that files the event), the `async` PostToolUse hook answers with `additionalContext`, which the agent reads on its next turn: at most 1,600 characters with the project's name, how many records it has, traps met more than once, the latest decisions and how to search, under the same checks as the start block. Once per session and project (a helper agent shares its session's id, so one of them is told). Nothing for a refused repository, a session closed by one, or a project without records. A call that stays in the project the session began in opens no index. Claude Code only; `quipu status` says so.
+
 ---
 
 ## 6. Sync

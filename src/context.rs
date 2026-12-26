@@ -43,12 +43,12 @@ const OPEN: &str = "<quipu-memory";
 const CLOSE: &str = "</quipu-memory>";
 
 /// Text taken from memory must not be able to close the fence.
-fn inert(text: &str) -> String {
+pub(crate) fn inert(text: &str) -> String {
     crate::clean::inert(text)
 }
 
 /// Made inert, then cut: escaping can make a text longer than its limit.
-fn inert_cut(text: &str, limit: usize) -> String {
+pub(crate) fn inert_cut(text: &str, limit: usize) -> String {
     let text = inert(text);
     if text.chars().count() <= limit {
         return text;
@@ -65,7 +65,7 @@ fn inert_cut(text: &str, limit: usize) -> String {
 }
 
 /// Characters of one title in the block.
-const TITLE_LIMIT: usize = 160;
+pub(crate) const TITLE_LIMIT: usize = 160;
 
 /// Whether `line` still fits in the block, with room left to close it.
 fn fits(out: &str, line: &str) -> bool {
@@ -158,6 +158,22 @@ pub fn gather(index: &Index, project: &str, config: &space::Config) -> std::io::
     Ok(found)
 }
 
+/// Whether a project's name can stand in a call as it is and does not read
+/// like an order.
+pub(crate) fn nameable(key: &str) -> bool {
+    !key.contains('"')
+        && crate::clean::one_line(key) == key
+        && crate::trust::instruction(&key.replace(['-', '_', '/'], " ")).is_none()
+}
+
+/// Whether a record may be read into a session on its own.
+pub(crate) fn shows(record: &Version, today: &str, superseded: &dyn Fn(u128) -> bool) -> bool {
+    !record.weak
+        && crate::trust::held(record).is_none()
+        && !record.ended(today)
+        && !superseded(record.id)
+}
+
 /// The projects with the latest records and how many each has, for a session
 /// outside a repository. Left out are a project the space refuses, a name
 /// that could not stand in the call as it is, and one that reads like an
@@ -172,9 +188,7 @@ fn lately(index: &Index, config: &space::Config) -> std::io::Result<Vec<(String,
         let key = index.read(&newest)?.project;
         if key.is_empty()
             || key == USER_SCOPE
-            || key.contains('"')
-            || crate::clean::one_line(&key) != key
-            || crate::trust::instruction(&key.replace(['-', '_', '/'], " ")).is_some()
+            || !nameable(&key)
             || project::key_refused(&key, &config.deny_remotes)
         {
             continue;
@@ -215,14 +229,7 @@ pub fn render(
     // Traps met again, whatever their age: most often met first.
     let mut lessons: Vec<&Version> = records
         .iter()
-        .filter(|r| {
-            r.kind == LEARNING
-                && r.seen >= 1
-                && !r.weak
-                && !held(r)
-                && !ended(r)
-                && !superseded(r.id)
-        })
+        .filter(|r| r.kind == LEARNING && r.seen >= 1 && shows(r, &today[..10], superseded))
         .collect();
     lessons.sort_by_key(|r| (std::cmp::Reverse(r.seen), std::cmp::Reverse(r.hlc)));
     lessons.dedup_by_key(|r| r.id);
@@ -233,10 +240,7 @@ pub fn render(
             !lessons.iter().any(|l| l.id == r.id)
                 && r.kind != SUMMARY
                 && r.kind != EXCHANGE
-                && !r.weak
-                && !held(r)
-                && !ended(r)
-                && !superseded(r.id)
+                && shows(r, &today[..10], superseded)
         })
         .collect();
     // Stable, so each group stays newest first.

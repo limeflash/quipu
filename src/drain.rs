@@ -268,7 +268,7 @@ fn project_of(event: &Event, machine: u64) -> String {
 /// The directory whose repository [`project_of`] chose for the event.
 // ponytail: the branch is read when the batch is drained, not captured; a
 // checkout in the minutes between the two files the record under the new one.
-fn repo_dir(event: &Event) -> PathBuf {
+pub(crate) fn repo_dir(event: &capture::Event) -> PathBuf {
     let target = Path::new(&event.target);
     let moved = (event.kind == Kind::Change
         && event.target.is_empty()
