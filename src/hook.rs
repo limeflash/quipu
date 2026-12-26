@@ -737,10 +737,13 @@ fn reaches(
         return Ok(Verdict::Unchecked);
     }
     let mut fence = Fence::new(deny, paths, &named);
-    let stopped = named
-        .paths
-        .iter()
-        .any(|(path, glob)| fence.refuses(path) || (*glob && fence.refuses_pattern(path)));
+    let stopped =
+        named.paths.iter().any(|(path, glob)| {
+            fence.refuses(path) || (*glob && fence.refuses_pattern(path, false))
+        }) || named
+            .listed
+            .iter()
+            .any(|path| fence.refuses(path) || fence.refuses_pattern(path, true));
     match fence.rule {
         Some(rule) => Err(rule),
         // Stopped by the clock, not by a rule.
@@ -937,8 +940,9 @@ impl<'a> Fence<'a> {
     /// shell would expand it. Only what could be is looked at: the folder the
     /// pattern starts from, the folders and links it goes through, and a file
     /// with the name of a refused folder. A folder of any number of plain
-    /// files costs its listing and no more.
-    fn refuses_pattern(&mut self, pattern: &Path) -> bool {
+    /// files costs its listing and no more. With `names`, what the pattern
+    /// ends at is only named, not opened (see [`listings`]).
+    fn refuses_pattern(&mut self, pattern: &Path, names: bool) -> bool {
         if self.deny.is_empty() && self.elsewhere(pattern) {
             return false;
         }
@@ -979,7 +983,7 @@ impl<'a> Fence<'a> {
                 // before it, the folders to go on from.
                 let last = parts.peek().is_none();
                 for (path, file) in matched {
-                    if last && self.refuses(&path) {
+                    if last && !names && self.refuses(&path) {
                         return true;
                     }
                     if !last && !file {
@@ -1023,6 +1027,10 @@ impl<'a> Fence<'a> {
 /// pattern.
 pub(crate) struct Named {
     pub paths: Vec<(PathBuf, bool)>,
+    /// Patterns whose matches the command only prints the names of.
+    listed: Vec<PathBuf>,
+    /// The words that stand for those.
+    listings: HashSet<String>,
     seen: HashSet<PathBuf>,
     /// There is more than can be looked at within the limits.
     pub overflow: bool,
@@ -1034,6 +1042,8 @@ impl Default for Named {
     fn default() -> Named {
         Named {
             paths: Vec::new(),
+            listed: Vec::new(),
+            listings: HashSet::new(),
             seen: HashSet::new(),
             overflow: false,
             started: Instant::now(),
@@ -1125,6 +1135,127 @@ fn starts_comment(before: Option<char>) -> bool {
 
 /// After these, a quoted text is a script of its own.
 const SCRIPT_FLAGS: &[&str] = &["-c", "-lc", "-ic", "-command", "/c", "/k"];
+
+/// What a list of names may go through and stay one.
+const FILTERS: &[&str] = &["grep", "head", "tail", "sort", "uniq", "wc", "cut", "tr"];
+
+/// Whether a quoted word is a regular expression that begins with an escaped
+/// `*`, `?` or `[`: read as a pattern from the root, `'\?\?\?'` is every
+/// folder of the disk. PowerShell does expand a quoted pattern, so one with a
+/// name in it, `'\*\acme\*'`, stays one.
+fn is_escaped_text(word: &str) -> bool {
+    let named = |part: &str| {
+        let mut chars = part.chars();
+        (0..2).all(|_| chars.next().is_some_and(char::is_alphanumeric))
+    };
+    word.strip_prefix('\\')
+        .is_some_and(|rest| rest.starts_with(['*', '?', '[']))
+        && !word.split(['/', '\\']).any(named)
+}
+
+/// Patterns looked for in the rest of their command; more is no plain list.
+const MAX_LISTINGS: usize = 16;
+
+/// Whether a command after a pipe only passes on lines of what it is given.
+/// `grep -r` reads the folder it is in, and `sort --files0-from=-` the files
+/// it is given the names of: of the flags only harmless ones will do.
+fn is_filter(program: &str, args: &[&str]) -> bool {
+    FILTERS.contains(&program)
+        && args
+            .iter()
+            .filter_map(|a| a.trim_start_matches(['"', '\'', '\\']).strip_prefix('-'))
+            .all(|flag| {
+                !flag.contains(['"', '\'', '\\', '$'])
+                    && match flag.strip_prefix('-') {
+                        Some(long) => long.is_empty() || long.starts_with("color"),
+                        None => program != "grep" || !flag.contains(['r', 'R', 'd', 'D', 'f']),
+                    }
+            })
+}
+
+/// The words `/a/b/*` of a command that only have the names in a folder
+/// printed: `ls -d /a/b/* | grep x`. That tells no more than `ls /a/b`, which
+/// names no refused folder either. Anything less plain is left out, and so is
+/// a word used elsewhere in the command, and any whose names could become the
+/// arguments of a program: in `$(…)`, before a pipe to more than a filter, or
+/// where `$_` or `!$` may stand for the last of them.
+fn listings(text: &str) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let last_word = ["$_", "${_", "${!", "!$", "!!", "!*", "!:"];
+    if !text.contains("ls -")
+        || !text.contains("/*")
+        || last_word.iter().any(|name| text.contains(name))
+    {
+        return found;
+    }
+    // The commands, each with whether a pipe leads into it and how many
+    // parentheses and backquotes it is in.
+    let mut commands: Vec<(&str, bool, bool)> = Vec::new();
+    let (mut start, mut piped, mut quote) = (0, false, None);
+    let (mut open, mut ticks) = (0i32, 0);
+    let mut inside = false;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if q == c => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                chars.next();
+            }
+            // Also in double quotes: `"$(ls -d /a/*)"`.
+            (_, '(') => open += 1,
+            (_, ')') => open -= 1,
+            (_, '`') => ticks += 1,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, ';' | '|' | '&' | '\n') => {
+                commands.push((&text[start..at], piped, inside));
+                piped = c == '|' && chars.next_if(|&(_, next)| next == '|').is_none();
+                start = chars.peek().map_or(text.len(), |&(next, _)| next);
+                inside = open != 0 || ticks % 2 != 0;
+            }
+            _ => {}
+        }
+    }
+    commands.push((&text[start..], piped, inside));
+    // From the end: every pipe from the listing on must lead to a filter, as
+    // the loop it is in may be what is piped.
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for (command, piped, inside) in commands.into_iter().rev() {
+        let command = command.trim();
+        let command = command.strip_suffix("2>/dev/null").unwrap_or(command);
+        let mut words = command.split_whitespace();
+        let program = words.next().unwrap_or("");
+        let plain = !command.contains(['"', '\'', '`', '$', '(', ')', '{', '}', '<', '>', '\\']);
+        let args: Vec<&str> = words.collect();
+        let flags = || args.iter().filter(|a| a.starts_with('-'));
+        if program == "ls"
+            && plain
+            && !inside
+            && flags().any(|f| f.contains('d'))
+            && flags().all(|f| f[1..].chars().all(|c| "1adhlrtF".contains(c)))
+        {
+            for word in args
+                .iter()
+                .filter(|a| a.trim_end_matches('/').ends_with("/*"))
+            {
+                *uses.entry(word).or_default() += 1;
+            }
+        }
+        if piped && !is_filter(program, &args) {
+            break;
+        }
+    }
+    if uses.len() > MAX_LISTINGS {
+        return found;
+    }
+    for (word, count) in uses {
+        if text.matches(word).count() == count && !has_wildcard(word.trim_end_matches(['/', '*'])) {
+            found.insert(word.to_string());
+        }
+    }
+    found
+}
 
 /// The bodies of the here-documents of a command that are text to it, not a
 /// script: `cat > notes.md <<'EOF'`, but not `bash <<EOF`. Found by their
@@ -1528,7 +1659,10 @@ impl<'a> Walk<'a> {
         }
         // A bare `*` elsewhere is a list mark or an argument, and `/*`
         // or `**/` a mark in code: a pattern there needs a name too.
+        let escaped = quoted && is_escaped_text(word);
+        let listed = self.shell && named.listings.contains(word);
         let glob = self.shell
+            && !escaped
             && word.contains(['*', '?', '['])
             && (enter || bare || is_path && word.chars().any(char::is_alphanumeric));
         // A sentence's full stop or colon is not the folder's.
@@ -1538,6 +1672,12 @@ impl<'a> Walk<'a> {
                 continue;
             }
             for path in spelled_out(spelling) {
+                if listed {
+                    for from in self.froms() {
+                        named.listed.push(from.join(&path));
+                    }
+                    continue;
+                }
                 named.push(self.cwd.join(&path), glob);
                 let [paper, disk] = &self.tracks;
                 if paper.place.here != self.cwd {
@@ -1555,6 +1695,14 @@ impl<'a> Walk<'a> {
             }
         }
         true
+    }
+
+    /// Every folder a name may be read from.
+    fn froms(&self) -> impl Iterator<Item = &Path> {
+        [Some(self.cwd), self.there.as_deref()]
+            .into_iter()
+            .flatten()
+            .chain(self.tracks.iter().map(|track| track.place.here.as_path()))
     }
 
     /// Where a `cd` leads from `from`, `..` taken off on paper as a shell
@@ -1622,6 +1770,11 @@ impl Named {
     /// The paths in a command or a text. `shell` also reads it as a shell
     /// would, and lets patterns be patterns.
     fn text(&mut self, cwd: &Path, text: &str, shell: bool) {
+        self.listings = if shell {
+            listings(text)
+        } else {
+            HashSet::new()
+        };
         let mut walk = Walk::new(cwd, shell);
         split_words(text).for_each(|w| walk.word(w, true, self));
         // Read with and without the comments: which `#` is one depends on the
@@ -2305,6 +2458,88 @@ mod tests {
 
     /// The brackets of a regular expression are not a shell's: on Windows
     /// `\\[1` read as "any folder of the disk's root".
+    #[test]
+    fn names_in_a_parent_folder_and_escaped_marks_do_not_close_a_session() {
+        let base = crate::newfile::scratch("fence-names");
+        let code = base.join("code");
+        for dir in ["acmework/src", "mine/src"] {
+            std::fs::create_dir_all(code.join(dir)).unwrap();
+        }
+        std::fs::write(code.join("acmework/README.md"), "").unwrap();
+        let space = base.join("space");
+        let paths = vec![code.join("acmework").to_string_lossy().into_owned()];
+        let at = code.to_string_lossy().replace('\\', "/");
+        let denied = |cwd: &Path, command: &str| {
+            let command = command.replace("CODE", &at);
+            let input = vec![("command", json::Value::Str(command))];
+            denied_call(&space, cwd, "Bash", input, &[], &paths)
+        };
+        let mine = code.join("mine");
+        for command in [
+            "ls -d CODE/*",
+            "ls -d CODE/*/ 2>/dev/null",
+            "ls -1d CODE/* /none/*/ | grep -iE 'mine|yours' | head; cd src; cat a | head -9",
+            "cd CODE/mine && ls -d ../*; git log | head -3",
+            "echo \"$(date)\"; ls -d CODE/*/ | sort",
+            "ls -d CODE/* | grep --color=never -v x | sort -r | head -n 3; grep -rn x src",
+        ] {
+            assert!(!denied(&mine, command), "{command}");
+        }
+        for command in [
+            // Goes in, or names the folder itself.
+            "ls CODE/*",
+            "ls -dR CODE/*",
+            "ls -d CODE/*/*",
+            "ls -d CODE/*/src",
+            "ls -d CODE/acme*",
+            "ls -d CODE/acmework",
+            "ls -d CODE/acmework/*",
+            "cat CODE/*/README.md",
+            "for d in CODE/*/; do git -C \"$d\" log; done",
+            // The names become arguments.
+            "ls -d CODE/* | xargs cat",
+            "ls -d CODE/* | sort | while read d; do cat $d/a; done",
+            "for i in 1; do\nls -d CODE/*\ndone | xargs ls",
+            "cat $(ls -d CODE/*)",
+            "cat $(true\nls -d CODE/*\n)",
+            "cat \"$(true;ls -d CODE/*;)\"",
+            "cat `true;ls -d CODE/*;`",
+            "ls -d CODE/* > list; xargs cat < list",
+            "ls -d CODE/*; cd \"$_\"",
+            "ls -d CODE/*; cat ${_}/README.md",
+            "x=_; ls -d CODE/*; cd \"${!x}\"",
+            "ls -d CODE/*\ncat !$/README.md",
+            // The filter reads more than it is given.
+            "cd CODE; ls -d CODE/* | grep -r x",
+            "cd CODE; ls -d CODE/* | grep -in \"-r\" x",
+            "cd CODE; ls -d CODE/* | grep --recursive x",
+            "ls -d CODE/* | tr '\\n' '\\0' | sort --files0-from=-",
+            // Used once more.
+            "ls -d CODE/*; grep -r x CODE/*",
+            "ls -d CODE/*; grep -r x CODE/*/",
+        ] {
+            assert!(denied(&mine, command), "{command}");
+        }
+        // The same marks from the root of a disk, where every folder is one
+        // step nearer: the pattern as such, not what is on this disk.
+        for (word, quoted, glob) in [
+            (r"\?\?\?|key", true, false),
+            (r"\*\*[a-z_]*", true, false),
+            (r"\[a-z]*", true, false),
+            (r"\*\*[a-z_]*", false, true),
+            (r"..\*\acme*", true, true),
+            (r"\*\acme\*", true, true),
+            (r"\*\*\ac*", true, true),
+            (r"C:\code\*", true, true),
+        ] {
+            let mut named = Named::default();
+            Walk::new(&mine, true).look(word, quoted, false, &mut named);
+            if cfg!(windows) {
+                assert!(named.paths.iter().all(|(_, g)| *g == glob), "{word}");
+            }
+        }
+    }
+
     #[test]
     fn a_bracket_nothing_closes_is_no_pattern() {
         for (pattern, name, matches) in [
