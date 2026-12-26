@@ -172,7 +172,7 @@ fn refusals<'a>(
 
 const USAGE: &str =
     "usage: quipu import engram <export.json> --space <name> [--map <file>] [--dry-run] [--force]
-       quipu import quipu <file> --space <name> [--dry-run]
+       quipu import quipu <file> --space <name> [--own] [--dry-run]
        quipu import recallium --space <name> [--map <file>] [--port <n>] [--dry-run]
        quipu import translate --space <name> --next <n> | --apply <file>";
 

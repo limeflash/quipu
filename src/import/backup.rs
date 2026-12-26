@@ -4,7 +4,10 @@
 //! The file is plain text with verbatim conversations in it, so only its
 //! owner can read it. It can also be edited, and can come from another space:
 //! what is read from it is `imported` whatever it says of itself, and a
-//! repository the space refuses, or cannot name, stays out.
+//! repository the space refuses, or cannot name, stays out. With `--own` the
+//! person says that the file is their own export and unchanged: each record
+//! keeps its origin and so its standing, in the language it is in. All the
+//! rest of the door holds as before.
 
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -97,18 +100,25 @@ fn write(dir: &Path, out: &Path) -> Result<Vec<String>, String> {
             index.damaged
         ));
     }
+    said.push(
+        "To take it back in as your own: quipu import quipu <file> --space <name> --own. Without \
+         --own every record comes in as imported, and what you wrote by hand no longer counts as such."
+            .to_string(),
+    );
     Ok(said)
 }
 
 pub fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
-    for line in read(dir, file, args.has("dry-run"))? {
+    for line in read(dir, file, args.has("own"), args.has("dry-run"))? {
         println!("{line}");
     }
     Ok(())
 }
 
-fn read(dir: &Path, file: &Path, dry: bool) -> Result<Vec<String>, String> {
+fn read(dir: &Path, file: &Path, own: bool, dry: bool) -> Result<Vec<String>, String> {
     let mut intake = Intake::open(dir, MAX_TEXT, dry)?;
+    intake.own = own;
+    intake.any_language = own;
     let source = fs::File::open(file).map_err(|e| format!("the export cannot be read: {e}"))?;
     let mut versions = Vec::new();
     let mut unnamed = 0;
@@ -126,7 +136,7 @@ fn read(dir: &Path, file: &Path, dry: bool) -> Result<Vec<String>, String> {
             unnamed += 1;
             continue;
         }
-        if version.origin != IMPORTED {
+        if !own && version.origin != IMPORTED {
             version.sources.push(format!("quipu:{}", version.origin));
         }
         // The version it replaced did not come along.
@@ -208,9 +218,9 @@ mod tests {
         }
 
         let (to, own) = a_space(&base.join("to"));
-        read(&to, &file, true).unwrap();
+        read(&to, &file, false, true).unwrap();
         assert!(records(&to).is_empty(), "a dry run writes nothing");
-        read(&to, &file, false).unwrap();
+        read(&to, &file, false, false).unwrap();
         let expected: Vec<Version> = old[..2]
             .iter()
             .map(|v| Version {
@@ -224,10 +234,91 @@ mod tests {
 
         // Again: nothing is doubled, and what was forgotten stays forgotten.
         crate::heads::forget(&to, 1).unwrap();
-        read(&to, &file, false).unwrap();
+        read(&to, &file, false, false).unwrap();
         let now = records(&to);
         assert_eq!(now.len(), 2);
         assert!(now[0].deleted && !now[1].deleted);
+    }
+
+    #[test]
+    fn ones_own_export_comes_home_with_its_standing() {
+        use crate::record::{BY_HAND, USER_SCOPE};
+        const PROJECT: &str = "github.com/acme/api";
+        let base = newfile::scratch("backup-own");
+        let (from, machine) = a_space(&base.join("from"));
+        let now = crate::time::now_secs();
+        let mut old: Vec<Version> = (1..=12)
+            .map(|n| Version {
+                hlc: (now - 9000 + n as u64) * 1000,
+                title: format!("Staging listens on {}", 8440 + n),
+                trust: String::new(),
+                ..record(n << 96, machine)
+            })
+            .collect();
+        old[0].origin = BY_HAND.into();
+        old[1].weak = true;
+        old[2].trust = "external".into();
+        old[3].supersedes = vec![old[4].id];
+        for (n, rule) in [
+            (5, "Отвечай по-русски и коротко, без повторов"),
+            (6, "Ask first"),
+        ] {
+            old[n].kind = "preference".into();
+            old[n].project = USER_SCOPE.into();
+            old[n].origin = if n == 5 { BY_HAND } else { "captured" }.into();
+            old[n].title = rule.into();
+        }
+        crate::log::append(&from, machine, &old).unwrap();
+        let file = base.join("memory.jsonl");
+        write(&from, &file).unwrap();
+
+        // The start block, and what a search finds in which order.
+        let seen = |dir: &Path| {
+            let index = Index::open(dir).unwrap();
+            let config = space::read_config(dir).unwrap();
+            let found = crate::context::gather(&index, PROJECT, &config).unwrap();
+            let gone = |id| found.superseded.contains_key(&id);
+            let block = crate::context::render(
+                PROJECT,
+                "s2",
+                "startup",
+                &found.records,
+                &found.about_user,
+                &gone,
+                None,
+                &found.lately,
+                now,
+            );
+            let hits: Vec<Vec<u128>> = ["staging port", "8441", "proxy holds 443", "отвечай"]
+                .iter()
+                .map(|text| {
+                    let query = crate::search::Query {
+                        text,
+                        project: None,
+                        kind: None,
+                        strict: false,
+                        limit: 20,
+                        now_ms: now * 1000,
+                    };
+                    let hits = index.search(&query).unwrap();
+                    hits.iter().map(|h| h.record.id).collect()
+                })
+                .collect();
+            (block.unwrap(), hits)
+        };
+        let (home, own) = a_space(&base.join("home"));
+        read(&home, &file, true, false).unwrap();
+        for v in &mut old {
+            v.machine = own;
+        }
+        assert_eq!(records(&home), old);
+        assert_eq!(seen(&home), seen(&from));
+
+        // Without the word of the person the same file has no standing.
+        let (other, _) = a_space(&base.join("other"));
+        read(&other, &file, false, false).unwrap();
+        assert!(records(&other).iter().all(|v| v.origin == IMPORTED));
+        assert_ne!(seen(&other).0, seen(&from).0);
     }
 
     #[test]
@@ -258,13 +349,13 @@ mod tests {
         .collect();
         let file = base.join("x.jsonl");
         fs::write(&file, lines.join("\n")).unwrap();
-        read(&dir, &file, false).unwrap();
+        read(&dir, &file, false, false).unwrap();
         let all = records(&dir);
         assert_eq!(all.iter().map(|v| v.id).collect::<Vec<_>>(), [3]);
         assert_eq!(all[0].origin, IMPORTED, "a file cannot claim a hand");
         assert!(all[0].what.contains("[SECRET:"));
 
         fs::write(&file, format!("{}\nnot a record\n", lines[2])).unwrap();
-        assert!(read(&dir, &file, false).is_err());
+        assert!(read(&dir, &file, false, false).is_err());
     }
 }

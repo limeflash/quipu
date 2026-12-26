@@ -17,6 +17,7 @@ pub(crate) struct Args {
 const SWITCHES: &[&str] = &[
     "yes",
     "force",
+    "own",
     "reproject",
     "strict",
     "dry-run",

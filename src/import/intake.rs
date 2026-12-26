@@ -32,6 +32,11 @@ pub struct Intake {
     /// The most characters kept of one field.
     limit: usize,
     dry: bool,
+    /// The person says these are their own records coming home: what each says
+    /// of its origin stands.
+    pub own: bool,
+    /// The records are taken in the language they are in.
+    pub any_language: bool,
     pub taken: Taken,
     _lock: Option<Lock>,
 }
@@ -83,6 +88,8 @@ impl Intake {
             known,
             limit,
             dry,
+            own: false,
+            any_language: false,
             taken: Taken::default(),
             _lock: lock,
         })
@@ -92,7 +99,8 @@ impl Intake {
         self.known.contains(&id) || self.waiting.values().any(|v| v.id == id)
     }
 
-    /// Takes the versions in, as this machine's and as imported.
+    /// Takes the versions in, as this machine's and, unless they are the
+    /// person's own, as imported.
     pub fn take(&mut self, versions: Vec<Version>) -> Result<(), String> {
         let latest = (time::now_secs() + sync::FUTURE_SECS) * 1000;
         let mut fresh = Vec::new();
@@ -136,7 +144,8 @@ impl Intake {
     /// Whether a record's prose is in the space's language. An exchange is what
     /// was said, word for word, in whatever language that was.
     fn speaks(&self, version: &Version) -> bool {
-        version.kind == EXCHANGE
+        self.any_language
+            || version.kind == EXCHANGE
             || self
                 .language
                 .as_ref()
@@ -144,7 +153,9 @@ impl Intake {
     }
 
     fn clean(&mut self, mut v: Version) -> Version {
-        v.origin = IMPORTED.to_string();
+        if !self.own {
+            v.origin = IMPORTED.to_string();
+        }
         v.machine = self.config.machine_id;
         let mut shortened = false;
         let texts = [
@@ -196,7 +207,7 @@ impl Intake {
                 t.waiting_chars
             ));
         }
-        if self.language.is_none() {
+        if self.language.is_none() && !self.any_language {
             out.push(format!(
                 "the language of the records was not checked: {:?} is not one Quipu can tell",
                 self.config.language()

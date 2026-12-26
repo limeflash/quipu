@@ -248,7 +248,7 @@ Every command takes `--space <name>`. `quipu` with no arguments prints the full 
 | `import engram <export.json>` | take an engram memory in from its own export |
 | `import recallium [--map FILE] [--dry-run]` | take over the memories of a Recallium that runs on this machine ([guide for an agent](docs/MOVE-FROM-RECALLIUM.md)) |
 | `import translate --next <n>` · `--apply <file>` | records not in the space's language wait for a translation: a batch of them, and the way back |
-| `export --out <file>` · `import quipu <file>` | the current records as a plain-text file, one per line, and back |
+| `export --out <file>` · `import quipu <file> [--own]` | the current records as a plain-text file, one per line, and back; `--own` keeps what you wrote by hand as yours |
 | `hook <agent>` · `context` · `mcp` · `remind` | what the agents call: capture, the session-start block, the MCP server (stdio), an optional prompt hint |
 | `drain [--dry-run]` | turn spooled events into records (normally starts by itself) |
 | `eval …` | the measurement harness: latency, redaction, quality, recall, cost |

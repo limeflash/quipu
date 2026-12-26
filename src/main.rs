@@ -87,8 +87,9 @@ usage: quipu <command>
   setup --space <name>             print the settings that connect an agent; changes nothing
   import engram <export.json> --space <name> [--map FILE] [--dry-run] [--force] [--reproject]
                                    take the old memory in from its own export
-  import quipu <file> --space <name> [--dry-run]
-                                   take the records of an export in
+  import quipu <file> --space <name> [--own] [--dry-run]
+                                   take the records of an export in; --own: it is your own export,
+                                   and what you wrote by hand stays so
   import recallium --space <name> [--map FILE] [--port N] [--dry-run]
                                    take over the memories of a Recallium that runs on this machine
   import translate --space <name> --next <n> | --apply <file>
