@@ -73,18 +73,31 @@ pub fn Permissions(changed: Callback<()>) -> impl IntoView {
     let entry = move |p: api::Permission| {
         let waiting = p.state == "waiting";
         let (ask, buttons) = match p.state.as_str() {
+            "waiting" if p.project != "@user" => (
+                tf(
+                    "Not in force. Should this stand as a record of {project}, where every agent reads it?",
+                    &[("project", fmt::project(&p.project))],
+                ),
+                view! { {button(&p.id, "Yes, always", true)}{button(&p.id, "No", false)} }.into_any(),
+            ),
             "waiting" => (
-                tr("Not in force. Should every agent be allowed this, in every project, from now on?"),
+                tr("Not in force. Should every agent be allowed this, in every project, from now on?").to_string(),
                 view! { {button(&p.id, "Yes, always", true)}{button(&p.id, "No", false)} }.into_any(),
             ),
             "in_force" => (
-                tr("In force. It was recorded without asking you. Keep it?"),
+                tr("In force. It was recorded without asking you. Keep it?").to_string(),
                 view! { {button(&p.id, "Keep", true)}{button(&p.id, "Take out", false)} }.into_any(),
             ),
             _ => (
-                tr("You said no. It will not be suggested again."),
+                tr("You said no. It will not be suggested again.").to_string(),
                 button(&p.id, "Allow after all", true).into_any(),
             ),
+        };
+        let origin = match p.origin.as_str() {
+            "imported" => Some(tr("from an import")),
+            "agent-note" => Some(tr("noted by the agent while it worked")),
+            "agent" => Some(tr("from your export, written by hand")),
+            _ => None,
         };
         let replaces = (!p.replaces.is_empty())
             .then(|| tf("A yes replaces: {titles}", &[("titles", p.replaces.join("; "))]));
@@ -93,7 +106,7 @@ pub fn Permissions(changed: Callback<()>) -> impl IntoView {
             <div style="display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 12px; padding: 12px; border-radius: 10px; background: #0E0F11">
                 <span style=format!("width: 8px; height: 8px; margin-top: 6px; border-radius: 2px; box-sizing: border-box; {}", if waiting { "background: #F5C518" } else { "border: 1px solid #85868C" })></span>
                 <span style="display: flex; flex-direction: column; gap: 4px; min-width: 0">
-                    <span class="pre" style="font-weight: 500"><Text text=p.title/></span>
+                    <span class="pre" style="font-weight: 500"><Text text=p.title/>{origin.map(|o| view! { <span class="t3" style="font-size: 12px; font-weight: 400">{format!(" · {o}")}</span> })}</span>
                     <span class="pre t2"><Text text=p.what/></span>
                     <span class="t3" style="font-size: 12px">
                         {fmt::date_time(&p.at)}
