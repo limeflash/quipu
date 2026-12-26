@@ -835,6 +835,54 @@ mod tests {
     }
 
     #[test]
+    fn a_note_can_be_written_only_where_the_agent_is_the_writer() {
+        let mut s = server();
+        s.session = "sess-9".into();
+        let offered = |s: &Server| {
+            let list = json::to_string(&tools(s.notes())).contains("mem_note");
+            let said = instructions(&s.space_dir, s.notes());
+            assert_eq!(said.contains("mem_note"), list);
+            assert_eq!(said.contains("nothing to save"), !list);
+            list
+        };
+        let config = |text: &str| {
+            std::fs::write(s.space_dir.join(space::CONFIG_FILE), text).unwrap();
+        };
+        let args = r#"{"kind":"decision","title":"One queue","what":"Writes go through it."}"#;
+        for text in ["machine_id = 1\n", "machine_id = 1\nwriter = exchanges\n"] {
+            config(text);
+            assert!(!offered(&s));
+            assert!(call(&s, "mem_note", args).1);
+        }
+        config("machine_id = 1\nwriter = agent\n");
+        assert!(offered(&s));
+        // A page's words, met again in an old record.
+        let old = Version {
+            id: 9,
+            hlc: 9_000,
+            machine: 1,
+            kind: "discovery".into(),
+            project: "github.com/o/r".into(),
+            title: "Zebra from a page".into(),
+            trust: trust::EXTERNAL.into(),
+            ..Version::default()
+        };
+        log::append(&s.space_dir, 1, &[old]).unwrap();
+        assert!(!call(&s, "mem_search", r#"{"query":"zebra"}"#).1);
+        let (said, failed) = call(&s, "mem_note", args);
+        assert!(!failed, "{said}");
+        let noted = Index::open(&s.space_dir).unwrap().by_session("sess-9");
+        assert_eq!(noted.unwrap()[0].trust, trust::EXTERNAL);
+        // Not in a refused folder, nor for an agent that does not say which
+        // session it is.
+        s.refused = true;
+        assert!(!s.notes() && call(&s, "mem_note", args).1);
+        (s.refused, s.session) = (false, String::new());
+        assert!(!s.notes() && call(&s, "mem_note", args).1);
+        std::fs::remove_dir_all(&s.space_dir).unwrap();
+    }
+
+    #[test]
     fn the_instructions_name_the_language_set_for_the_space() {
         let s = server();
         assert!(

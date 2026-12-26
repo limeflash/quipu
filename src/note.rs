@@ -14,6 +14,7 @@ use crate::hook::{self, State};
 use crate::index::Index;
 use crate::json::Value;
 use crate::record::{self, AGENT_NOTE, Version, short_id};
+use crate::writer::Writer;
 use crate::{drain, log, project, redact, space, time, trust};
 
 /// Notes one session may write.
@@ -49,10 +50,9 @@ pub const INSTRUCTION: &str = "What is asked and answered is kept by itself. \
 With mem_note add only what matters later and is not plain from the code: a decision and its reason, the cause of a bug, a way that failed. \
 At most a few notes per task, at the end of a piece of work.";
 
-/// Whether the space lets the agent write notes: not before there is a
-/// setting for it (`writer = agent`).
-pub fn offered(_config: &space::Config) -> bool {
-    false
+/// Whether the space lets the agent write notes.
+pub fn offered(config: &space::Config) -> bool {
+    Writer::from_config(&config.writer) == Ok(Writer::Agent)
 }
 
 /// Where and for whom a note is written.

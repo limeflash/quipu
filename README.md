@@ -271,7 +271,7 @@ flowchart LR
 
 1. **Capture.** `quipu hook` reads one hook payload, removes secrets, writes one file to the spool and exits.
 2. **Write.** At the end of a turn a detached drain sends the spooled events through the space's model chain, with fallback from one backend to the next. What the model writes is validated, redacted again and appended to the log; an existing record gets a new version instead of a duplicate.
-3. **Recall.** `quipu context` prints the `<quipu-memory>` block at session start. `quipu mcp` serves the read tools: `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`. Records come back as fenced, labelled data, only inside the project they belong to.
+3. **Recall.** `quipu context` prints the `<quipu-memory>` block at session start. `quipu mcp` serves the read tools: `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`; in a space with `writer = agent` also `mem_note`, with which the agent keeps a note. Records come back as fenced, labelled data, only inside the project they belong to.
 4. **Sync.** A space with a store and a key publishes after a drain and takes the other machines' packs at session start and every five minutes while an agent is open.
 
 ## Design
