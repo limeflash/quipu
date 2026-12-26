@@ -6,9 +6,9 @@ Thanks for looking. Quipu is small on purpose; these rules keep it that way.
 
 - **The standard library only.** The memory (`Cargo.toml` at the root) has no crates: not in
   `[dependencies]`, `[dev-dependencies]` or `[build-dependencies]`. HTTPS goes through the system
-  `curl` as a child process; cryptography and key storage through the operating system
-  (CommonCrypto and the Keychain on macOS, BCrypt/CNG and DPAPI on Windows) via `extern`
-  declarations. Nobody writes cryptography here. CI fails a pull request that adds a dependency.
+  `curl` as a child process; cryptography through the operating system (CommonCrypto on macOS,
+  BCrypt/CNG on Windows) via `extern` declarations. The key is a private file, `sync.key`.
+  Nobody writes cryptography here. CI fails a pull request that adds a dependency.
   A new one needs an entry in [DEPENDENCIES.md](DEPENDENCIES.md) with the reason first.
   The web page in `ui/` is a crate of its own and has the few crates listed there.
 - **macOS and Windows are both first-class.** A test that passes on one only is a bug. CI runs

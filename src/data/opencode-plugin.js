@@ -12,6 +12,10 @@ export default Plugin.define({
     const owner = Symbol("quipu");
     const sessions = new Map();
     const send = (payload) => {
+      // OpenCode runs a copy of this plugin per open folder and each copy
+      // sees every event: only the first copy that is still loaded sends. The
+      // others keep what they saw, to go on when that one is unloaded.
+      if ((globalThis.__quipuOwner ??= owner) !== owner) return;
       try {
         const child = spawn(BIN, ["hook", "opencode", "--space", SPACE], {
           stdio: ["pipe", "ignore", "ignore"], detached: true, windowsHide: true,
@@ -25,30 +29,32 @@ export default Plugin.define({
     try {
       iterator = ctx.event.subscribe({ types: [
         "session.created", "session.inbox.enqueued", "session.tool.input.started",
-        "session.tool.called", "session.tool.success", "session.text.ended",
+        "session.tool.called", "session.tool.success", "session.tool.failed", "session.text.ended",
         "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
       ] })[Symbol.asyncIterator]();
       (async () => {
         try {
           for await (const event of { [Symbol.asyncIterator]: () => iterator }) {
             if (stopped) break;
-            // OpenCode runs a copy of this plugin per open folder and each copy
-            // sees every event: only the first copy that is still loaded sends.
-            if ((globalThis.__quipuOwner ??= owner) !== owner) continue;
             try {
               const data = event.data;
               const id = data.sessionID;
               if (!id) continue;
               let session = sessions.get(id);
               if (!session) {
-                session = { cwd: "", text: "", calls: new Map() };
+                session = { cwd: "", helper: false, text: "", calls: new Map() };
                 sessions.set(id, session);
               }
-              if (event.type === "session.created") session.cwd = data.location?.directory ?? "";
+              if (event.type === "session.created") {
+                session.cwd = data.location?.directory ?? "";
+                // Only a helper's session is created with a parent; a fork the
+                // person makes comes as session.forked and stays theirs.
+                session.helper = Boolean(data.parentID);
+              }
               const base = { session_id: id, cwd: event.location?.directory ?? session.cwd ?? "" };
               switch (event.type) {
                 case "session.inbox.enqueued":
-                  if (data.item?.type === "user") send({ hook_event_name: "UserPromptSubmit", ...base, prompt: data.item.payload?.text ?? "" });
+                  if (data.item?.type === "user") send({ hook_event_name: "UserPromptSubmit", ...base, prompt: data.item.payload?.text ?? "", by_program: session.helper });
                   break;
                 case "session.tool.input.started":
                   session.calls.set(data.id, { name: data.name });
@@ -75,6 +81,20 @@ export default Plugin.define({
                     }
                   } else if (call?.name) {
                     send({ hook_event_name: "PostToolUse", ...base, tool_name: call.name, tool_input: call.input ?? {}, tool_response: response });
+                  }
+                  break;
+                }
+                case "session.tool.failed": {
+                  const call = session.calls.get(data.id);
+                  session.calls.delete(data.id);
+                  // Without an input the call was never made. A command that
+                  // exits with an error comes as a success, with its output.
+                  const cancelled = ["aborted", "permission.rejected"].includes(data.error?.type)
+                    // A shell command the person stopped fails like any other.
+                    || data.metadata?.interrupted === true
+                    || data.error?.message === "Command interrupted by the user before it started.";
+                  if (call?.name && call.input && !cancelled) {
+                    send({ hook_event_name: "PostToolUseFailure", ...base, tool_name: call.name, tool_input: call.input, error: data.error?.message ?? "" });
                   }
                   break;
                 }

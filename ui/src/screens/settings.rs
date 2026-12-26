@@ -114,7 +114,9 @@ fn chevron() -> impl IntoView {
 /// The hooks an agent gets, by name, for the uninstall panel.
 fn hook_names(agent: &str) -> &'static str {
     match agent {
-        "claude-code" => "PostToolUse, UserPromptSubmit, Stop, SessionEnd, SessionStart",
+        "claude-code" => {
+            "PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop, SessionEnd, SessionStart"
+        }
         "codex" => "PostToolUse, UserPromptSubmit, Stop, SessionStart",
         _ => "",
     }

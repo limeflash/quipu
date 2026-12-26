@@ -114,7 +114,7 @@ Además:
 - **Historial, no sobrescritura.** Los registros tienen versiones: `quipu history` lista cada versión, `quipu restore` recupera una y `quipu forget` saca un registro de todas las respuestas en todos los dispositivos.
 - **Trabajo y vida personal separados por construcción.** Un *espacio* tiene su propio directorio, su clave, su almacén y su cadena de modelos. Un proceso abre exactamente uno, y cada comando recibe `--space` sin valor por defecto. Las listas de denegación (`deny_remotes`, `deny_paths`) descartan, antes de llegar al disco, los eventos de repositorios que no deben estar ahí.
 - **Cero crates en la memoria.** El almacenamiento, el índice, la búsqueda de texto completo, JSON, el servidor MCP y el servidor HTTP que hay detrás de la página están escritos aquí sobre `std`. HTTPS pasa por el `curl` del sistema.
-- **Ninguna criptografía escrita aquí.** El cifrado y el almacenamiento de claves son los del sistema operativo: CommonCrypto y el Llavero en macOS, BCrypt (CNG) y DPAPI en Windows, invocados mediante `extern`.
+- **Ninguna criptografía escrita aquí.** El cifrado es el del sistema operativo: CommonCrypto en macOS, BCrypt (CNG) en Windows, invocados mediante `extern`. La clave es un archivo privado en la carpeta del espacio, `sync.key`. Una copia de seguridad es una copia de la carpeta `~/.quipu`, claves incluidas.
 - **macOS y Windows son ciudadanos de primera.** Una prueba que pasa solo en uno de los dos es un error.
 
 La única excepción a «cero crates» es la propia página: `ui/` es un paquete aparte (Leptos, compilado a WebAssembly) que el binario de la memoria ni enlaza ni necesita. Consulta [DEPENDENCIES.md](DEPENDENCIES.md).

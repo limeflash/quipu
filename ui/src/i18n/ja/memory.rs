@@ -119,8 +119,8 @@ pub const TABLE: &[(&str, &str)] = &[
     ("waiting", "待機中"),
     ("turn not ended", "ターン未完了"),
     (
-        "The agent stopped before its turn ended and changed no file. It is recorded as it is a day after its last event.",
-        "エージェントがターンの終了前に停止し、ファイルを変更していません。最後のイベントから1日後にそのまま記録されます。",
+        "The last turn has not ended. What still waits is recorded as it is, a day after its last event.",
+        "最後のターンが終了していません。まだ待っている分は、最後のイベントから1日後にそのまま記録されます。",
     ),
     ("done", "完了"),
     ("parked", "保留"),

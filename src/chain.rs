@@ -10,9 +10,11 @@
 //! (docs/engram.md §3.4): a quota error backs off with doubling delays,
 //! a retired model is switched off until the configuration changes, an
 //! authentication error blocks the whole provider for this call, a network
-//! error is retried soon. State is kept in a small file so that every
+//! error and a refused request are retried soon, a model that replies with
+//! no text a little later. State is kept in a small file so that every
 //! process honours the same back-off.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -30,6 +32,8 @@ const QUOTA_FIRST_BLOCK: u64 = 900;
 const QUOTA_MAX_BLOCK: u64 = 7200;
 const AUTH_BLOCK: u64 = 3600;
 const TRANSIENT_BLOCK: u64 = 120;
+/// How long a model rests that gave nothing, also when asked again.
+const EMPTY_BLOCK: u64 = 600;
 /// A model its provider says is gone is left alone for a day, not for good:
 /// the verdict is read from an error message and can be wrong.
 const RETIRED_BLOCK: u64 = 86_400;
@@ -52,10 +56,14 @@ pub enum Class {
     Retired,
     /// 401/403, not signed in: the provider is skipped.
     Auth,
+    /// 400/413/422: this one request is refused, it may be too long.
+    Refused,
     /// Network, 5xx, timeout: try again soon.
     Transient,
-    /// The backend answered, but with nothing usable.
+    /// The backend answered, but not with a model's reply.
     Output,
+    /// The model replied with no text.
+    Empty,
 }
 
 #[derive(Debug)]
@@ -106,10 +114,23 @@ pub trait Backend {
 #[derive(Debug, PartialEq)]
 pub struct NoAnswer {
     pub why: String,
-    /// True when at least one backend answered but the answer was unusable:
-    /// the request, not the chain, is the likely problem. False when no
-    /// backend could be reached at all.
-    pub replied: bool,
+    pub got: Got,
+}
+
+/// The most that any backend gave when none gave a usable answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Got {
+    /// Nothing was sent: there is no backend, or every one is waiting.
+    NotAsked,
+    /// No word of a model: none could be reached, or its limit is used up.
+    Silence,
+    /// A refusal, or no text also when asked again, from a backend that has
+    /// just answered another request, when no other backend waits out a
+    /// limit: the fault is this one's. Else it is [`Got::Silence`].
+    Empty,
+    /// Text that could not be used: the request, not the chain, is the
+    /// likely problem.
+    Unusable,
 }
 
 /// What one completed call cost.
@@ -126,6 +147,9 @@ pub struct Call {
     /// was sent back for repair (a repair costs the whole prompt again), or
     /// what the caller let pass.
     pub note: String,
+    /// Links to other records in the reply that led nowhere, as the caller
+    /// counted them.
+    pub lost_links: usize,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -142,6 +166,8 @@ pub struct Chain {
     backends: Vec<Box<dyn Backend>>,
     state_path: PathBuf,
     space_dir: PathBuf,
+    /// When each backend last answered.
+    answered: RefCell<HashMap<String, u64>>,
 }
 
 impl Chain {
@@ -150,6 +176,7 @@ impl Chain {
             backends,
             state_path: space_dir.join(STATE_FILE),
             space_dir: space_dir.to_path_buf(),
+            answered: RefCell::default(),
         }
     }
 
@@ -248,7 +275,8 @@ impl Chain {
         let mut call = Call::default();
         let mut reasons = Vec::new();
         let mut no_auth: Vec<String> = Vec::new();
-        let mut replied = false;
+        let mut got = Got::NotAsked;
+        let mut one_is_limited = false;
         let started = Instant::now();
 
         for backend in &self.backends {
@@ -268,12 +296,16 @@ impl Chain {
                 continue;
             }
             let limit = backend.hourly_limit();
-            if limit > 0 && st.calls.len() >= limit {
+            let used_up = limit > 0 && st.calls.len() >= limit;
+            if used_up {
                 st.blocked_until = st
                     .blocked_until
                     .max(st.calls.iter().min().copied().unwrap_or(now) + HOUR);
             }
             if st.blocked_until > now {
+                // Until its rests are at their longest: a limit that comes
+                // back four times in a row may be used up for days.
+                one_is_limited |= used_up || (1..4).contains(&st.strikes);
                 reasons.push(format!(
                     "{name}: waiting {} min",
                     (st.blocked_until - now).div_ceil(60)
@@ -281,13 +313,18 @@ impl Chain {
                 continue;
             }
 
+            let answered = self.answered.borrow().get(name).copied();
+            let works = answered.is_some_and(|at| now < at + EMPTY_BLOCK);
+            let mut mute = !works;
             let mut prompt = user.to_string();
             for round in 0..2 {
                 call.attempts += 1;
+                got = got.max(Got::Silence);
                 st.calls.push(now);
                 let problem = match backend.call(system, &prompt) {
                     Ok(reply) => {
-                        replied = true;
+                        got = Got::Unusable;
+                        mute = false;
                         call.input_tokens += reply.input_tokens;
                         call.cached_tokens += reply.cached_tokens;
                         call.output_tokens += reply.output_tokens;
@@ -297,6 +334,7 @@ impl Chain {
                                 st.last_error.clear();
                                 crate::access::clear(&self.space_dir, name);
                                 crate::access::touch(&self.space_dir, name, now);
+                                self.answered.borrow_mut().insert(name.to_string(), now);
                                 call.backend = name.to_string();
                                 call.ms = started.elapsed().as_millis() as u64;
                                 self.save(&state);
@@ -305,7 +343,12 @@ impl Chain {
                             Err(reason) => reason,
                         }
                     }
-                    Err(failure) if failure.class == Class::Output => failure.message,
+                    Err(failure) if matches!(failure.class, Class::Output | Class::Empty) => {
+                        if works && round > 0 && failure.class == Class::Empty {
+                            got = got.max(Got::Empty);
+                        }
+                        failure.message
+                    }
                     Err(failure) => {
                         st.last_error.clone_from(&failure.message);
                         match failure.class {
@@ -320,6 +363,8 @@ impl Chain {
                                 st.blocked_until = now + RETIRED_BLOCK;
                             }
                             Class::Auth => {
+                                // Not waiting for its limit any more.
+                                st.strikes = 0;
                                 st.blocked_until = now + AUTH_BLOCK;
                                 no_auth.push(backend.provider().to_string());
                                 crate::access::record(
@@ -331,7 +376,8 @@ impl Chain {
                                     now,
                                 );
                             }
-                            Class::Transient | Class::Output => {
+                            Class::Refused if works => got = got.max(Got::Empty),
+                            Class::Refused | Class::Transient | Class::Output | Class::Empty => {
                                 st.blocked_until = now + TRANSIENT_BLOCK
                             }
                         }
@@ -340,24 +386,34 @@ impl Chain {
                     }
                 };
                 // An unusable reply is not the backend's fault: no penalty,
-                // one repair round, then the next backend.
+                // one repair round, then the next backend. One with no text
+                // in it may be: a model that gives nothing else rests.
                 if round == 0 {
                     call.note = problem.clone();
                     prompt = format!(
                         "{user}\n\n## Your previous reply was rejected\n{problem}\nReply again with one JSON object and nothing else."
                     );
                 } else {
+                    if mute {
+                        st.strikes = 0;
+                        st.last_error.clone_from(&problem);
+                        st.blocked_until = now + EMPTY_BLOCK;
+                    }
                     reasons.push(format!("{name}: unusable reply ({problem})"));
                 }
             }
         }
         self.save(&state);
+        // That one may still take what the others gave nothing for.
+        if one_is_limited && got == Got::Empty {
+            got = Got::Silence;
+        }
         let why = if reasons.is_empty() {
             "no model is configured for this space".to_string()
         } else {
             reasons.join("; ")
         };
-        Err(NoAnswer { why, replied })
+        Err(NoAnswer { why, got })
     }
 
     /// Sends one small fixed request to every backend, ignoring back-off
@@ -405,7 +461,7 @@ impl Chain {
                     output_tokens: reply.output_tokens,
                     attempts: 1,
                     ms: started.elapsed().as_millis() as u64,
-                    note: String::new(),
+                    ..Call::default()
                 }),
             Err(failure) => {
                 if failure.class == Class::Auth {
@@ -998,7 +1054,7 @@ impl Backend for Ollama {
             .unwrap_or("")
             .to_string();
         if text.trim().is_empty() {
-            return Err(Failure::new(Class::Output, "empty reply"));
+            return Err(Failure::new(Class::Empty, "empty reply"));
         }
         let num = |key: &str| reply.num_at(key).unwrap_or(0);
         Ok(Reply {
@@ -1073,20 +1129,25 @@ fn post_json(
         ));
     }
     let (body, status) = out.rsplit_once('\n').unwrap_or((&out, ""));
-    let class = match status.trim() {
-        "200" => None,
-        "429" => Some(Class::Quota),
-        "404" | "410" => Some(Class::Retired),
-        "401" | "403" => Some(Class::Auth),
-        _ => Some(Class::Transient),
-    };
-    if let Some(class) = class {
+    if let Some(class) = http_failure(status.trim()) {
         return Err(Failure::new(
             class,
             format!("HTTP {}: {}", status.trim(), body.trim()),
         ));
     }
     json::parse(body).map_err(|_| Failure::new(Class::Output, "the provider's answer is not JSON"))
+}
+
+/// What an HTTP status says of the request it answers; `200` is no failure.
+fn http_failure(status: &str) -> Option<Class> {
+    match status {
+        "200" => None,
+        "429" => Some(Class::Quota),
+        "404" | "410" => Some(Class::Retired),
+        "401" | "403" => Some(Class::Auth),
+        "400" | "413" | "422" => Some(Class::Refused),
+        _ => Some(Class::Transient),
+    }
 }
 
 /// An OpenCode Go subscription: its models that speak OpenAI's
@@ -1182,7 +1243,7 @@ fn response(reply: &Value) -> Result<Reply, Failure> {
         .filter_map(|part| part.str_at("text").map(str::to_string))
         .collect();
     if text.trim().is_empty() {
-        return Err(Failure::new(Class::Output, "empty reply"));
+        return Err(Failure::new(Class::Empty, "empty reply"));
     }
     let usage = reply.get("usage");
     let num = |key: &str| usage.and_then(|u| u.num_at(key)).unwrap_or(0);
@@ -1208,7 +1269,7 @@ fn completion(reply: &Value) -> Result<Reply, Failure> {
         .unwrap_or("")
         .to_string();
     if text.trim().is_empty() {
-        return Err(Failure::new(Class::Output, "empty reply"));
+        return Err(Failure::new(Class::Empty, "empty reply"));
     }
     let usage = reply.get("usage");
     let num = |key: &str| usage.and_then(|u| u.num_at(key)).unwrap_or(0);
@@ -1337,7 +1398,7 @@ impl Backend for Claude {
         };
         let text = reply.str_at("result").unwrap_or("").to_string();
         if text.trim().is_empty() {
-            return Err(Failure::new(Class::Output, "empty reply"));
+            return Err(Failure::new(Class::Empty, "empty reply"));
         }
         let usage = |key: &str| reply.get("usage").and_then(|u| u.num_at(key)).unwrap_or(0);
         Ok(Reply {
@@ -1573,7 +1634,7 @@ impl Backend for Codex {
                     output_tokens,
                 })
             }
-            Some(0) => Err(Failure::new(Class::Output, "empty reply")),
+            Some(0) => Err(Failure::new(Class::Empty, "empty reply")),
             Some(_) => {
                 let message = format!("{} {}", err.trim(), out.trim());
                 Err(Failure::new(classify(&message), message.trim()))
@@ -1640,7 +1701,7 @@ impl Backend for Program {
                 cached_tokens: 0,
                 output_tokens: 0,
             }),
-            Some(0) => Err(Failure::new(Class::Output, "empty reply")),
+            Some(0) => Err(Failure::new(Class::Empty, "empty reply")),
             Some(_) => Err(Failure::new(classify(&err), err.trim())),
         }
     }
@@ -1884,18 +1945,68 @@ pub mod tests {
             &space,
             vec![Scripted::new("n:1", vec![Ok("bad"), Ok("bad")])],
         );
-        assert!(useless.complete("s", "u", 1000, &ok).unwrap_err().replied);
-        let unreachable = chain(
-            &space,
-            vec![Scripted::new("q:1", vec![Err(Class::Transient)])],
-        );
-        assert!(
-            !unreachable
-                .complete("s", "u", 1000, &ok)
-                .unwrap_err()
-                .replied
-        );
+        let got = |c: &Chain| c.complete("s", "u", 1000, &ok).unwrap_err().got;
+        assert_eq!(got(&useless), Got::Unusable);
+        let gone = chain(&space, vec![Scripted::new("g:1", vec![Err(Class::Quota)])]);
+        assert_eq!((got(&gone), got(&gone)), (Got::Silence, Got::NotAsked));
+        for (n, (script, expected)) in [
+            (vec![Err(Class::Transient)], Got::Silence),
+            (vec![Err(Class::Empty), Err(Class::Empty)], Got::Silence),
+            (vec![Err(Class::Refused)], Got::Silence),
+            (vec![Err(Class::Output), Err(Class::Output)], Got::Silence),
+            (vec![Ok("bad"), Err(Class::Empty)], Got::Unusable),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let c = chain(&space, vec![Scripted::new(&format!("q:{n}"), script)]);
+            assert_eq!(got(&c), expected, "{n}");
+        }
         assert!(c.status(1000)[0].contains("ready"), "{:?}", c.status(1000));
+
+        // One that has just answered works: a request it gives nothing for is
+        // at fault itself, and the next one is sent.
+        let empty = || Err(Class::Empty);
+        for (n, script) in [vec![empty(), empty()], vec![Err(Class::Refused)]]
+            .into_iter()
+            .enumerate()
+        {
+            let script = [vec![Ok("good")], script].concat().repeat(2);
+            let c = chain(&space, vec![Scripted::new(&format!("w:{n}"), script)]);
+            let at = |now| {
+                c.complete("s", "u", now, &ok)
+                    .map(|_| ())
+                    .map_err(|e| e.got)
+            };
+            assert_eq!([at(1000), at(1000)], [Ok(()), Err(Got::Empty)]);
+            let later = 1000 + EMPTY_BLOCK;
+            assert_eq!([at(1000), at(later)], [Ok(()), Err(Got::Silence)]);
+        }
+        // Not while another waits out its limit: that one may take it.
+        let script = vec![Ok("good"), Err(Class::Refused)];
+        let rests = Scripted::new("w:rests", vec![Err(Class::Quota)]);
+        let c = chain(&space, vec![rests, Scripted::new("w:backup", script)]);
+        c.complete("s", "u", 1000, &ok).unwrap();
+        assert_eq!(got(&c), Got::Silence);
+        // One that is signed out, or limited again and again, may not.
+        for (n, (class, times)) in [(Class::Auth, 1), (Class::Quota, 4)]
+            .into_iter()
+            .enumerate()
+        {
+            let main = Scripted::new(&format!("m{n}:out"), vec![Err(class); times]);
+            let script = [vec![Ok("good"); times], vec![Err(Class::Refused)]].concat();
+            let c = chain(&space, vec![main, Scripted::new(&format!("b:{n}"), script)]);
+            let mut now = 1000;
+            for _ in 0..times {
+                now += QUOTA_MAX_BLOCK;
+                c.complete("s", "u", now, &ok).unwrap();
+            }
+            assert_eq!(c.complete("s", "u", now, &ok).unwrap_err().got, Got::Empty);
+        }
+        let script = vec![Ok("good"), empty(), Err(Class::Transient)];
+        let gone = chain(&space, vec![Scripted::new("w:gone", script)]);
+        gone.complete("s", "u", 1000, &ok).unwrap();
+        assert_eq!(got(&gone), Got::Silence);
 
         let repaired = chain(
             &space,
@@ -1909,6 +2020,53 @@ pub mod tests {
         );
         assert_eq!(call.note, "must start with good");
         fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_model_that_gives_nothing_rests_unless_it_has_just_answered() {
+        let space = temp_space();
+        let nothing = vec![Err(Class::Empty), Err(Class::Output)];
+        let script = [&nothing[..], &[Ok("good")], &nothing, &[Ok("good")]].concat();
+        let c = chain(&space, vec![Scripted::new("a:1", script)]);
+        let at = |now| {
+            c.complete("s", "u", now, &ok)
+                .map(|_| ())
+                .map_err(|e| e.got)
+        };
+        assert_eq!(
+            [at(1000), at(1060)],
+            [Err(Got::Silence), Err(Got::NotAsked)]
+        );
+        assert!(c.status(1000)[0].contains("waiting 10 min"));
+        // A limit is not taken for one that came back.
+        assert_eq!(c.load()["a:1"].strikes, 0);
+        let now = 1000 + EMPTY_BLOCK;
+        assert_eq!([at(now), at(now + 9)], [Ok(()), Err(Got::Silence)]);
+        assert_eq!(at(now + 18), Ok(()));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_limit_that_is_over_holds_no_count_back() {
+        // The first model was limited once; now it is signed out, or it gives
+        // nothing.
+        for after in [
+            &[Err(Class::Auth)][..],
+            &[Err(Class::Empty), Err(Class::Empty)],
+        ] {
+            let space = temp_space();
+            let script = [&[Err(Class::Quota)], after].concat();
+            let second = vec![Ok("good"), Ok("good"), Err(Class::Refused)];
+            let models = [("a:1", script), ("b:1", second)];
+            let models = models.map(|(name, script)| Scripted::new(name, script));
+            let c = chain(&space, models.into());
+            let now = 1000 + QUOTA_FIRST_BLOCK;
+            c.complete("s", "u", 1000, &ok).unwrap();
+            c.complete("s", "u", now, &ok).unwrap();
+            let refused = c.complete("s", "u", now + 1, &ok).unwrap_err();
+            assert_eq!(refused.got, Got::Empty, "{}", refused.why);
+            fs::remove_dir_all(&space).unwrap();
+        }
     }
 
     #[test]
@@ -2003,6 +2161,16 @@ pub mod tests {
     }
 
     #[test]
+    fn a_reply_without_text_is_an_empty_one() {
+        let of = |body: &str| json::parse(body).unwrap();
+        let chat = completion(&of(r#"{"choices":[{"message":{"content":" "}}]}"#));
+        let responses = response(&of(r#"{"output":[]}"#));
+        for reply in [chat, responses] {
+            assert_eq!(reply.err().map(|f| f.class), Some(Class::Empty));
+        }
+    }
+
+    #[test]
     fn an_empty_chain_says_so() {
         let space = temp_space();
         let none = chain(&space, vec![])
@@ -2012,7 +2180,7 @@ pub mod tests {
             none,
             NoAnswer {
                 why: "no model is configured for this space".to_string(),
-                replied: false
+                got: Got::NotAsked
             }
         );
         fs::remove_dir_all(&space).unwrap();
@@ -2275,6 +2443,8 @@ pub mod tests {
             Class::Auth
         );
         assert_eq!(classify("connection reset by peer"), Class::Transient);
+        assert_eq!(http_failure("400"), Some(Class::Refused));
+        assert_eq!(http_failure("503"), Some(Class::Transient));
     }
 
     #[test]

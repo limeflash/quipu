@@ -116,7 +116,7 @@ Ayrıca:
 - **Üzerine yazma değil, geçmiş.** Kayıtların sürümleri tutulur: `quipu history` her sürümü listeler, `quipu restore` birini geri getirir, `quipu forget` bir kaydı her makinedeki her yanıttan çıkarır.
 - **İş ve kişisel, yapısı gereği ayrı.** Bir *alan* (space) kendi dizinine, anahtarına, deposuna ve model zincirine sahiptir. Bir süreç tam olarak bir tanesini açar ve her komut varsayılansız `--space` ister. Yasak listeleri (`deny_remotes`, `deny_paths`), orada bulunmaması gereken depolardan gelen olayları diske yazılmadan önce eler.
 - **Bellekte sıfır crate.** Depolama, dizin, tam metin arama, JSON, MCP sunucusu ve sayfanın arkasındaki HTTP sunucusu burada `std` ile yazıldı. HTTPS sistemin `curl`'ü üzerinden gider.
-- **Burada yazılmış kriptografi yok.** Şifreleme ve anahtar saklama işletim sistemine aittir: macOS'ta CommonCrypto ve Keychain, Windows'ta BCrypt (CNG) ve DPAPI; `extern` ile çağrılır.
+- **Burada yazılmış kriptografi yok.** Şifreleme işletim sistemine aittir: macOS'ta CommonCrypto, Windows'ta BCrypt (CNG); `extern` ile çağrılır. Anahtar, alanın klasöründeki özel bir dosyadır: `sync.key`. Yedek, `~/.quipu` klasörünün anahtarlar dahil bir kopyasıdır.
 - **macOS ve Windows birinci sınıf.** Yalnızca birinde geçen bir test bir hatadır.
 
 "Sıfır crate" kuralının tek istisnası sayfanın kendisidir: `ui/`, bellek ikilisinin ne bağlandığı ne de bağımlı olduğu ayrı bir pakettir (Leptos, WebAssembly'ye derlenir). Bkz. [DEPENDENCIES.md](DEPENDENCIES.md).

@@ -581,7 +581,7 @@ impl Server {
         if health.waiting > 0 && models.is_empty() {
             problem(
                 format!(
-                    "No model is connected, so {} captured event(s) are waiting and nothing is being recorded.",
+                    "No model is connected, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
                     health.waiting
                 ),
                 None,
@@ -589,7 +589,7 @@ impl Server {
         } else if health.waiting > 0 && none_ready {
             problem(
                 format!(
-                    "No model can be reached, so {} captured event(s) are waiting and nothing is being recorded.",
+                    "No model can be reached, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
                     health.waiting
                 ),
                 None,
@@ -605,6 +605,9 @@ impl Server {
             );
         }
 
+        if let Some(line) = day.unknown_openings() {
+            problem(line, None);
+        }
         let unfinished = crate::hook::closed(&self.dir)
             .iter()
             .filter(|c| c.why == crate::hook::Why::Unfinished)
@@ -936,22 +939,19 @@ impl Server {
     /// `quipu context` builds it, with how much of its budget it uses.
     fn block(&self, request: &Request) -> Answer {
         let project = request.param("project").unwrap_or("").to_lowercase();
-        let index = self.index()?;
-        let records = if project.is_empty() {
-            Vec::new()
-        } else {
-            index.by_project(&project, crate::context::CANDIDATES)?
-        };
-        let about_user = index.by_project(USER_SCOPE, crate::context::CANDIDATES)?;
-        let replaced = index.superseded()?;
+        let config = space::read_config(&self.dir)?;
+        let found = self
+            .index()?
+            .ask(|index| crate::context::gather(index, &project, &config))?;
         let block = crate::context::render(
             &project,
             "",
             "",
-            &records,
-            &about_user,
-            &|id| replaced.contains_key(&id),
+            &found.records,
+            &found.about_user,
+            &|id| found.superseded.contains_key(&id),
             None,
+            &found.lately,
             time::now_secs(),
         );
         Ok(obj(vec![
@@ -1166,7 +1166,7 @@ impl Server {
             now_ms: time::now_ms(),
         };
         let keep_replaced = request.param("include_replaced") == Some("true");
-        let hits = self.index()?.search(&query)?;
+        let hits = self.index()?.ask(|index| index.search(&query))?;
         let views: Vec<View> = hits
             .iter()
             .filter(|h| keep_replaced || h.superseded_by.is_none())
@@ -2434,7 +2434,8 @@ mod tests {
             format!(
                 "{{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":100,\"out\":10,\"records\":2,\"dry_run\":false}}\n\
                  {{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":50,\"out\":5,\"records\":1,\"dry_run\":false}}\n\
-                 {{\"at\":\"{at}\",\"second_opinion\":\"x\",\"judged\":3,\"doubted\":1,\"in\":9}}\n",
+                 {{\"at\":\"{at}\",\"second_opinion\":\"x\",\"judged\":3,\"doubted\":1,\"in\":9}}\n\
+                 {{\"at\":\"{at}\",\"unknown_opening\":\"new-message\"}}\n",
                 at = time::iso_utc(now)
             ),
         )
@@ -2445,6 +2446,9 @@ mod tests {
         assert!(text.contains("staging port is 6432") && text.contains("answer in Russian"));
         assert_eq!(block.num_at("chars"), Some(text.chars().count() as u64));
         assert_eq!(block.num_at("budget"), Some(crate::context::BUDGET as u64));
+
+        let problems = json::to_string(get(&server, "/api/status").1.get("problems").unwrap());
+        assert!(problems.contains("<new-message>"), "{problems}");
 
         let (_, activity) = get(&server, "/api/activity");
         let hours = activity.get("hours").and_then(Value::as_array).unwrap();

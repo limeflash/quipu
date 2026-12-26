@@ -171,12 +171,12 @@ const SHELLS: &[&str] = &[
     "wsl",
 ];
 
-/// A program's name without its directory and `.exe`.
 /// Whether a word names a shell, its folder and `.exe` aside.
 pub(crate) fn is_shell(word: &str) -> bool {
     SHELLS.contains(&program_name(word))
 }
 
+/// A program's name without its directory and `.exe`.
 fn program_name(word: &str) -> &str {
     word.rsplit(['/', '\\'])
         .next()
@@ -185,10 +185,15 @@ fn program_name(word: &str) -> &str {
 }
 
 /// The program a piece of a command runs: the first word past wrappers
-/// (`sudo`, `env`, `timeout 30`…), variable assignments and flags. `None`
+/// (`sudo -u me`, `env`, `timeout 30`…), variable assignments and flags. `None`
 /// when the piece ends before one, as at a quoted program name.
-fn program_of<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    for word in words.by_ref() {
+pub(crate) fn program_of<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    while let Some(word) = words.next() {
+        // The user or group of `sudo`, the variable that `env` unsets.
+        if matches!(word, "-u" | "-g") {
+            words.next();
+            continue;
+        }
         // `X=1 curl`, `$r = iwr`, `$r=iwr`.
         if word.contains('=') && !word.ends_with('=') && !word.starts_with('-') {
             if word.starts_with('$') {
@@ -209,6 +214,7 @@ fn program_of<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<&'a str> 
         if matches!(
             word,
             "sudo"
+                | "arch"
                 | "env"
                 | "time"
                 | "command"
@@ -2157,6 +2163,7 @@ mod tests {
             "sudo 'curl' https://x",
             ""
         )));
+        assert!(fetches("sudo -u deploy curl https://x"));
         assert!(from_outside(&event(
             "Bash",
             Kind::Touch,
