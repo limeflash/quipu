@@ -140,7 +140,7 @@ pub fn list(space_dir: &Path, index: &Index) -> io::Result<Listed> {
     permissions.extend(
         rules(index)?
             .into_iter()
-            .filter(|r| r.origin == CAPTURED && !r.agreed && allows(&text(r)))
+            .filter(|r| r.origin == CAPTURED && !r.agreed && permits(r))
             .map(|record| Permission {
                 id: record.id,
                 state: State::InForce,
@@ -212,7 +212,7 @@ pub fn hold(
     dry_run: bool,
     now: u64,
 ) -> io::Result<bool> {
-    if !said && !allows(&text(record)) {
+    if !said && !permits(record) {
         return Ok(false);
     }
     let current = index.by_prefix(&id_hex(record.id))?;
@@ -474,6 +474,13 @@ fn sentences(text: &str) -> Vec<&str> {
     }
     out.push(&text[from..]);
     out
+}
+
+/// Whether a record, whoever wrote it, lets an agent do something hard to take
+/// back without asking, by the word list: the one test of this for every way
+/// into the memory. It reads the title and `what`, as the person is shown them.
+pub fn permits(record: &Version) -> bool {
+    allows(&text(record))
 }
 
 /// Whether a text lets an agent do something of the list without asking.
