@@ -460,7 +460,7 @@ With something wrong — the same shape, and `problems` filled. Each problem is 
   "problems": [
     { "what": "No model can be reached, so 212 captured events are waiting and only what was asked and answered is being recorded.", "action": null },
     { "what": "2 sessions could not be turned into records and were set aside.", "action": "retry_parked" },
-    { "what": "1 part(s) of the log are damaged and were read only in part.", "action": "reindex" }
+    { "what": "1 part(s) of the log are damaged and were read only in part.", "action": null }
   ]
 }
 ```

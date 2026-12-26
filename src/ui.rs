@@ -653,7 +653,8 @@ impl Server {
                             "{} part(s) of the log are damaged and were read only in part.",
                             index.damaged
                         ),
-                        Some("reindex"),
+                        // The index may hold the last good copy.
+                        None,
                     );
                 }
                 let (summary, exchange) = (search::kind_hash(SUMMARY), search::kind_hash(EXCHANGE));

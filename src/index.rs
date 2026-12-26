@@ -559,10 +559,23 @@ impl Index {
     }
 }
 
-/// Removes every run. The next open rebuilds the index from the log.
+/// Removes every run. The next open rebuilds the index from the log. Not
+/// while a part of the log cannot be read whole: the runs may hold the last
+/// good copy of it.
 pub fn clear(space_dir: &Path) -> io::Result<usize> {
+    let runs = list_runs(&space_dir.join(RUNS_DIR))?;
+    let damaged = Index::open_without(space_dir, runs.clone())?.damaged;
+    if damaged > 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{damaged} part(s) of the log cannot be read whole, and the index may hold the \
+                 last good copy of their records; it was left as it is"
+            ),
+        ));
+    }
     let mut removed = 0;
-    for path in list_runs(&space_dir.join(RUNS_DIR))? {
+    for path in runs {
         fs::remove_file(path)?;
         removed += 1;
     }
@@ -1063,6 +1076,24 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn the_index_is_not_cleared_while_the_log_is_damaged() {
+        let space = temp_space();
+        append(&space, 1, TAIL_SEGMENTS as u128);
+        Index::open(&space).unwrap().maintain().unwrap();
+        let segment = log::segments(&space).unwrap().remove(0);
+        let whole = fs::read(&segment).unwrap();
+        fs::write(&segment, &whole[..whole.len() - 3]).unwrap();
+        let count = || Index::open(&space).unwrap().current().unwrap().len();
+        let before = count();
+        assert!(clear(&space).is_err());
+        assert_eq!(count(), before, "the run still has the record");
+        fs::write(&segment, &whole).unwrap();
+        assert_eq!(clear(&space).unwrap(), 1);
+        assert_eq!(count(), before);
+        fs::remove_dir_all(&space).unwrap();
     }
 
     #[test]
