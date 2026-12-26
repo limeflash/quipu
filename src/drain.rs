@@ -1973,7 +1973,11 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
     // in every round, it would not be asked for again.
     sessions.sort_by_cached_key(|(id, events)| {
         let first = events.first().map_or(0, |e| e.at);
-        first.max(Failures::of(opts.space_dir, id).last_at)
+        // An old session that was imported goes behind live work.
+        let old = events
+            .first()
+            .is_some_and(|e| crate::old_sessions::is_old(&e.path));
+        (old, first.max(Failures::of(opts.space_dir, id).last_at))
     });
 
     // Tells, when there is no model, what is written already.

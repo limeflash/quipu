@@ -609,6 +609,12 @@ fn cancel(space_dir: &Path) -> io::Result<usize> {
     Ok(count)
 }
 
+/// Whether an event file is of an imported session.
+pub fn is_old(path: &Path) -> bool {
+    path.file_stem()
+        .is_some_and(|s| s.to_string_lossy().ends_with(OLD))
+}
+
 /// Moves the next queued part into the spool; `false` when there is none. A
 /// drain calls it while it holds the space's lock. A kill part-way leaves
 /// the rest queued.
@@ -853,6 +859,39 @@ mod tests {
         assert_eq!(spool::list(&dir.join(space::SPOOL_DIR)).unwrap().len(), 1);
         let after = take(&dir, &config, false).all(&roots).unwrap();
         assert_eq!((after.sessions, after.turns), (2, 2));
+    }
+
+    #[test]
+    fn the_backlog_waits_for_the_limit_of_the_models() {
+        let (dir, root, cwd) = space_and_folder("old-sessions-limit");
+        transcript(&root, "s1", &cwd, "2026-03-01");
+        transcript(&root, "s2", &cwd, "2026-03-02");
+        let config = space::Config::default();
+        take(&dir, &config, false).all(&[root]).unwrap();
+        let script = vec![Ok(r#"{"records":[]}"#); 4];
+        let model = Box::new(Scripted::new("fake:1", script));
+        let limits = crate::pace::Limits {
+            hourly: 1,
+            daily: 0,
+        };
+        let chain = Chain::new(vec![model], &dir).limited(vec![limits]);
+
+        // As the timer of `quipu mcp` does, again and again.
+        for _ in 0..3 {
+            crate::drain::run_locked(&options(&dir), &chain).unwrap();
+        }
+
+        assert!(
+            status(&dir).is_some() || !spool::list(&dir.join(space::SPOOL_DIR)).unwrap().is_empty()
+        );
+        let index = Index::open(&dir).unwrap();
+        assert!(
+            index
+                .by_session("s2")
+                .unwrap()
+                .iter()
+                .all(|r| r.kind == "exchange")
+        );
     }
 
     fn options(dir: &Path) -> Options<'_> {
