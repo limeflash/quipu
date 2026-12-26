@@ -172,6 +172,9 @@ pub struct Parts {
     pub quotes: Vec<String>,
     /// Paths, addresses, flags and names with `_`, `::` or a dot inside.
     pub names: Vec<String>,
+    /// Words of the prose that would be names if they held no letter of
+    /// another script (`0.45/мес`). A translation makes names of them.
+    pub mixed: Vec<String>,
 }
 
 const QUOTES: [(char, char); 5] = [('«', '»'), ('“', '”'), ('„', '“'), ('「', '」'), ('"', '"')];
@@ -233,6 +236,13 @@ fn prose_line(line: &str, out: &mut Parts) {
         if is_name(name) {
             out.names.push(name.to_string());
         } else {
+            let plain: String = name
+                .chars()
+                .map(|c| if c.is_ascii() { c } else { 'x' })
+                .collect();
+            if plain != name && is_name(&plain) {
+                out.mixed.push(name.to_string());
+            }
             out.prose.push_str(token);
             out.prose.push(' ');
         }

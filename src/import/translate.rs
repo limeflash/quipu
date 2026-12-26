@@ -292,7 +292,16 @@ fn translated(old: &Version, given: &Value, language: &Language) -> Result<Versi
 
 /// What a translation may not change, compared field by field.
 fn check(original: &str, translation: &str, language: &Language) -> Result<(), String> {
-    let (was, is) = (language::parts(original), language::parts(translation));
+    let (was, mut is) = (language::parts(original), language::parts(translation));
+    // "0.45/мес" is prose with a number, "0.45/month" has the form of a path.
+    for mixed in &was.mixed {
+        let fits = |name: &String| !was.names.contains(name) && comes_from(name, mixed);
+        if let Some(n) = is.names.iter().position(fits) {
+            let name = is.names.remove(n);
+            is.prose.push(' ');
+            is.prose.push_str(&name);
+        }
+    }
     same("code", was.code.iter(), is.code.iter())?;
     same("name or path", was.names.iter(), is.names.iter())?;
     same("number", numbers(&was).iter(), numbers(&is).iter())?;
@@ -307,6 +316,31 @@ fn check(original: &str, translation: &str, language: &Language) -> Result<(), S
         Some(quote) => Err(format!("this quote is not in the original: {quote:?}")),
         None => Ok(()),
     }
+}
+
+/// Whether a name can be the translation of a word that mixes scripts: what
+/// that has in ASCII is there, in its order, and a word with nothing in ASCII
+/// but its slashes and dots keeps those.
+fn comes_from(name: &str, mixed: &str) -> bool {
+    let marks = |text: &str| -> String { text.chars().filter(|c| "/.".contains(*c)).collect() };
+    let mut pieces = mixed
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|piece| !piece.is_empty())
+        .peekable();
+    if pieces.peek().is_none() {
+        return marks(name) == marks(mixed);
+    }
+    let mut words = name.split(|c: char| !c.is_ascii_alphanumeric());
+    // "0.25с" ends in a unit, which "0.25s" has too.
+    pieces.all(|piece| {
+        words.any(|word| {
+            word.strip_prefix(piece).is_some_and(|unit| {
+                unit.is_empty()
+                    || piece.ends_with(|c: char| c.is_ascii_digit())
+                        && unit.chars().all(|c| c.is_ascii_alphabetic())
+            })
+        })
+    })
 }
 
 /// Runs of digits outside code and names, so that `1,5` and `1.5` are the
@@ -519,6 +553,36 @@ mod tests {
             .is_err()
         );
         assert_eq!(numbers(&language::parts("۱۲ und 3.5")), ["12", "3", "5"]);
+    }
+
+    #[test]
+    fn a_word_that_mixes_scripts_may_look_like_a_path_once_translated() {
+        let english = language::named("en").unwrap();
+        for (was, is) in [
+            ("Стоит $0.45/мес за всё", "Costs $0.45/month for it all"),
+            ("Стоит $0.45/мес за всё", "Costs $0.45 a month for it all"),
+            ("Шаг dt>0.25с пропущен", "A step dt>0.25s is skipped"),
+            ("Шаг dt>0.25с пропущен", "A step dt>0.25 s is skipped"),
+            (
+                "Ключи SSH/Keychain/домашних программ",
+                "Keys of SSH/Keychain/home programs",
+            ),
+            ("Проверь порт/хост/путь", "Check the port/host/path"),
+        ] {
+            assert_eq!(check(was, is, &english), Ok(()), "{is}");
+        }
+        for (was, is) in [
+            ("Стоит $0.45/мес за всё", "Costs $0.54/month for it all"),
+            ("Стоит $0.45/мес за всё", "Costs $0.455/month for it all"),
+            (
+                "Шаг dt>0.25с, файл a/b.rs",
+                "A step dt>0.25s, the file a/c.rs",
+            ),
+            ("Проверь порт/хост/путь", "Check /etc/port/host/path"),
+            ("Файл лежит рядом", "The file is in src/a.rs"),
+        ] {
+            assert!(check(was, is, &english).is_err(), "{is}");
+        }
     }
 
     #[test]
