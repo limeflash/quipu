@@ -54,7 +54,7 @@ Global: `~/.gemini/GEMINI.md`, `~/.gemini/config/GEMINI.md`, the same two places
 `quipu status` warns when that file is over the 24,000 bytes, as the paragraph is put at its end.
 
 - **Session start.** The memory block is given as a system message.
-- **Prompt.** `lastUserInput` at `PreInvocation`, once: again only when it changes or `invocationNum` is 0. The same words sent twice in a row may be kept once. In a helper's conversation it is marked as a program's.
+- **Prompt.** `lastUserInput` at `PreInvocation`, once a turn: again when it changes, or at a later call with `invocationNum` 0, which also tells the same words sent twice apart and keeps a second look at a call from doubling them. The documentation does not say that the count starts again with each prompt. **If it counts over the conversation, the same words sent twice in a row are kept once**: nothing else in the payload tells the two apart. If it does start again and the agent wakes on its own with the old `lastUserInput`, that prompt is kept a second time. In a helper's conversation it is marked as a program's.
 - **Tool calls.** Writes, edits and commands with their output; a call with an `error` is a failed one. A command that only exits with an error is kept with its output. Reads and searches, whose arguments are not documented, are kept as their arguments, and every path in them meets the fence. Helper and interaction tools are dropped.
 - **Turn end.** `Stop`, without the answer. A helper's `Stop` ends nothing.
 - **No directory, no capture.** An event with neither `cwd` nor a workspace is dropped: which repository it belongs to cannot be told, so it cannot meet the fence.

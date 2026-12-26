@@ -263,13 +263,23 @@ fn recheck(
             State::Unchecked { .. } => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    record(&mut event, &captured.raw, dir)
+    record(&mut event, &captured.raw, &payload, dir)
 }
 
 /// Writes a judged event to the spool. Says whether it ends a turn.
-fn record(event: &mut capture::Event, raw: &capture::Raw, dir: &Path) -> Option<bool> {
+fn record(
+    event: &mut capture::Event,
+    raw: &capture::Raw,
+    payload: &json::Value,
+    dir: &Path,
+) -> Option<bool> {
+    // Asked here, so that a second look (`--recheck`) does not double it.
+    if crate::antigravity::repeated(dir, payload, event) {
+        return Some(false);
+    }
     capture::mark_outside(event, raw);
     spool::write(&dir.join(space::SPOOL_DIR), &event.to_json()).ok()?;
+    crate::antigravity::remember(dir, payload, event);
     Some(event.kind == capture::Kind::TurnEnd)
 }
 
@@ -370,18 +380,7 @@ fn capture_once(args: &[String]) -> Option<()> {
         }
     }
     drop(judged);
-    let prompt = (agent == "antigravity" && event.kind == capture::Kind::Prompt)
-        .then(|| (event.session.clone(), event.input.clone()));
-    if let Some((session, text)) = &prompt
-        && crate::antigravity::repeated(&dir, &payload, session, text)
-    {
-        return None;
-    }
-    let ends_turn = record(&mut event, &captured.raw, &dir)?;
-    if let Some((session, text)) = &prompt {
-        crate::antigravity::remember(&dir, session, text);
-    }
-    if ends_turn {
+    if record(&mut event, &captured.raw, &payload, &dir)? {
         // The hook's job ends here (DESIGN.md §3.1): the drain is a process
         // of its own and is not waited for.
         crate::drain::start_detached(name);
@@ -2439,6 +2438,28 @@ mod tests {
         ] {
             assert!(!denied(&code, command), "{command}");
         }
+    }
+
+    /// A prompt that was kept is not kept again by a second look at another
+    /// of its turn's model calls.
+    #[test]
+    fn a_second_look_does_not_double_a_prompt_of_antigravity() {
+        let space = crate::newfile::scratch("antigravity-recheck");
+        std::fs::create_dir_all(space.join(space::SPOOL_DIR)).unwrap();
+        std::fs::write(space.join(space::CONFIG_FILE), "").unwrap();
+        let call = json::parse(
+            r#"{"conversationId":"c1","cwd":"/Users/me/acme","hookEventName":"PreInvocation",
+                "lastUserInput":"fix the parser","invocationNum":1}"#,
+        )
+        .unwrap();
+        let shared = json::to_string(&crate::antigravity::envelope(&call).unwrap());
+        let now = crate::time::now_secs();
+        for _ in 0..2 {
+            let limits = &Limits::HOOK;
+            recheck("antigravity", &space, "-", now, shared.as_bytes(), limits);
+        }
+        let kept = std::fs::read_dir(space.join(space::SPOOL_DIR)).unwrap();
+        assert_eq!(kept.count(), 1);
     }
 
     /// The owner's bot is told of a closing, but not of a session that was

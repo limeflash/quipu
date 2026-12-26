@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::capture::Event;
 use crate::json::{self, Value};
 
 fn s(text: &str) -> Value {
@@ -55,6 +56,10 @@ pub fn envelope(payload: &Value) -> Option<Value> {
             put("by_program", Value::Bool(is_helper(payload)));
             let first = matches!(payload.get("invocationNum"), Some(Value::Num(n)) if *n == 0.0);
             put(FIRST_CALL, Value::Bool(first));
+            // Its own, not the root's: a helper's prompt in between must not
+            // make the top conversation's look new.
+            let conversation = payload.str_at("conversationId");
+            put(CONVERSATION, s(conversation.unwrap_or("")));
         }
         "Stop" if !is_helper(payload) => put("hook_event_name", s("Stop")),
         "PostToolUse" => {
@@ -109,6 +114,9 @@ pub fn envelope(payload: &Value) -> Option<Value> {
     Some(Value::Obj(out))
 }
 
+/// Set on a prompt's envelope: the conversation it was typed in.
+const CONVERSATION: &str = "antigravity_conversation";
+
 /// Set on a prompt's envelope when the model has not yet been called for it.
 pub const FIRST_CALL: &str = "antigravity_first_call";
 
@@ -144,22 +152,39 @@ fn fingerprint(prompt: &str) -> String {
     format!("{:016x}", crate::record::fnv64(0, prompt.as_bytes()))
 }
 
-/// Whether this prompt was kept already: every model call of a turn repeats
-/// it. `prompt` is the redacted text.
-pub fn repeated(space_dir: &Path, payload: &Value, session: &str, prompt: &str) -> bool {
-    payload.get(FIRST_CALL) != Some(&Value::Bool(true))
-        && std::fs::read_to_string(last_prompt(space_dir, session))
-            .is_ok_and(|kept| kept == fingerprint(prompt))
+/// Whether this prompt was kept already. Every model call of a turn repeats
+/// it, so the same words are new only at a turn's first call, made after the
+/// ones kept: a second look at an earlier call is not. Should `invocationNum`
+/// count over the whole conversation and not start again with each prompt,
+/// words sent twice in a row are kept once (docs/antigravity.md).
+pub fn repeated(space_dir: &Path, payload: &Value, event: &Event) -> bool {
+    let Some(conversation) = payload.str_at(CONVERSATION) else {
+        return false;
+    };
+    let Ok(kept) = std::fs::read_to_string(last_prompt(space_dir, conversation)) else {
+        return false;
+    };
+    let Some((print, at)) = kept.split_once(' ') else {
+        return false;
+    };
+    let new_turn = payload.get(FIRST_CALL) == Some(&Value::Bool(true))
+        && at.parse().is_ok_and(|at: u64| event.at > at);
+    print == fingerprint(&event.input) && !new_turn
 }
 
-/// Notes a prompt as kept. A note that cannot be written costs a second copy
-/// of the prompt, never the prompt.
-pub fn remember(space_dir: &Path, session: &str, prompt: &str) {
-    let path = last_prompt(space_dir, session);
+/// Notes a prompt as kept, by the fingerprint of its redacted text. A note
+/// that cannot be written costs a second copy of the prompt, never the
+/// prompt.
+pub fn remember(space_dir: &Path, payload: &Value, event: &Event) {
+    let Some(conversation) = payload.str_at(CONVERSATION) else {
+        return;
+    };
+    let path = last_prompt(space_dir, conversation);
     if let Some(dir) = path.parent()
         && std::fs::create_dir_all(dir).is_ok()
     {
-        let _ = std::fs::write(path, fingerprint(prompt));
+        let note = format!("{} {}", fingerprint(&event.input), event.at);
+        let _ = std::fs::write(path, note);
     }
 }
 
@@ -286,7 +311,8 @@ mod tests {
     #[test]
     fn an_idle_conversation_is_forgotten_with_the_raw_events() {
         let dir = crate::newfile::scratch("antigravity-prune");
-        remember(&dir, "c1", "go on");
+        let (payload, event) = model_call("c1", "go on", 0, 1);
+        remember(&dir, &payload, &event);
         let now = crate::time::now_secs();
         let days = |n: u64| now + n * 86_400;
         prune(&dir, days(crate::drain::EVENT_RETENTION_DAYS - 1));
@@ -316,19 +342,41 @@ mod tests {
         assert!(status_of(&space, &roots).unwrap().contains("cuts it"));
     }
 
+    /// The envelope and event of one model call.
+    fn model_call(conversation: &str, words: &str, n: u8, at: u64) -> (Value, capture::Event) {
+        let call = json::parse(&format!(
+            r#"{{"conversationId":"{conversation}","rootConversationId":"c1",
+                "cwd":"/Users/me/acme","hookEventName":"PreInvocation",
+                "lastUserInput":"{words}","invocationNum":{n}}}"#
+        ))
+        .unwrap();
+        let shared = envelope(&call).unwrap();
+        let got = capture::read_payload("antigravity", &shared, &[], at).unwrap();
+        (shared, got.event)
+    }
+
     #[test]
-    fn a_prompt_is_kept_once_for_its_model_calls() {
+    fn a_prompt_is_kept_once_a_turn() {
         let dir = crate::newfile::scratch("antigravity-prompt");
-        let call = |n: u8| {
-            envelope(&hook(&format!(
-                r#""hookEventName":"PreInvocation","lastUserInput":"go on","invocationNum":{n}"#
-            )))
-            .unwrap()
+        let keeps = |conversation: &str, words: &str, n: u8, at: u64| {
+            let (payload, event) = model_call(conversation, words, n, at);
+            let new = !repeated(&dir, &payload, &event);
+            if new {
+                remember(&dir, &payload, &event);
+            }
+            new
         };
-        assert!(!repeated(&dir, &call(1), "c1", "go on"));
-        remember(&dir, "c1", "go on");
-        assert!(repeated(&dir, &call(1), "c1", "go on"));
-        assert!(!repeated(&dir, &call(0), "c1", "go on"));
-        assert!(!repeated(&dir, &call(1), "c1", "stop"));
+        assert!(keeps("c1", "go on", 0, 10));
+        assert!(!keeps("c1", "go on", 1, 11));
+        // A second look at the first call, late.
+        assert!(!keeps("c1", "go on", 0, 10));
+        // A helper's prompt in between changes nothing for the top one.
+        assert!(keeps("c2", "look at the parser", 0, 12));
+        assert!(!keeps("c1", "go on", 2, 13));
+        // The same words again, in a turn of their own.
+        assert!(keeps("c1", "go on", 0, 20));
+        // With a count that runs over the conversation, they are not told apart.
+        assert!(!keeps("c1", "go on", 3, 30));
+        assert!(keeps("c1", "stop", 4, 31));
     }
 }
