@@ -173,6 +173,17 @@ input[type=range]::-moz-range-thumb{width:10px;height:10px;border:0;border-radiu
 .q-chev{flex:none;transition:transform .2s cubic-bezier(.2,.7,.2,1)}[aria-expanded=true]>.q-chev{transform:rotate(180deg)}
 .q-line{display:flex;align-items:flex-start;gap:10px;margin:0}.q-line>.q-sq,.q-line>.sx-ring{flex:none;margin-top:6px}.q-line>.sx-ring{margin-top:4px}
 .q-in{animation:q-in .24s cubic-bezier(.2,.7,.2,1)}@keyframes q-in{from{opacity:0;transform:translateY(4px)}}
+/* A card or a window that uses the pieces below. It is laid out by its own width. */
+.q{container-type:inline-size;box-sizing:border-box}.q *{box-sizing:border-box}.q h1,.q h2,.q h3,.q p,.q ul,.q ol,.q dl,.q dd{margin:0;padding:0;list-style:none}
+.q h1{font-size:18px;line-height:26px;font-weight:600}.q h2{font-size:14px;line-height:20px;font-weight:600}.q h3{font-size:16px;line-height:24px;font-weight:500;text-wrap:balance}
+.q button:focus-visible,.q input:focus-visible,.q [tabindex]:focus-visible{outline:2px solid #F2F2F3;outline-offset:2px}.q .btn:focus-visible,.q input:focus-visible{border-radius:8px}.q [tabindex]:focus-visible{border-radius:4px}
+.q .btn{flex:none;height:auto;min-height:32px;padding:6px 14px;text-align:center;transition:background .15s cubic-bezier(.2,.7,.2,1),color .15s cubic-bezier(.2,.7,.2,1)}.q .btn:disabled{color:#5C5D63;background:#1E1F23;cursor:default}
+.q .q-pri{background:#F2F2F3;color:#0E0F11}.q .q-pri:hover:not(:disabled){background:#C9CACE}.q .q-pri:disabled{background:#26272C;color:#85868C}
+.q .q-link{color:#C9CACE;text-decoration:underline;text-decoration-color:#5C5D63;text-underline-offset:3px}.q .q-link:hover{color:#F2F2F3;text-decoration-color:currentColor}
+.q .q-bad{color:#FF6B6B}.q-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.q-tick{display:flex;align-items:flex-start;gap:10px}.q-box{flex:none;width:18px;height:18px;margin-top:1px;border-radius:5px;border:1.5px solid #5C5D63;display:grid;place-items:center;color:transparent;transition:background .15s cubic-bezier(.2,.7,.2,1),border-color .15s cubic-bezier(.2,.7,.2,1)}
+.q-tick:hover .q-box{border-color:#9A9BA1}.q-tick[aria-checked=true] .q-box{background:#F2F2F3;border-color:#F2F2F3;color:#0E0F11}
+@container (max-width:640px){.q .btn{min-height:40px}}
 /* A slider with the values it passes and a number field (slider.rs). The
    input is wider than its track by the thumb, so that the middle of the thumb
    lies on the value. */
@@ -234,6 +245,21 @@ input[type=range]::-moz-range-thumb{width:10px;height:10px;border:0;border-radiu
 .wr .ch-span{padding:0 8px}.ch-span::before{display:none}.sl-m em{display:none}
 }
 @media (max-width:760px){.wr{padding:16px 16px 4px}}
+/* Permissions that wait for an answer (permissions.rs). */
+.pm{padding:20px}.pm>*+*{margin-top:16px!important}.pm h2+p{margin-top:2px}.pm-list{display:flex;flex-direction:column;gap:8px}
+.pm-c{background:#0E0F11;border-radius:10px;padding:16px}.pm-top{display:flex;align-items:center;gap:8px;font-size:12px}.pm-top time{margin-inline-start:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pm .pm-c h3{margin-top:8px}.pm-text{color:#9A9BA1;max-width:72ch;text-wrap:pretty}
+.pm .pm-dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px;margin-top:16px;padding:12px 0;border-block:1px solid #232428}.pm-dl dt{color:#85868C;font-size:12px}.pm-dl dd{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px}
+.pm-rep{grid-column:1/-1}.pm-rep li{text-decoration:line-through;text-decoration-color:#85868C;color:#C9CACE}
+.pm-dots{display:inline-flex;flex:none;gap:3px;margin-inline-end:2px}.pm-dots i{width:8px;height:8px;border-radius:2px}
+.pm-act{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;min-height:36px}.pm-yes{display:flex;align-items:center;gap:16px}.pm-yes .q-tick{color:#C9CACE}
+.pm .pm-c .q-bad{margin-top:12px}
+.pm-row{display:flex;align-items:center;gap:8px;background:#0E0F11;border-radius:10px;padding-inline-end:8px}.pm-row .btn{background:none;color:#9A9BA1}.pm-row .btn:hover:not(:disabled){background:#26272C;color:#F2F2F3}
+.pm-rb{flex:1;min-width:0;display:flex;align-items:center;gap:10px;min-height:48px;padding:8px;padding-inline-start:16px}.q .pm-rb:focus-visible{border-radius:10px;outline-offset:-2px}.pm-rt{flex:1;min-width:0;font-weight:500}.pm-rw{display:flex;align-items:center;gap:6px;color:#9A9BA1;font-size:12px;width:136px}.pm-pl{min-width:0;overflow-wrap:anywhere}
+.pm-refb{display:inline-flex;align-items:center;gap:6px;color:#9A9BA1}.pm-refb:hover{color:#F2F2F3}.pm-s{font-size:12px}
+.pm .pm-ref ul{margin-top:8px}.pm-ref li{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 16px;padding:10px 0;border-top:1px solid #232428}.pm-ref li:last-child{padding-bottom:0}.pm-ref .pm-rt{color:#C9CACE;font-weight:400}
+@container (max-width:640px){.pm .pm-dl{grid-template-columns:minmax(0,1fr)}.pm-act{flex-direction:column;align-items:stretch}.pm-yes{flex-direction:column;align-items:stretch;gap:12px;padding-top:12px;border-top:1px solid #232428}.pm-rw{width:auto}.pm-rb{flex-wrap:wrap;gap:0 10px;padding:12px 4px;padding-inline-start:16px}.pm-rb .pm-rw{order:4;width:100%;padding-inline-start:18px}.pm-ref .pm-rt{flex:1 1 100%}}
+@media (max-width:760px){.pm{padding:16px}}
 @media (max-width:760px){.edit-form{padding-left:14px!important}}
 .calls-table{overflow-x:auto}.calls-table>div{min-width:632px}
 /* Agents used the memory: a column of bricks for each day. */
