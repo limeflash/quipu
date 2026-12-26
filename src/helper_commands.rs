@@ -16,13 +16,21 @@ pub enum Mode {
 }
 
 impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Full, Mode::Short, Mode::Off];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Full => "full",
+            Mode::Short => "short",
+            Mode::Off => "off",
+        }
+    }
+
     /// The setting of a space; anything but a known word keeps everything.
     pub fn of(config: &Config) -> Mode {
-        match config.helper_commands.as_str() {
-            "short" => Mode::Short,
-            "off" => Mode::Off,
-            _ => Mode::Full,
-        }
+        let value = config.helper_commands.as_str();
+        let known = Mode::ALL.into_iter().find(|m| m.as_str() == value);
+        known.unwrap_or(Mode::Full)
     }
 }
 

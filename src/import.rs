@@ -30,7 +30,7 @@ use crate::{log, space, time};
 use intake::{IMPORTED, Intake};
 
 pub mod backup;
-mod intake;
+pub(crate) mod intake;
 mod recallium;
 pub mod translate;
 

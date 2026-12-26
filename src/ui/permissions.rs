@@ -18,6 +18,8 @@ impl Server {
                 ("state", s(p.state.name())),
                 ("title", s(&p.record.title)),
                 ("what", s(&p.record.what)),
+                ("project", s(&p.record.project)),
+                ("origin", s(&p.record.origin)),
                 ("session", s(&p.record.session)),
                 ("at", Value::Str(time::iso_utc(p.at))),
                 (

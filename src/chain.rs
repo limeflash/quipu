@@ -50,6 +50,12 @@ pub struct Reply {
     pub output_tokens: u64,
 }
 
+/// The small fixed request that tells whether a backend works.
+const PROBE: (&str, &str) = (
+    "Reply with one JSON object and nothing else: {\"records\": []}",
+    "This is a connection test. There is nothing to record.",
+);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     /// 429, "usage limit": back off, doubling.
@@ -337,6 +343,7 @@ impl Chain {
                 call.attempts += 1;
                 got = got.max(Got::Silence);
                 st.calls.push(now);
+                let mut empty = false;
                 let problem = match backend.call(system, &prompt) {
                     Ok(reply) => {
                         got = Got::Unusable;
@@ -360,7 +367,8 @@ impl Chain {
                         }
                     }
                     Err(failure) if matches!(failure.class, Class::Output | Class::Empty) => {
-                        if works && round > 0 && failure.class == Class::Empty {
+                        empty = failure.class == Class::Empty;
+                        if works && round > 0 && empty {
                             got = got.max(Got::Empty);
                         }
                         failure.message
@@ -414,6 +422,21 @@ impl Chain {
                         "{user}\n\n## Your previous reply was rejected\n{problem}\nReply again with one JSON object and nothing else."
                     );
                 } else {
+                    // A small request tells whether the model gives nothing
+                    // at all or only nothing for this one.
+                    let room = limits.rest(&st.calls, now).is_none();
+                    if mute && empty && room {
+                        call.attempts += 1;
+                        st.calls.push(now);
+                        if let Ok(reply) = backend.call(PROBE.0, PROBE.1) {
+                            call.input_tokens += reply.input_tokens;
+                            call.cached_tokens += reply.cached_tokens;
+                            call.output_tokens += reply.output_tokens;
+                            self.answered.borrow_mut().insert(name.to_string(), now);
+                            got = got.max(Got::Empty);
+                            mute = false;
+                        }
+                    }
                     if mute {
                         st.strikes = 0;
                         st.last_error.clone_from(&problem);
@@ -456,7 +479,6 @@ impl Chain {
         b: &dyn Backend,
         check: &dyn Fn(&str) -> Result<(), String>,
     ) -> Result<Call, String> {
-        let system = "Reply with one JSON object and nothing else: {\"records\": []}";
         let started = Instant::now();
         let now = crate::time::now_secs();
         crate::access::touch(&self.space_dir, b.name(), now);
@@ -465,10 +487,7 @@ impl Chain {
         let st = state.entry(b.name().to_string()).or_default();
         st.calls.push(now);
         self.save(&state);
-        match b.call(
-            system,
-            "This is a connection test. There is nothing to record.",
-        ) {
+        match b.call(PROBE.0, PROBE.1) {
             Ok(reply) => check(&reply.text)
                 .map(|()| {
                     // It answered: whatever kept it out of the chain is
@@ -526,6 +545,32 @@ impl Chain {
             tried.push(b.name().to_string());
         }
         tried
+    }
+
+    /// Counts a request to a service beside the chain (a second opinion, the
+    /// check of a record about the user) as one of the backend that would be
+    /// asked now, so that the limits hold for all that is sent. The error says
+    /// that a limit is used up: the request must not be sent.
+    pub fn count_beside(&self, now: u64) -> Result<(), String> {
+        let mut state = self.load();
+        let mut full = None;
+        for (b, limits) in self.backends.iter().zip(&self.limits) {
+            let st = state.entry(b.name().to_string()).or_default();
+            if st.blocked_until > now {
+                continue;
+            }
+            if *limits == Limits::default() {
+                return Ok(());
+            }
+            if let Some((_, why)) = limits.rest(&st.calls, now) {
+                full.get_or_insert(format!("{}: {why}", b.name()));
+                continue;
+            }
+            st.calls.push(now);
+            self.save(&state);
+            return Ok(());
+        }
+        full.map_or(Ok(()), Err)
     }
 
     /// When the queue goes on, while no backend is asked and at least one
@@ -2127,10 +2172,27 @@ pub mod tests {
     }
 
     #[test]
+    fn a_request_that_gets_nothing_from_a_working_model_is_told_by_a_small_one() {
+        let space = temp_space();
+        let script = || vec![Err(Class::Empty), Err(Class::Empty), Ok("anything")];
+        let c = chain(&space, vec![Scripted::new("a:1", script())]);
+        let gone = c.complete("s", "u", 1000, &ok).unwrap_err();
+        assert_eq!(gone.got, Got::Empty);
+        assert!(c.any_ready(1000), "it does not rest");
+        // Not past the hourly limit.
+        let last = vec![Scripted::new("b:1", script())];
+        let c = chain(&space, last).limited(vec![hourly(2)]);
+        let gone = c.complete("s", "u", 1000, &ok).unwrap_err();
+        assert_eq!(gone.got, Got::Silence);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
     fn a_model_that_gives_nothing_rests_unless_it_has_just_answered() {
         let space = temp_space();
-        let nothing = vec![Err(Class::Empty), Err(Class::Output)];
-        let script = [&nothing[..], &[Ok("good")], &nothing, &[Ok("good")]].concat();
+        let nothing = [Err(Class::Empty); 3];
+        let once_good = [Err(Class::Empty), Err(Class::Output)];
+        let script = [&nothing[..], &[Ok("good")], &once_good, &[Ok("good")]].concat();
         let c = chain(&space, vec![Scripted::new("a:1", script)]);
         let at = |now| {
             c.complete("s", "u", now, &ok)
@@ -2244,6 +2306,19 @@ pub mod tests {
         assert_eq!(call.backend, "x:old");
         assert!(c.status(1000 + RETIRED_BLOCK + 2)[0].contains("ready"));
         fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_request_beside_the_chain_counts_and_waits_for_the_limit() {
+        let space = temp_space();
+        let one = || Box::new(Scripted::new("fake:1", vec![Ok("yes")])) as Box<dyn Backend>;
+        let c = chain(&space, vec![]);
+        assert_eq!(c.count_beside(100), Ok(()), "no backend, no limit");
+        let c = Chain::new(vec![one()], &space).limited(vec![hourly(2)]);
+        assert!(c.count_beside(100).is_ok() && c.count_beside(101).is_ok());
+        assert!(c.count_beside(102).unwrap_err().contains("used up"));
+        assert!(c.complete("s", "u", 102, &|_| Ok(())).is_err());
+        assert!(c.count_beside(100 + HOUR).is_ok());
     }
 
     #[test]

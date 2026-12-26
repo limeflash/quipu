@@ -6,6 +6,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::json::{self, Value};
+use crate::outdated::{Outdated, What};
 
 /// The plugin that calls `binary` for `space`.
 pub fn plugin(binary: &Path, space: &str) -> String {
@@ -15,20 +16,32 @@ pub fn plugin(binary: &Path, space: &str) -> String {
         .replace("__QUIPU_SPACE__", &literal(space))
 }
 
-/// A plugin that is there and is not the one `install` would write.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Outdated {
-    /// The space it was installed for, when it still says.
-    pub space: Option<String>,
+fn plugin_outdated(space: Option<String>) -> Outdated {
+    Outdated {
+        agent: "opencode",
+        what: What::Plugin,
+        space,
+    }
 }
 
-impl Outdated {
-    /// The command that writes the plugin anew; `space` is used when the
-    /// plugin does not say its own.
-    pub fn repair(&self, space: &str) -> String {
-        let space = self.space.as_deref().unwrap_or(space);
-        format!("quipu install opencode --space {space}")
+/// A constant of the plugin's text, as `plugin` writes it.
+fn constant(installed: &str, name: &str) -> Option<String> {
+    let start = format!("const {name} = ");
+    let line = installed.lines().find_map(|l| l.strip_prefix(&start))?;
+    match json::parse(line.strip_suffix(';')?) {
+        Ok(Value::Str(text)) => Some(text),
+        _ => None,
     }
+}
+
+/// The program an installed plugin's text calls.
+pub fn program_of(installed: &str) -> Option<String> {
+    constant(installed, "BIN")
+}
+
+/// The space an installed plugin's text names.
+pub fn space_of(installed: &str) -> Option<String> {
+    constant(installed, "SPACE").filter(|s| crate::space::valid_name(s))
 }
 
 /// `None` when there is no plugin or it is current. The program path and the
@@ -37,22 +50,14 @@ pub fn outdated(path: &Path) -> Option<Outdated> {
     let installed = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return None,
-        Err(_) => return Some(Outdated { space: None }),
+        Err(_) => return Some(plugin_outdated(None)),
     };
-    let constant = |name: &str| {
-        let start = format!("const {name} = ");
-        let line = installed.lines().find_map(|l| l.strip_prefix(&start))?;
-        match json::parse(line.strip_suffix(';')?) {
-            Ok(Value::Str(text)) => Some(text),
-            _ => None,
-        }
-    };
-    let space = constant("SPACE").filter(|s| crate::space::valid_name(s));
-    let current = match (constant("BIN"), &space) {
+    let space = space_of(&installed);
+    let current = match (program_of(&installed), &space) {
         (Some(binary), Some(space)) => installed == plugin(Path::new(&binary), space),
         _ => false,
     };
-    (!current).then_some(Outdated { space })
+    (!current).then(|| plugin_outdated(space))
 }
 
 #[cfg(test)]
@@ -70,9 +75,7 @@ mod tests {
         fs::write(&path, &written).unwrap();
         assert_eq!(outdated(&path), None);
 
-        let of_work = Some(Outdated {
-            space: Some("work".into()),
-        });
+        let of_work = Some(plugin_outdated(Some("work".into())));
         // Another version's text.
         fs::write(&path, written.clone() + "// old\n").unwrap();
         assert_eq!(outdated(&path), of_work);

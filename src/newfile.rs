@@ -5,6 +5,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::time;
 
@@ -66,7 +67,7 @@ pub fn write_private(path: &Path, body: &str) -> io::Result<()> {
 /// Replaces `path` whole, so that no reader sees half of it: a temporary file
 /// beside it, its owner's alone from its first byte and on the disk before the
 /// rename. On any failure the old file stays and nothing is left behind.
-pub fn replace_private(path: &Path, body: &str) -> io::Result<()> {
+pub fn replace_private(path: &Path, body: &(impl AsRef<[u8]> + ?Sized)) -> io::Result<()> {
     use std::io::Write;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.{:x}.tmp", time::random_u64()));
@@ -78,15 +79,61 @@ pub fn replace_private(path: &Path, body: &str) -> io::Result<()> {
         options.mode(0o600);
     }
     let mut file = options.open(&tmp)?;
-    let written = file
-        .write_all(body.as_bytes())
-        .and_then(|()| file.sync_all());
+    let written = file.write_all(body.as_ref()).and_then(|()| file.sync_all());
     drop(file);
     let result = written.and_then(|()| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// How long a change of a settings file waits for the one before it. Each
+/// flushes the disk, which can take a second on a busy machine. No hook
+/// waits here.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// One change of a settings file at a time, between processes as well as
+/// threads. The system releases the lock of a process that ended, however it
+/// ended; one that holds it and does not finish is an error, not a hang.
+pub struct ChangeLock {
+    file: fs::File,
+}
+
+impl ChangeLock {
+    /// `busy` is what the error says when the wait was in vain.
+    pub fn take(path: &Path, busy: &str) -> io::Result<ChangeLock> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path)?;
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(ChangeLock { file }),
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, busy));
+                }
+                Err(fs::TryLockError::Error(e)) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for ChangeLock {
+    fn drop(&mut self) {
+        // Said, not left to the closing: a child process that another thread
+        // starts at this moment has a copy of the file, and with it the lock,
+        // until it runs its own program.
+        let _ = self.file.unlock();
+    }
 }
 
 /// Removes the files in `dir` last changed more than `secs` ago: what a
@@ -134,4 +181,20 @@ pub fn scratch(name: &str) -> PathBuf {
     fs::create_dir_all(&dir).expect("a folder in the temporary directory");
     MADE.with(|made| made.0.borrow_mut().push(dir.clone()));
     dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_lock_is_free_when_it_is_dropped_though_a_child_has_a_copy() {
+        let path = scratch("change-lock").join("x.lock");
+        let held = ChangeLock::take(&path, "busy").unwrap();
+        // What a child process has between its start and its own program.
+        let _copy = held.file.try_clone().unwrap();
+        drop(held);
+        let other = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(other.try_lock().is_ok());
+    }
 }

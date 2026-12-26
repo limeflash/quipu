@@ -111,7 +111,7 @@ Records travel as sealed packs through any S3-compatible bucket or a shared fold
 
 Also:
 
-- **History, not overwrites.** Records are versioned: `quipu history` lists every version, `quipu restore` brings one back, `quipu forget` takes a record out of every answer on every machine.
+- **History, not overwrites.** Records are versioned: `quipu history` lists every version, `quipu restore` brings one back, `quipu forget` takes a record out of every answer on every machine and keeps its text in the history; `quipu erase` removes the text itself, for good.
 - **Work and personal apart by construction.** A *space* is its own directory, key, store and model chain. A process opens exactly one, and every command takes `--space` with no default. Deny lists (`deny_remotes`, `deny_paths`) drop events from repositories that must not be there, before disk.
 - **Closed sessions.** A session that names a refused folder or repository is closed: it gets nothing from the memory and is not recorded, whatever it does next. `quipu status` lists closed sessions with the time and the rule. A call that could not be checked in time closes its session only until a process of its own has checked it, seconds as a rule. A new session has the memory at once; to open a closed one, its owner presses *Open session* on the Security page, or runs `quipu reopen --space <name> <session>` in a terminal. Away from the computer it can be done from a phone: connect a Telegram bot of your own on the same page, and it writes when a session is closed and opens it when you say so. No path, project or text of the work goes to Telegram.
 - **Zero crates in the memory.** Storage, index, full-text search, JSON, the MCP server and the HTTP server behind the page are written here on `std`. HTTPS goes through the system `curl`.
@@ -215,7 +215,7 @@ Put `~/.local/bin` (`%USERPROFILE%\.local\bin`) on `PATH`. The page's files live
 quipu ui --space personal
 ```
 
-The page opens in the browser. Under Settings, press **Install** for each agent you use, and set the model and its key there too. From a terminal, `quipu install <agent> --space personal` does the same (`claude-code`, `codex`, `opencode`, `vibe`), and `quipu agents --space personal` shows what is connected.
+The page opens in the browser. Under Settings, press **Install** for each agent you use, and set the model and its key there too. From a terminal, `quipu install <agent> --space personal` does the same (`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), and `quipu agents --space personal` shows what is connected.
 
 | Agent | What Install connects |
 |---|---|
@@ -223,6 +223,7 @@ The page opens in the browser. Under Settings, press **Install** for each agent 
 | Codex | hooks, the MCP server, a paragraph in `AGENTS.md` |
 | OpenCode | a plugin, the MCP server, a paragraph in `AGENTS.md` |
 | Mistral Vibe | hooks, the MCP server, a paragraph in `AGENTS.md` |
+| Google Antigravity | hooks, the MCP server, a paragraph in `GEMINI.md`; the agent's answers are not captured ([what and why](docs/antigravity.md)) |
 
 `quipu setup --space personal` prints the same settings and changes nothing, if you would rather edit the agent's config yourself. To add a second machine, run `quipu pair show` on the first and `quipu pair join` on the second.
 
@@ -234,12 +235,13 @@ Every command takes `--space <name>`. `quipu` with no arguments prints the full 
 |---|---|
 | `init` | create a space |
 | `ui [--port N] [--no-open]` | open the memory in the browser; local only |
-| `install <agent>` · `uninstall <agent>` · `agents` | connect an agent (`claude-code`, `codex`, `opencode`, `vibe`), take it out again, list what is connected |
+| `install <agent>` · `uninstall <agent>` · `agents` | connect an agent (`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), take it out again, list what is connected |
 | `setup` | print the settings that connect an agent; changes nothing |
 | `status` · `probe` | what is waiting and written; ping every model backend |
 | `search [--project K] [--strict] [--limit N] [--json] <query>` | search records; says how each hit was found |
 | `get <id>` · `history <id>` | one record in full; every version of it |
 | `restore <id> [--version N]` · `forget <id>` | make an earlier version current; take a record out of every answer |
+| `erase <id> [--keep ID,ID]` | remove a record's text for good: its versions, the exchanges, summaries and stored events that hold it, here, in the shared store and on the other machines. Shows everything first and asks at a terminal. It cannot reach backups or the agents' own transcripts |
 | `add --kind … --title … --what …` | write one record by hand (redacted like any other) |
 | `move --project <host/owner/repo> <session>…` | file a session's project-less records under a project |
 | `sync` · `store check` | publish and take packs; test the store |

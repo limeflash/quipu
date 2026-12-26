@@ -34,6 +34,7 @@ use crate::search::{self, Query};
 use crate::view::View;
 use crate::{chain, cli, drain, space, time};
 
+mod erase;
 mod keys;
 mod models;
 mod permissions;
@@ -79,7 +80,7 @@ const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
 const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
-const POSTED: [&str; 31] = [
+const POSTED: [&str; 35] = [
     REOPEN_PATH,
     "/api/permissions/answer",
     "/api/telegram/connect",
@@ -89,6 +90,8 @@ const POSTED: [&str; 31] = [
     "/api/telegram/test",
     "/api/telegram/disconnect",
     "/api/records/forget",
+    "/api/records/erase-plan",
+    "/api/records/erase",
     "/api/records/move",
     "/api/records/restore",
     "/api/agents/install",
@@ -99,6 +102,8 @@ const POSTED: [&str; 31] = [
     "/api/settings/pace",
     "/api/settings/deny",
     "/api/settings/start-chars",
+    "/api/settings/helper-commands",
+    "/api/settings/arrival",
     "/api/index/rebuild",
     "/api/store/rotate",
     "/api/models/chain",
@@ -561,6 +566,11 @@ impl Server {
         let now = time::now_secs();
         let health = drain::Health::of(&self.dir);
         let day = drain::calls_since(&self.dir, &time::iso_utc(now.saturating_sub(86_400)));
+        // A store that cannot be read is said under `store`.
+        let written = self
+            .index()
+            .and_then(|index| index.written_since(now.saturating_sub(86_400) * 1000))
+            .unwrap_or(0);
         let pending = drain::pending(&self.dir, PENDING_FILES);
         let oldest = pending
             .iter()
@@ -619,6 +629,9 @@ impl Server {
         if let Some(line) = day.unknown_openings() {
             problem(line, None);
         }
+        if let Some(line) = drain::Calls::lost_rules(&self.dir, now) {
+            problem(line, None);
+        }
         let unfinished = crate::hook::closed(&self.dir)
             .iter()
             .filter(|c| c.why == crate::hook::Why::Unfinished)
@@ -664,7 +677,8 @@ impl Server {
                             "{} part(s) of the log are damaged and were read only in part.",
                             index.damaged
                         ),
-                        Some("reindex"),
+                        // The index may hold the last good copy.
+                        None,
                     );
                 }
                 let (summary, exchange) = (search::kind_hash(SUMMARY), search::kind_hash(EXCHANGE));
@@ -742,7 +756,7 @@ impl Server {
                     (
                         "last_24h",
                         obj(vec![
-                            ("records", Value::Num(day.records as f64)),
+                            ("records", n(written)),
                             ("calls", Value::Num(day.calls as f64)),
                             ("input_tokens", Value::Num(day.input_tokens as f64)),
                             ("cached_tokens", Value::Num(day.cached_tokens as f64)),
@@ -820,6 +834,7 @@ impl Server {
                         .collect(),
                 ),
             ),
+            ("writer", s(health.writer.as_str())),
             (
                 "queue",
                 obj(vec![
@@ -1062,6 +1077,7 @@ impl Server {
                             ("backend", Value::Str(d.backend)),
                             ("calls", Value::Num(d.calls as f64)),
                             ("input_tokens", Value::Num(d.input_tokens as f64)),
+                            ("cached_tokens", Value::Num(d.cached_tokens as f64)),
                             ("output_tokens", Value::Num(d.output_tokens as f64)),
                         ])
                     })
@@ -1192,6 +1208,7 @@ impl Server {
         }
         let project = request.param("project").map(str::to_lowercase);
         let query = Query {
+            without: None,
             text,
             project: project.as_deref(),
             kind: request.param("kind").filter(|k| !k.is_empty()),
@@ -1571,6 +1588,8 @@ impl Server {
             ["records", "forget"] => self.record_change(request, true),
             ["records", "restore"] => self.record_change(request, false),
             ["records", "move"] => self.record_move(request),
+            ["records", "erase-plan"] => self.record_erase(request, false),
+            ["records", "erase"] => self.record_erase(request, true),
             ["records", id] => self.record(id),
             ["records", id, "history"] => self.history(id),
             ["sessions"] => self.sessions(request),
@@ -1602,6 +1621,9 @@ impl Server {
             ["settings", "second-opinion"] => self.settings_second_opinion(request),
             ["settings", "deny"] => self.settings_deny(request),
             ["settings", "start-chars"] => self.settings_start_chars(request),
+            ["settings", "helper-commands"] => self.settings_helper_commands(request),
+            ["settings", "arrival"] => self.settings_arrival(request),
+            ["import", "waiting"] => self.import_waiting(),
             ["quality"] => self.quality(),
             ["agents"] => self.agents(),
             ["agents", "install"] => self.agent_change(request, true),
@@ -2023,7 +2045,7 @@ mod tests {
         }
     }
 
-    fn record(id: u128, secs: u64, kind: &str, project: &str, title: &str) -> Version {
+    pub(super) fn record(id: u128, secs: u64, kind: &str, project: &str, title: &str) -> Version {
         Version {
             id,
             hlc: secs * 1000,
@@ -2471,7 +2493,7 @@ mod tests {
         fs::write(
             server.dir.join("state/calls.jsonl"),
             format!(
-                "{{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":100,\"out\":10,\"records\":2,\"dry_run\":false}}\n\
+                "{{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":100,\"cached\":40,\"out\":10,\"records\":2,\"dry_run\":false}}\n\
                  {{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":50,\"out\":5,\"records\":1,\"dry_run\":false}}\n\
                  {{\"at\":\"{at}\",\"second_opinion\":\"x\",\"judged\":3,\"doubted\":1,\"in\":9}}\n\
                  {{\"at\":\"{at}\",\"unknown_opening\":\"new-message\"}}\n",
@@ -2506,9 +2528,10 @@ mod tests {
             (
                 day.num_at("calls"),
                 day.num_at("input_tokens"),
+                day.num_at("cached_tokens"),
                 day.num_at("output_tokens")
             ),
-            (Some(2), Some(150), Some(15))
+            (Some(2), Some(150), Some(40), Some(15))
         );
 
         let (_, yes) = get(
