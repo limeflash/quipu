@@ -112,10 +112,32 @@ pub fn envelope(payload: &Value) -> Option<Value> {
 /// Set on a prompt's envelope when the model has not yet been called for it.
 pub const FIRST_CALL: &str = "antigravity_first_call";
 
+const STATE_DIR: &str = "state/antigravity";
+
 fn last_prompt(space_dir: &Path, session: &str) -> PathBuf {
     space_dir
-        .join("state/antigravity")
+        .join(STATE_DIR)
         .join(crate::hook::mark_name(session))
+}
+
+/// Forgets the conversations that kept no prompt for as long as raw events
+/// are kept.
+pub fn prune(space_dir: &Path, now: u64) {
+    let cutoff = now.saturating_sub(crate::drain::EVENT_RETENTION_DAYS * 86_400);
+    let Ok(entries) = std::fs::read_dir(space_dir.join(STATE_DIR)) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let idle = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|at| at.as_secs() < cutoff);
+        if idle {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn fingerprint(prompt: &str) -> String {
@@ -243,6 +265,18 @@ mod tests {
         let shared = envelope(&helper).unwrap();
         let got = capture::read_payload("antigravity", &shared, &[], 1).unwrap();
         assert!(got.event.program && got.event.session == "c1");
+    }
+
+    #[test]
+    fn an_idle_conversation_is_forgotten_with_the_raw_events() {
+        let dir = crate::newfile::scratch("antigravity-prune");
+        remember(&dir, "c1", "go on");
+        let now = crate::time::now_secs();
+        let days = |n: u64| now + n * 86_400;
+        prune(&dir, days(crate::drain::EVENT_RETENTION_DAYS - 1));
+        assert!(last_prompt(&dir, "c1").exists());
+        prune(&dir, days(crate::drain::EVENT_RETENTION_DAYS + 1));
+        assert!(!last_prompt(&dir, "c1").exists());
     }
 
     #[test]

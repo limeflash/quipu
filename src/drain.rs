@@ -1982,6 +1982,7 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
     }
     if !opts.dry_run {
         prune_archive(opts.space_dir, opts.now);
+        crate::antigravity::prune(opts.space_dir, opts.now);
     }
     Ok(report)
 }
