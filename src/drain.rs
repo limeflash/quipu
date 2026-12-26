@@ -2158,10 +2158,9 @@ pub struct Pending {
     pub parked: bool,
 }
 
-/// The sessions whose events wait in the spool, are held by a drain, or are
-/// parked. Reads at most `limit` event files, newest sessions last.
-pub fn pending(space_dir: &Path, limit: usize) -> Vec<Pending> {
-    let machine = space::read_config(space_dir).map_or(0, |config| config.machine_id);
+/// The folders with events that are not records yet, each with whether it is
+/// a parked session's.
+fn waiting_dirs(space_dir: &Path) -> Vec<(PathBuf, bool)> {
     let spool = space_dir.join(space::SPOOL_DIR);
     let mut dirs = vec![(spool.clone(), false)];
     for (root, parked) in [(spool, false), (space_dir.join(PARKED_DIR), true)] {
@@ -2175,6 +2174,27 @@ pub fn pending(space_dir: &Path, limit: usize) -> Vec<Pending> {
             }
         }
     }
+    dirs
+}
+
+/// Whether the session has read text from outside this machine in work that
+/// is not a record yet. What is one says so itself (`Version::trust`).
+pub(crate) fn waiting_outside(space_dir: &Path, session: &str) -> bool {
+    let read = |path: &PathBuf| matches!(read_event(path), Read::Event(e) if e.session == session && trust::from_outside(&e));
+    waiting_dirs(space_dir)
+        .iter()
+        .any(|(dir, _)| spool::list(dir).unwrap_or_default().iter().any(read))
+        || space_dir
+            .join(OUTSIDE_DIR)
+            .join(space::safe_name(session))
+            .exists()
+}
+
+/// The sessions whose events wait in the spool, are held by a drain, or are
+/// parked. Reads at most `limit` event files, newest sessions last.
+pub fn pending(space_dir: &Path, limit: usize) -> Vec<Pending> {
+    let machine = space::read_config(space_dir).map_or(0, |config| config.machine_id);
+    let dirs = waiting_dirs(space_dir);
     let mut out: Vec<Pending> = Vec::new();
     let mut left = limit;
     for (dir, parked) in dirs {

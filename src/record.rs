@@ -51,6 +51,9 @@ pub const CAPTURED: &str = "captured";
 /// Origin of a record written by hand (`quipu add`). The drain never
 /// overwrites one.
 pub const BY_HAND: &str = "agent";
+/// Origin of a note the working agent wrote (see `note`). Not [`BY_HAND`]: it
+/// has no more standing than a captured record.
+pub const AGENT_NOTE: &str = "agent-note";
 
 /// The first eight hex digits of an id: how a record is named to a model
 /// and to a person. Six are enough to find it again ([`MIN_ID_PREFIX`]).
@@ -68,7 +71,7 @@ pub struct Version {
     pub hlc: u64,
     pub machine: u64,
     pub kind: String,
-    /// `captured`, `agent`, `imported` or `derived`.
+    /// `captured`, `agent`, `agent-note`, `imported` or `derived`.
     pub origin: String,
     /// Project key (`host/owner/repo`), or empty for no project.
     pub project: String,

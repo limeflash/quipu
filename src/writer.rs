@@ -82,7 +82,7 @@ impl Writer {
                 "labels — what was asked and answered, failed commands and changed files are recorded; a model only adds search words, and no decisions, lessons or rules are drawn from them",
             ),
             Writer::Agent => Some(
-                "agent — what was asked and answered, failed commands and changed files are recorded; no model is called, and decisions, lessons and rules are kept only when the agent or you write them down",
+                "agent — what was asked and answered, failed commands and changed files are recorded; no model is called, and decisions, lessons and rules are kept only when you write them down, or the agent does with mem_note, which only Claude Code is offered",
             ),
             Writer::Exchanges => Some(
                 "exchanges — what was asked and answered, failed commands and changed files are recorded; no model is called, and no decisions, lessons or rules are drawn from them",
