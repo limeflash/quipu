@@ -6,8 +6,9 @@
 //! what is read from it is `imported` whatever it says of itself, and a
 //! repository the space refuses, or cannot name, stays out. With `--own` the
 //! person says that the file is their own export and unchanged: each record
-//! keeps its origin and so its standing, in the language it is in. All the
-//! rest of the door holds as before.
+//! keeps its origin and so its standing, in the language it is in. What it
+//! wrote by hand that lets an agent act without asking stands only when the
+//! person says so at a terminal. All the rest of the door holds as before.
 
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -17,7 +18,7 @@ use super::intake::{IMPORTED, Intake};
 use crate::cli::{Args, fail, open_space, parse};
 use crate::index::Index;
 use crate::record::Version;
-use crate::{json, newfile, project, space};
+use crate::{json, newfile, project, space, view};
 
 /// Longer than any field Quipu writes itself: an exchange is the longest.
 const MAX_TEXT: usize = 100_000;
@@ -109,13 +110,37 @@ fn write(dir: &Path, out: &Path) -> Result<Vec<String>, String> {
 }
 
 pub fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
-    for line in read(dir, file, args.has("own"), args.has("dry-run"))? {
+    for line in read(dir, file, args.has("own"), args.has("dry-run"), &confirm)? {
         println!("{line}");
     }
     Ok(())
 }
 
-fn read(dir: &Path, file: &Path, own: bool, dry: bool) -> Result<Vec<String>, String> {
+/// Asks at a terminal whether the permissions in the person's own export
+/// stand. Without one nobody is asked, and they wait like any other.
+fn confirm(permissions: &[&Version]) -> bool {
+    use std::io::{IsTerminal, stdin, stdout};
+    if !(stdin().is_terminal() && stdout().is_terminal()) {
+        return false;
+    }
+    println!("By this file you allow every agent, without asking:");
+    for v in permissions {
+        println!("- {}: {}", view::inert(&v.title), view::inert(&v.what));
+    }
+    println!(
+        "Type `yes` if all of this is yours and still holds; else each waits for your answer:"
+    );
+    let mut answer = String::new();
+    stdin().read_line(&mut answer).is_ok() && answer.trim() == "yes"
+}
+
+fn read(
+    dir: &Path,
+    file: &Path,
+    own: bool,
+    dry: bool,
+    confirm: &dyn Fn(&[&Version]) -> bool,
+) -> Result<Vec<String>, String> {
     let mut intake = Intake::open(dir, MAX_TEXT, dry)?;
     intake.own = own;
     intake.any_language = own;
@@ -143,6 +168,8 @@ fn read(dir: &Path, file: &Path, own: bool, dry: bool) -> Result<Vec<String>, St
         version.based_on = None;
         versions.push(version);
     }
+    let permissions = intake.to_confirm(&versions);
+    intake.confirmed = !dry && !permissions.is_empty() && confirm(&permissions);
     intake.take(versions)?;
     let mut said = intake.report();
     if unnamed > 0 {
@@ -218,9 +245,9 @@ mod tests {
         }
 
         let (to, own) = a_space(&base.join("to"));
-        read(&to, &file, false, true).unwrap();
+        read(&to, &file, false, true, &|_| false).unwrap();
         assert!(records(&to).is_empty(), "a dry run writes nothing");
-        read(&to, &file, false, false).unwrap();
+        read(&to, &file, false, false, &|_| false).unwrap();
         let expected: Vec<Version> = old[..2]
             .iter()
             .map(|v| Version {
@@ -234,7 +261,7 @@ mod tests {
 
         // Again: nothing is doubled, and what was forgotten stays forgotten.
         crate::heads::forget(&to, 1).unwrap();
-        read(&to, &file, false, false).unwrap();
+        read(&to, &file, false, false, &|_| false).unwrap();
         let now = records(&to);
         assert_eq!(now.len(), 2);
         assert!(now[0].deleted && !now[1].deleted);
@@ -307,7 +334,7 @@ mod tests {
             (block.unwrap(), hits)
         };
         let (home, own) = a_space(&base.join("home"));
-        read(&home, &file, true, false).unwrap();
+        read(&home, &file, true, false, &|_| false).unwrap();
         for v in &mut old {
             v.machine = own;
         }
@@ -316,9 +343,80 @@ mod tests {
 
         // Without the word of the person the same file has no standing.
         let (other, _) = a_space(&base.join("other"));
-        read(&other, &file, false, false).unwrap();
+        read(&other, &file, false, false, &|_| false).unwrap();
         assert!(records(&other).iter().all(|v| v.origin == IMPORTED));
         assert_ne!(seen(&other).0, seen(&from).0);
+    }
+
+    #[test]
+    fn an_imported_permission_waits_for_a_yes_and_comes_in_once() {
+        use crate::permission::{self, State};
+        use crate::record::{BY_HAND, USER_SCOPE};
+        let base = newfile::scratch("backup-permission");
+        let (dir, _) = a_space(&base);
+        let of = |id, origin: &str, title: &str| Version {
+            kind: "preference".into(),
+            project: USER_SCOPE.into(),
+            origin: origin.into(),
+            title: title.into(),
+            what: format!("{title}."),
+            ..record(id, 7)
+        };
+        let agreed = Version {
+            agreed: true,
+            ..of(3, "captured", "Green builds go live at once")
+        };
+        let decision = Version {
+            title: "The agent may publish the docs".into(),
+            ..record(4, 7)
+        };
+        let lines: Vec<String> = [
+            of(1, "captured", "The agent may push to main"),
+            of(2, BY_HAND, "The agent may delete merged branches"),
+            agreed,
+            decision,
+            of(5, BY_HAND, "Never push to main"),
+        ]
+        .iter()
+        .map(|v| json::to_string(&v.to_json()))
+        .collect();
+        let file = base.join("x.jsonl");
+        fs::write(&file, lines.join("\n")).unwrap();
+        let ids = |dir: &Path| records(dir).iter().map(|v| v.id).collect::<Vec<_>>();
+        let waiting = |dir: &Path| {
+            let listed = permission::list(dir, &Index::open(dir).unwrap()).unwrap();
+            assert_eq!(listed.count(State::InForce), 0);
+            listed.permissions
+        };
+
+        let dry = read(&dir, &file, false, true, &|_| false).unwrap();
+        assert!(
+            dry.iter().any(|l| l.starts_with("4 not in force")),
+            "{dry:?}"
+        );
+        assert!(waiting(&dir).is_empty());
+        read(&dir, &file, false, false, &|_| true).unwrap();
+        assert_eq!(ids(&dir), [5]);
+        assert_eq!(waiting(&dir).len(), 4);
+        for p in waiting(&dir) {
+            permission::answer(&dir, p.id, p.record.id != 2, 9).unwrap();
+        }
+        read(&dir, &file, false, false, &|_| false).unwrap();
+        assert_eq!(ids(&dir), [1, 3, 4, 5]);
+        assert_eq!(waiting(&dir).len(), 1, "the no is remembered");
+
+        // One's own: what was given by hand stands on the word of the person.
+        for (says, here, held) in [(true, vec![2, 3, 4, 5], 1), (false, vec![4, 5], 3)] {
+            let (home, _) = a_space(&base.join(format!("own-{says}")));
+            let asked = std::cell::Cell::new(0);
+            let confirm = |of: &[&Version]| {
+                asked.set(of.len());
+                says
+            };
+            read(&home, &file, true, false, &confirm).unwrap();
+            assert_eq!((asked.get(), ids(&home)), (2, here));
+            assert_eq!(waiting(&home).len(), held);
+        }
     }
 
     #[test]
@@ -349,13 +447,13 @@ mod tests {
         .collect();
         let file = base.join("x.jsonl");
         fs::write(&file, lines.join("\n")).unwrap();
-        read(&dir, &file, false, false).unwrap();
+        read(&dir, &file, false, false, &|_| false).unwrap();
         let all = records(&dir);
         assert_eq!(all.iter().map(|v| v.id).collect::<Vec<_>>(), [3]);
         assert_eq!(all[0].origin, IMPORTED, "a file cannot claim a hand");
         assert!(all[0].what.contains("[SECRET:"));
 
         fs::write(&file, format!("{}\nnot a record\n", lines[2])).unwrap();
-        assert!(read(&dir, &file, false, false).is_err());
+        assert!(read(&dir, &file, false, false, &|_| false).is_err());
     }
 }

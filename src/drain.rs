@@ -1223,7 +1223,7 @@ impl Session<'_> {
             };
             // A permission waits for the person's own yes.
             let (dir, dry, now) = (self.opts.space_dir, self.opts.dry_run, self.opts.now);
-            if trust == trust::USER
+            if (trust == trust::USER || permission::given_in(prompts, &version))
                 && index.ask(|index| permission::hold(dir, index, &version, allows, dry, now))?
             {
                 call.note = "a permission is held for the person's yes".into();
@@ -4653,6 +4653,37 @@ pub(crate) mod tests {
         assert!(index.by_project(USER_SCOPE, 10).unwrap().is_empty());
         let held = permission::list(&space, &index).unwrap().permissions;
         assert_eq!(held.len(), 2);
+        // The same words kept as a decision, and one that is the agent's own.
+        spool(
+            &space,
+            20,
+            "s2",
+            "prompt",
+            "",
+            "",
+            "You may deploy to staging yourself",
+            "",
+        );
+        spool(
+            &space,
+            21,
+            "s2",
+            "event",
+            "Edit",
+            "/nowhere/a.rs",
+            "- a\n+ b",
+            "",
+        );
+        spool(&space, 22, "s2", "turn_end", "", "", "", "Deployed.");
+        let drafted = r#"{"records":[{"kind":"decision","title":"The agent may deploy to staging","what":"Without asking."},
+          {"kind":"decision","title":"The script may overwrite old reports","what":"They are made anew."}]}"#;
+        let report = drain(&opts(&space, false), &chain(&space, vec![Ok(drafted)])).unwrap();
+        assert_eq!(report.records, 1);
+        let index = Index::open(&space).unwrap();
+        assert_eq!(
+            permission::list(&space, &index).unwrap().permissions.len(),
+            3
+        );
         fs::remove_dir_all(&space).unwrap();
     }
 

@@ -17,11 +17,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::import::intake::IMPORTED;
 use crate::index::Index;
 use crate::json::{self, Value};
 use crate::log;
 use crate::prompt::Draft;
-use crate::record::{self, CAPTURED, USER_SCOPE, Version, id_hex};
+use crate::record::{self, AGENT_NOTE, CAPTURED, USER_SCOPE, Version, id_hex};
 use crate::time;
 
 const DIR: &str = "state/permissions";
@@ -128,19 +129,32 @@ fn kept(space_dir: &Path) -> io::Result<(Vec<Permission>, usize)> {
     Ok((found, damaged))
 }
 
-/// The live rules about the user that nothing has replaced.
-fn rules(index: &Index) -> io::Result<Vec<Version>> {
+/// The ids of the records in the suggestions kept here.
+pub fn kept_ids(space_dir: &Path) -> io::Result<Vec<u128>> {
+    Ok(kept(space_dir)?.0.iter().map(|p| p.record.id).collect())
+}
+
+/// How many suggestions from notes of this session are kept here.
+pub fn noted_by(space_dir: &Path, session: &str) -> io::Result<usize> {
+    let noted = |p: &&Permission| p.record.origin == AGENT_NOTE && p.record.session == session;
+    Ok(kept(space_dir)?.0.iter().filter(noted).count())
+}
+
+/// The live records of a project, or about the user, that nothing has replaced.
+fn rules(index: &Index, project: &str) -> io::Result<Vec<Version>> {
     let replaced = index.superseded()?;
-    index.by_project_where(USER_SCOPE, usize::MAX, |m| !replaced.contains_key(&m.id))
+    index.by_project_where(project, usize::MAX, |m| !replaced.contains_key(&m.id))
 }
 
 /// Every permission a person can answer, and those they refused.
 pub fn list(space_dir: &Path, index: &Index) -> io::Result<Listed> {
     let (mut permissions, damaged) = kept(space_dir)?;
     permissions.extend(
-        rules(index)?
+        rules(index, USER_SCOPE)?
             .into_iter()
-            .filter(|r| r.origin == CAPTURED && !r.agreed && permits(r))
+            .filter(|r| {
+                [CAPTURED, IMPORTED].contains(&r.origin.as_str()) && !r.agreed && permits(r)
+            })
             .map(|record| Permission {
                 id: record.id,
                 state: State::InForce,
@@ -176,8 +190,16 @@ pub fn replaces(index: &Index, record: &Version) -> io::Result<Vec<String>> {
 
 /// Whether the person has this permission before them, has refused it, or has
 /// agreed to it. One under the same topic key that allows no other action is
-/// the same in other words.
-fn known(space_dir: &Path, index: &Index, title: &str, what: &str, key: &str) -> io::Result<bool> {
+/// the same in other words. An answer about the user holds in every project,
+/// one about a project in that project.
+fn known(
+    space_dir: &Path,
+    index: &Index,
+    project: &str,
+    title: &str,
+    what: &str,
+    key: &str,
+) -> io::Result<bool> {
     let new = format!("{title}. {what}");
     let wanted = actions(&new);
     let same = |old: &Version| {
@@ -188,8 +210,16 @@ fn known(space_dir: &Path, index: &Index, title: &str, what: &str, key: &str) ->
         crate::drain::same_fact(&text(old), &new)
             || (!key.is_empty() && old.topic_key == key && no_more())
     };
-    Ok(kept(space_dir)?.0.iter().any(|p| same(&p.record))
-        || rules(index)?.iter().any(|r| r.agreed && same(r)))
+    let here = |r: &Version| [project, USER_SCOPE].contains(&r.project.as_str());
+    let kept = kept(space_dir)?.0;
+    if kept.iter().any(|p| here(&p.record) && same(&p.record)) {
+        return Ok(true);
+    }
+    let mut agreed = rules(index, USER_SCOPE)?;
+    if project != USER_SCOPE {
+        agreed.extend(rules(index, project)?);
+    }
+    Ok(agreed.iter().any(|r| r.agreed && same(r)))
 }
 
 /// Whether a draft is a permission that [`known`] knows, by the word list: it
@@ -197,11 +227,11 @@ fn known(space_dir: &Path, index: &Index, title: &str, what: &str, key: &str) ->
 pub fn settled(space_dir: &Path, index: &Index, draft: &Draft) -> io::Result<bool> {
     let (title, what) = (&draft.title, &draft.what);
     Ok(allows(&format!("{title}. {what}"))
-        && known(space_dir, index, title, what, &draft.topic_key)?)
+        && known(space_dir, index, USER_SCOPE, title, what, &draft.topic_key)?)
 }
 
-/// Whether a record about the user must not be written: it is a permission,
-/// by the model's answer (`said`) or by the word list. It then waits for the
+/// Whether a record must not be written: it is a permission, because the
+/// caller knows (`said`) or by the word list. It then waits for the
 /// person, unless it did already. A rule in force that is only met again, in
 /// the words it has, is written.
 pub fn hold(
@@ -222,6 +252,7 @@ pub fn hold(
     let known = known(
         space_dir,
         index,
+        &record.project,
         &record.title,
         &record.what,
         &record.topic_key,
@@ -483,6 +514,16 @@ pub fn permits(record: &Version) -> bool {
     allows(&text(record))
 }
 
+/// Whether a record is a permission the person gave in one of these prompts,
+/// whatever kind a model made of it: both allow the same action.
+pub fn given_in(prompts: &[String], record: &Version) -> bool {
+    let wanted = actions(&text(record));
+    !wanted.is_empty()
+        && prompts
+            .iter()
+            .any(|p| actions(p).iter().any(|a| wanted.contains(a)))
+}
+
 /// Whether a text lets an agent do something of the list without asking.
 fn allows(text: &str) -> bool {
     !actions(text).is_empty()
@@ -578,7 +619,7 @@ mod tests {
 
     fn in_force(dir: &Path) -> Vec<String> {
         let index = Index::open(dir).unwrap();
-        rules(&index)
+        rules(&index, USER_SCOPE)
             .unwrap()
             .into_iter()
             .map(|r| r.title)
@@ -644,14 +685,19 @@ mod tests {
             origin: record::BY_HAND.into(),
             ..rule(3, "The agent may publish the docs")
         };
+        let from_elsewhere = Version {
+            origin: IMPORTED.into(),
+            ..rule(4, "The agent may delete old branches")
+        };
         let (a, b) = ("The agent may push to main", "The agent may skip tests");
-        log::append(&dir, 7, &[rule(1, a), rule(2, b), by_hand]).unwrap();
-        assert_eq!(states(&dir).len(), 2, "never one by hand");
+        log::append(&dir, 7, &[rule(1, a), rule(2, b), by_hand, from_elsewhere]).unwrap();
+        assert_eq!(states(&dir).len(), 3, "never one by hand");
+        answer(&dir, 4, false, 9).unwrap();
         assert!(!held(&dir, &rule(1, a), true), "met again, not new");
         answer(&dir, 1, true, 9).unwrap();
         answer(&dir, 2, false, 9).unwrap();
-        assert_eq!(states(&dir), [(State::Refused, b.to_string())]);
-        assert_eq!(in_force(&dir).len(), 2);
+        assert!(states(&dir).contains(&(State::Refused, b.to_string())));
+        assert_eq!((states(&dir).len(), in_force(&dir).len()), (2, 2));
     }
 
     #[test]

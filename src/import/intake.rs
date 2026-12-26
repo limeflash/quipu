@@ -3,7 +3,8 @@
 //! which refuses what the space refuses, skips what is already here, passes
 //! every text through the redactor and writes the rest to the log. A record in
 //! another language than the space's waits for a translation instead
-//! ([`translate`]).
+//! ([`translate`]). A record that lets an agent act without asking waits for
+//! the person's yes ([`permission`]).
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -11,8 +12,8 @@ use std::path::{Path, PathBuf};
 use super::translate;
 use crate::drain::Lock;
 use crate::language::{self, Language};
-use crate::record::{EXCHANGE, Version};
-use crate::{index::Index, log, project, redact, space, sync, time};
+use crate::record::{BY_HAND, EXCHANGE, USER_KINDS, USER_SCOPE, Version};
+use crate::{index::Index, log, permission, project, redact, space, sync, time};
 
 /// Origin of a record that came from another memory.
 pub const IMPORTED: &str = "imported";
@@ -24,7 +25,9 @@ pub type Waiting = BTreeMap<(u64, u128), Version>;
 pub struct Intake {
     dir: PathBuf,
     pub config: space::Config,
-    /// Every record the space has or had: a forgotten one does not come back.
+    index: Index,
+    /// Every record the space has or had, and those in the suggestions kept
+    /// beside it: one forgotten or refused does not come back.
     known: HashSet<u128>,
     pub waiting: Waiting,
     /// The space's language; `None` when it is not one that can be told.
@@ -37,6 +40,9 @@ pub struct Intake {
     pub own: bool,
     /// The records are taken in the language they are in.
     pub any_language: bool,
+    /// The person said at a terminal that the permissions which
+    /// [`Intake::to_confirm`] names stand.
+    pub confirmed: bool,
     pub taken: Taken,
     _lock: Option<Lock>,
 }
@@ -46,6 +52,8 @@ pub struct Intake {
 pub enum Fate {
     Enters,
     Waits,
+    /// A permission: it waits for the person's yes.
+    Held,
     HereAlready,
     Refused,
     Ahead,
@@ -59,17 +67,16 @@ pub struct Taken {
     pub waiting: usize,
     /// How much text there is to translate, in characters.
     pub waiting_chars: usize,
+    /// Permissions that are not in force before the person says yes.
+    pub held: usize,
     pub refused: usize,
     pub ahead: usize,
     pub shortened: usize,
 }
 
-/// The place for the hold on lasting permissions. A rule that came with an
-/// import and allows an agent to push, publish or delete must not be in force
-/// before the person says yes. There is no such hold yet, so every record goes
-/// on as it is; every import passes here, translated and kept records too.
-fn hold_permissions(version: Version) -> Version {
-    version
+/// Whether the person themself allows something here, by the record's own word.
+fn by_the_person(v: &Version) -> bool {
+    v.agreed || v.origin == BY_HAND
 }
 
 impl Intake {
@@ -89,12 +96,17 @@ impl Intake {
                     .ok_or("another import into this space is running")?,
             )
         };
-        let known: HashSet<u128> = Index::open(dir)
-            .and_then(|mut index| index.ask(|index| index.current()))
+        let mut index = Index::open(dir).map_err(|e| format!("cannot read the log: {e}"))?;
+        let mut known: HashSet<u128> = index
+            .ask(|index| index.current())
             .map_err(|e| format!("cannot read the log: {e}"))?
             .iter()
             .map(|entry| entry.meta.id)
             .collect();
+        known.extend(
+            permission::kept_ids(dir)
+                .map_err(|e| format!("cannot read the permissions that wait: {e}"))?,
+        );
         let mut waiting = translate::load(dir).map_err(|e| e.to_string())?;
         // A run that ended between the log and this file left both.
         waiting.retain(|_, v| !known.contains(&v.id));
@@ -103,11 +115,13 @@ impl Intake {
             waiting,
             dir: dir.to_path_buf(),
             config,
+            index,
             known,
             limit,
             dry,
             own: false,
             any_language: false,
+            confirmed: false,
             taken: Taken::default(),
             _lock: lock,
         })
@@ -115,6 +129,38 @@ impl Intake {
 
     pub fn has(&self, id: u128) -> bool {
         self.known.contains(&id) || self.waiting.values().any(|v| v.id == id)
+    }
+
+    /// The permissions among the person's own records that they gave
+    /// themself. Anyone can write such a file, so they stand only when the
+    /// person says so.
+    pub fn to_confirm<'a>(&self, versions: &'a [Version]) -> Vec<&'a Version> {
+        let gives = |v: &&Version| by_the_person(v) && (v.agreed || permission::permits(v));
+        let new = |v: &&Version| self.own && !self.has(v.id);
+        versions.iter().filter(new).filter(gives).collect()
+    }
+
+    /// Whether a record waits for the person's yes: a permission in a record
+    /// about the user or in one they wrote, and in any decision from another
+    /// memory, which does not say whose words it holds.
+    fn hold_permission(&mut self, version: &mut Version) -> Result<bool, String> {
+        let agreed = std::mem::take(&mut version.agreed);
+        let by_person = agreed || version.origin == BY_HAND;
+        if by_person && self.own && self.confirmed {
+            version.agreed = agreed;
+            return Ok(false);
+        }
+        if !by_person
+            && version.project != USER_SCOPE
+            && !USER_KINDS.contains(&version.kind.as_str())
+            && (self.own || version.kind != "decision")
+        {
+            return Ok(false);
+        }
+        let (dir, dry, now) = (&self.dir, self.dry, time::now_secs());
+        self.index
+            .ask(|index| permission::hold(dir, index, version, agreed, dry, now))
+            .map_err(|e| format!("cannot keep a permission for the person's yes: {e}"))
     }
 
     /// Takes the versions in, as this machine's and, unless they are the
@@ -140,11 +186,16 @@ impl Intake {
                 self.taken.ahead += 1;
                 Fate::Ahead
             } else {
-                let version = self.clean(version);
+                let mut version = self.clean(version);
                 if self.speaks(&version) {
                     self.known.insert(version.id);
-                    fresh.push(hold_permissions(version));
-                    Fate::Enters
+                    if self.hold_permission(&mut version)? {
+                        self.taken.held += 1;
+                        Fate::Held
+                    } else {
+                        fresh.push(version);
+                        Fate::Enters
+                    }
                 } else {
                     self.taken.waiting += 1;
                     self.taken.waiting_chars += translate::prose_of(&version).chars().count();
@@ -215,7 +266,15 @@ impl Intake {
         let verb = if self.dry { "would enter" } else { "imported" };
         let mut out = vec![format!("{verb}: {} record(s)", t.entered)];
         for (n, what) in [
-            (t.here_already, "already in this space, or forgotten in it"),
+            (
+                t.here_already,
+                "already in this space, or forgotten or refused in it",
+            ),
+            (
+                t.held,
+                "not in force: they let an agent act without asking. The page of `quipu ui` asks \
+                 the person, unless they have answered already",
+            ),
             (t.refused, "left out: the space refuses their repository"),
             (t.ahead, "left out: dated more than a day ahead"),
             (t.shortened, "shortened: a field was over the limit"),

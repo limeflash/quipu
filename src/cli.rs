@@ -751,7 +751,13 @@ pub fn permissions(args: &[String]) -> i32 {
         }
         Err(e) => return fail(&format!("cannot read what it replaces: {e}")),
     }
-    println!("With a yes every agent reads this in every project. Type `yes` or `no`:");
+    let project = &found.record.project;
+    let place = if project == crate::record::USER_SCOPE {
+        "in every project".to_string()
+    } else {
+        format!("as a record of {}", crate::view::inert(project))
+    };
+    println!("With a yes every agent reads this {place}. Type `yes` or `no`:");
     let mut answer = String::new();
     let read = std::io::stdin().read_line(&mut answer);
     let yes = match (read, answer.trim()) {

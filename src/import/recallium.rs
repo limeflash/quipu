@@ -338,6 +338,8 @@ struct Seen {
 struct Count {
     enter: usize,
     wait: usize,
+    /// Permissions that wait for the person's yes.
+    held: usize,
     /// Kept out by the space's rules, or for want of a line in the map.
     fenced: usize,
     unread: usize,
@@ -362,6 +364,7 @@ impl Seen {
             match fate {
                 Fate::Enters => count.enter += 1,
                 Fate::Waits => count.wait += 1,
+                Fate::Held => count.held += 1,
                 Fate::Refused => count.fenced += 1,
                 Fate::HereAlready | Fate::Ahead => count.other += 1,
             }
@@ -567,7 +570,7 @@ fn account(
             translate::USUAL
         ));
     }
-    out.push("   enter    wait  fenced no text   other  project".into());
+    out.push("   enter    wait     ask  fenced no text   other  project".into());
     let fenced = !intake.config.deny_remotes.is_empty() || !intake.config.deny_paths.is_empty();
     let names: HashSet<&String> = listed.keys().chain(seen.projects.keys()).collect();
     let mut names: Vec<&String> = names.into_iter().collect();
@@ -584,8 +587,8 @@ fn account(
         let none = Count::default();
         let c = seen.projects.get(name).unwrap_or(&none);
         out.push(format!(
-            "{:>8}{:>8}{:>8}{:>8}{:>8}  {name:<40} -> {to}",
-            c.enter, c.wait, c.fenced, c.unread, c.other
+            "{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}  {name:<40} -> {to}",
+            c.enter, c.wait, c.held, c.fenced, c.unread, c.other
         ));
     }
     out
@@ -849,10 +852,10 @@ mod tests {
                 .map_while(|w| w.parse().ok())
                 .collect()
         };
-        assert_eq!(row("alpha"), [0, 2, 0, 1, 0], "{said:?}");
-        assert_eq!(row("gamma"), [0, 0, 1, 0, 0]);
-        assert_eq!(row("beta"), [0, 0, 1, 0, 0]);
-        assert_eq!(row("delta"), [0, 0, 0, 0, 1]);
+        assert_eq!(row("alpha"), [0, 2, 0, 0, 1, 0], "{said:?}");
+        assert_eq!(row("gamma"), [0, 0, 0, 1, 0, 0]);
+        assert_eq!(row("beta"), [0, 0, 0, 1, 0, 0]);
+        assert_eq!(row("delta"), [0, 0, 0, 0, 0, 1]);
         let said = said.join("\n");
         assert!(said.contains("2 record(s) wait for a translation in all: 1 batch(es)"));
         assert!(

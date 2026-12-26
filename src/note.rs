@@ -15,7 +15,7 @@ use crate::index::Index;
 use crate::json::Value;
 use crate::record::{self, AGENT_NOTE, Version, short_id};
 use crate::writer::Writer;
-use crate::{drain, log, project, redact, space, time, trust};
+use crate::{drain, log, permission, project, redact, space, time, trust};
 
 /// Notes one session may write.
 const MAX_NOTES: usize = 12;
@@ -173,7 +173,9 @@ pub fn write(desk: &Desk, args: &Value) -> Result<String, String> {
         .map_err(|e| format!("the memory cannot be read: {e}"))?;
     external |= earlier.iter().any(|r| r.trust == trust::EXTERNAL);
     // Forgotten ones count too: a limit that can be emptied is none.
-    if earlier.iter().filter(|r| r.origin == AGENT_NOTE).count() >= MAX_NOTES {
+    let held = permission::noted_by(desk.space_dir, desk.session)
+        .map_err(|e| format!("the memory cannot be read: {e}"))?;
+    if held + earlier.iter().filter(|r| r.origin == AGENT_NOTE).count() >= MAX_NOTES {
         return Err(format!(
             "not kept: this session has written its {MAX_NOTES} notes"
         ));
@@ -220,6 +222,18 @@ pub fn write(desk: &Desk, args: &Value) -> Result<String, String> {
         return Err(
             "not kept: it reads as an order to an agent. Say what was found or decided, not what \
              a later agent must do"
+                .into(),
+        );
+    }
+    // A note gives no permission: only the person's yes does.
+    if index
+        .ask(|index| permission::hold(desk.space_dir, index, &note, false, false, time::now_secs()))
+        .map_err(|e| format!("the memory cannot be read: {e}"))?
+    {
+        return Err(
+            "not in the memory: it lets an agent act without asking, which only the person can \
+             allow. They are asked about it unless they have answered already. Do not take it as \
+             allowed"
                 .into(),
         );
     }
@@ -316,6 +330,24 @@ mod tests {
         }
         assert!(note(&space, &work, "", &titled("No session")).is_err());
         assert!(kept(&space).is_empty());
+        std::fs::remove_dir_all(space.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_note_that_gives_a_permission_waits_for_the_person() {
+        let (space, work) = space("note-permission");
+        let args = titled("The agent may push to main");
+        for _ in 0..2 {
+            let no = note(&space, &work, SESSION, &args).unwrap_err();
+            assert!(no.contains("only the person"), "{no}");
+        }
+        assert!(kept(&space).is_empty());
+        let index = Index::open(&space).unwrap();
+        let held = permission::list(&space, &index).unwrap().permissions;
+        assert_eq!(held.len(), 1, "asked about once");
+        assert_eq!(permission::noted_by(&space, SESSION).unwrap(), 1);
+        permission::answer(&space, held[0].id, true, 9).unwrap();
+        assert!(kept(&space)[0].agreed);
         std::fs::remove_dir_all(space.parent().unwrap()).unwrap();
     }
 
