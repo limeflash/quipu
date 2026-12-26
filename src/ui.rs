@@ -579,6 +579,9 @@ impl Server {
             .min();
         let models = health.chain.report(now);
         let queue = crate::pace::Queue::of(&self.dir, &health, now);
+        // Imported sessions, a file each, go on when nothing live waits.
+        let old_sessions = fs::read_dir(self.dir.join(crate::old_sessions::QUEUE_DIR))
+            .map_or(0, |files| files.flatten().count());
 
         let mut problems: Vec<Value> = health
             .problems
@@ -844,6 +847,14 @@ impl Server {
                     ("limited", Value::Bool(queue.limited)),
                     ("behind", Value::Bool(queue.behind)),
                     ("pace", n(health.pace.minutes as usize)),
+                    ("old_sessions", n(old_sessions)),
+                    (
+                        "old_sessions_stop",
+                        Value::Str(format!(
+                            "quipu import sessions claude --space {} --cancel",
+                            self.space
+                        )),
+                    ),
                 ]),
             ),
             ("store", store),

@@ -225,4 +225,13 @@ pub const TABLE: &[(&str, &str)] = &[
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "モデル呼び出し: {calls}、入力トークン: {input}、出力: {output}",
     ),
+    (
+        "{n} old session waits behind live work.|{n} old sessions wait behind live work.",
+        "古いセッション {n} 件が、進行中の作業の後で待っています。",
+    ),
+    ("To stop:", "止めるには:"),
+    (
+        "Old transcripts of these sessions will not be imported again.",
+        "これらのセッションの古い記録は、再びインポートされません。",
+    ),
 ];

@@ -216,4 +216,10 @@ pub const TABLE: &[(&str, &str)] = &[
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "模型调用：{calls}，输入 token：{input}，输出：{output}",
     ),
+    (
+        "{n} old session waits behind live work.|{n} old sessions wait behind live work.",
+        "{n} 个旧会话排在当前工作之后等待。",
+    ),
+    ("To stop:", "要停止："),
+    ("Old transcripts of these sessions will not be imported again.", "这些会话的旧记录不会再被导入。"),
 ];

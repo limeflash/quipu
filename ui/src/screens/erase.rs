@@ -177,6 +177,7 @@ pub fn EraseDialog(id: String, close: Callback<bool>) -> impl IntoView {
                     {records}
                     <span class="t2">{tn("{n} stored event|{n} stored events", p.events)}</span>
                     {(!p.files.is_empty()).then(|| view! { <span class="t2" style="overflow-wrap: anywhere">{tr("Other files:")}" "<span class="mono" style="font-size: 12px">{p.files.join(", ")}</span></span> })}
+                    <span class="t3" style="font-size: 12px">{tr("Old transcripts of these sessions will not be imported again.")}</span>
                 </div>
                 {stays("These hold the same text and stay:", beside)}
                 {stays("Of the same session. They may say the same in other words, and stay:", session)}

@@ -415,6 +415,10 @@ pub struct Queue {
     pub goes_on: Option<String>,
     /// It waits for a limit, not for the next round.
     pub limited: bool,
+    /// Imported old sessions that wait until nothing live does, and the
+    /// command that takes them out.
+    pub old_sessions: u64,
+    pub old_sessions_stop: String,
 }
 
 /// How sync stands for the space.

@@ -662,6 +662,17 @@ mod tests {
             (queue.num_at("pace"), queue.num_at("events")),
             (Some(60), Some(0))
         );
+        assert_eq!(queue.num_at("old_sessions"), Some(0));
+        let old = server.dir.join(crate::old_sessions::QUEUE_DIR);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("one"), "").unwrap();
+        let (_, status) = ask(&server, "GET", "/api/status", "");
+        let queue = status.get("queue").unwrap();
+        assert_eq!(queue.num_at("old_sessions"), Some(1));
+        assert_eq!(
+            queue.str_at("old_sessions_stop"),
+            Some("quipu import sessions claude --space personal --cancel")
+        );
         assert_eq!(pace(",\"minutes\":0"), 200);
         assert_eq!(space::read_config(&server.dir).unwrap().pace, "");
 
