@@ -920,7 +920,11 @@ impl Session<'_> {
             {
                 continue;
             }
-            let keep_text = later || richness(&old_text, &text) >= richness(&text, &old_text);
+            // Of a rule that changed the last wording holds, however short.
+            let changed =
+                version.project == USER_SCOPE && normalized(&old_text) != normalized(&text);
+            let keep_text =
+                later || !changed && richness(&old_text, &text) >= richness(&text, &old_text);
             self.rewrites(&mut version, &old);
             version.seen = old.seen.saturating_add(1);
             let mut sources = old.sources.clone();
@@ -4476,6 +4480,34 @@ mod tests {
         let kept = |session| Index::open(&space).unwrap().by_session(session).unwrap();
         assert!(kept("s1").is_empty(), "it waits whole");
         assert_eq!(kept("s2").len(), 3);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_rule_written_again_with_one_word_changed_has_the_new_wording() {
+        let space = temp_space();
+        let said = r#"{"said": true, "lasting": true}"#;
+        let rule = |word: &str| {
+            format!(
+                r#"{{"records":[{{"kind":"preference","title":"User wants tests before a push","what":"The user {word} wants the fast tests to run before every push to the shared branch."}}]}}"#
+            )
+        };
+        for (n, word) in [(1, "always"), (11, "never")] {
+            turn(&space, "s1", n);
+            let drafted = rule(word);
+            let answers = chain(&space, vec![Ok(&drafted), Ok(said)]);
+            drain(&opts(&space, false), &answers).unwrap();
+        }
+        let rules = Index::open(&space)
+            .unwrap()
+            .by_project(USER_SCOPE, 10)
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert!(
+            rules[0].what.contains("user never wants"),
+            "{}",
+            rules[0].what
+        );
         fs::remove_dir_all(&space).unwrap();
     }
 
