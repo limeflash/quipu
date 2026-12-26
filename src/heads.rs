@@ -30,6 +30,10 @@ pub fn concurrent(head: &Version, new: &Version) -> bool {
     if head.id != new.id || head.identity() == new.identity() {
         return false;
     }
+    // Erasing is no edit: there is nothing to choose between.
+    if head.is_mark() || new.is_mark() {
+        return false;
+    }
     // One of them replaced the other knowingly.
     if new.based_on == Some(head.identity()) || head.based_on == Some(new.identity()) {
         return false;

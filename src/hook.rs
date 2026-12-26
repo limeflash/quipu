@@ -79,6 +79,12 @@ impl Unjudged {
 
 pub fn run(args: &[String]) {
     let again = args.get(3).is_some_and(|a| a == "--recheck");
+    // Printed first: it is owed whatever becomes of the capture.
+    if !again && args.first().is_some_and(|a| a == "antigravity") {
+        use std::io::Write;
+        let event = args.get(3).map_or("", String::as_str);
+        let _ = writeln!(std::io::stdout(), "{}", crate::antigravity::reply(event));
+    }
     std::thread::spawn(move || {
         std::thread::sleep(if again {
             RECHECK_TIME + HOLD_TIME
@@ -257,13 +263,27 @@ fn recheck(
             State::Unchecked { .. } => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    record(&mut event, &captured.raw, dir)
+    record(&mut event, &captured.raw, &payload, dir, &config)
 }
 
 /// Writes a judged event to the spool. Says whether it ends a turn.
-fn record(event: &mut capture::Event, raw: &capture::Raw, dir: &Path) -> Option<bool> {
+fn record(
+    event: &mut capture::Event,
+    raw: &capture::Raw,
+    payload: &json::Value,
+    dir: &Path,
+    config: &space::Config,
+) -> Option<bool> {
+    // Asked here, so that a second look (`--recheck`) does not double it.
+    if crate::antigravity::repeated(dir, payload, event) {
+        return Some(false);
+    }
     capture::mark_outside(event, raw);
+    if !crate::helper_commands::keep(crate::helper_commands::Mode::of(config), event, raw) {
+        return Some(false);
+    }
     spool::write(&dir.join(space::SPOOL_DIR), &event.to_json()).ok()?;
+    crate::antigravity::remember(dir, payload, event);
     Some(event.kind == capture::Kind::TurnEnd)
 }
 
@@ -271,9 +291,12 @@ fn capture_once(args: &[String]) -> Option<()> {
     if std::env::var_os(space::INTERNAL_ENV).is_some_and(|v| v == "1") {
         return None;
     }
-    let agent = args
-        .first()
-        .filter(|a| matches!(a.as_str(), "claude" | "codex" | "opencode" | "vibe"))?;
+    let agent = args.first().filter(|a| {
+        matches!(
+            a.as_str(),
+            "claude" | "codex" | "opencode" | "vibe" | "antigravity"
+        )
+    })?;
     let name = match args.get(1).map(String::as_str) {
         Some("--space") => args.get(2)?,
         _ => return None,
@@ -290,7 +313,13 @@ fn capture_once(args: &[String]) -> Option<()> {
     if raw.len() as u64 > MAX_PAYLOAD {
         return None;
     }
-    let payload = json::parse(json::text_of(&raw)?).ok()?;
+    let mut payload = json::parse(json::text_of(&raw)?).ok()?;
+    // Put into the shared envelope here, so that the session is known for the
+    // marks and a second look reads the same.
+    if agent == "antigravity" {
+        payload = crate::antigravity::envelope(&payload)?;
+        raw = json::to_string(&payload).into_bytes();
+    }
 
     let now = crate::time::now_secs();
     // A replayed session carries its own clock (see `freeze`).
@@ -304,6 +333,9 @@ fn capture_once(args: &[String]) -> Option<()> {
     // Closed for good: nothing in this event can change that.
     if session_state(&dir, &session, &config) == State::Refused {
         return None;
+    }
+    if payload.str_at("hook_event_name") == Some("SessionEnd") {
+        crate::pace::start_now(&dir, name);
     }
     if !session.is_empty() && !(config.deny_remotes.is_empty() && config.deny_paths.is_empty()) {
         *pending() = Some(Unjudged {
@@ -355,7 +387,9 @@ fn capture_once(args: &[String]) -> Option<()> {
         }
     }
     drop(judged);
-    if record(&mut event, &captured.raw, &dir)? {
+    let turn_ended = record(&mut event, &captured.raw, &payload, &dir, &config)?;
+    crate::arrival::after(agent, &dir, &config, &event, &payload);
+    if turn_ended {
         // The hook's job ends here (DESIGN.md §3.1): the drain is a process
         // of its own and is not waited for.
         crate::drain::start_detached(name);
@@ -734,10 +768,9 @@ pub(crate) fn refused_since<'a>(
         };
         let raw = capture::Raw {
             cwd: event.cwd.clone(),
-            paths: Vec::new(),
             command: when(shell),
-            text: String::new(),
             prompt: when(event.kind == capture::Kind::Prompt),
+            ..capture::Raw::default()
         };
         match reaches(
             Path::new(&event.cwd),
@@ -753,6 +786,44 @@ pub(crate) fn refused_since<'a>(
         }
     }
     Ok(None)
+}
+
+/// Judges a note the agent wrote as [`check`] judges an edit: by the files it
+/// names and by its text. One that names something refused closes the session.
+pub(crate) fn judge_note(
+    space_dir: &Path,
+    session: &str,
+    cwd: &Path,
+    files: &[String],
+    text: &str,
+    config: &space::Config,
+) -> State {
+    let event = capture::Event {
+        session: session.to_string(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        input: text.to_string(),
+        ..capture::Event::default()
+    };
+    let raw = capture::Raw {
+        cwd: event.cwd.clone(),
+        paths: files.to_vec(),
+        ..capture::Raw::default()
+    };
+    let (deny, paths) = (&config.deny_remotes, &config.deny_paths);
+    let (verdict, rule) = check(&event, &raw, deny, paths, space_dir, &Limits::HOOK);
+    match verdict {
+        // Clean, but another event of the session may still be being judged.
+        Verdict::Clean => session_state(space_dir, session, config),
+        Verdict::Refused => {
+            if let Some(rule) = rule {
+                tell(space_dir, session, &event.cwd, &rule, config);
+            }
+            State::Refused
+        }
+        Verdict::Unchecked => State::Unchecked {
+            at: crate::time::now_secs(),
+        },
+    }
 }
 
 /// Looks at every place the event names: where the session is, the file it
@@ -2491,6 +2562,28 @@ mod tests {
         ] {
             assert!(!denied(&code, command), "{command}");
         }
+    }
+
+    /// A prompt that was kept is not kept again by a second look at another
+    /// of its turn's model calls.
+    #[test]
+    fn a_second_look_does_not_double_a_prompt_of_antigravity() {
+        let space = crate::newfile::scratch("antigravity-recheck");
+        std::fs::create_dir_all(space.join(space::SPOOL_DIR)).unwrap();
+        std::fs::write(space.join(space::CONFIG_FILE), "").unwrap();
+        let call = json::parse(
+            r#"{"conversationId":"c1","cwd":"/Users/me/acme","hookEventName":"PreInvocation",
+                "lastUserInput":"fix the parser","invocationNum":1}"#,
+        )
+        .unwrap();
+        let shared = json::to_string(&crate::antigravity::envelope(&call).unwrap());
+        let now = crate::time::now_secs();
+        for _ in 0..2 {
+            let limits = &Limits::HOOK;
+            recheck("antigravity", &space, "-", now, shared.as_bytes(), limits);
+        }
+        let kept = std::fs::read_dir(space.join(space::SPOOL_DIR)).unwrap();
+        assert_eq!(kept.count(), 1);
     }
 
     /// The owner's bot is told of a closing, but not of a session that was

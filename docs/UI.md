@@ -311,6 +311,8 @@ All but the last are `GET`, on `127.0.0.1` only, and answer JSON in UTF-8. The s
 | `/api/calls` | `{"days": [{"day": "2026-11-24", "backend": "ollama:model", "calls", "input_tokens", "output_tokens"}]}`. Added: model calls per UTC day and backend, last 30 days, oldest first; second opinions and failed rounds are not in it | Models and cost |
 | `/api/refused?address=<remote or key>` | `{"key": project key or null, "refused": bool, "pattern": the pattern that refuses it or null}`. Added | Privacy, "test a repository address" |
 | `/api/closed` | `{"deny_paths", "deny_remotes", "count", "sessions": [{"id", "closed_at", "why": "refused", "unknown", "checking" or "unfinished", "rule", "project", "title"}]}`, newest first, at most 50. Added | Security |
+| `/api/permissions` | `{"permissions": [{"id", "state": "waiting", "in_force" or "refused", "title", "what", "session", "at", "replaces": [title]}], "damaged"}`: what captured rules would let an agent do without asking (DESIGN.md §3.10), waiting first |
+| `POST /api/permissions/answer` | `id` (full) and `yes` (true or false), with the page's token; answers with the list as it is then |
 | `POST /api/sessions/reopen`, `{"token", "id"}` | `{"ok": true}`; 404 when that session is not closed. Added | Security, "open session" |
 | `/api/about` | `{"version", "space", "data_dir", "machine", "language", "deny_remotes": [pattern], "second_opinion", "event_retention_days", "idle_minutes"}`. Added | Privacy, Settings |
 | `POST /api/redact`, the text as the body (at most 64 KiB) | `{"text": the same text as it would be stored}`. Added, and the one request that is not a `GET`: a pasted text must not sit in an address. It stores nothing | Privacy, "try it" |
@@ -551,8 +553,8 @@ Built in `src/ui/store.rs`. These are the first requests that change the machine
 | `GET /api/resources` | What Quipu takes on this machine: `os`, `version`, `processes` (three: `ui`, `mcp`, `background`: `count`, `rss_bytes`, `longest_up_secs`), `memory_bytes`, `disk` (`index`, `log`, `state`, `queue`, `program`), `records_by_hour` (24, newest last), `model_calls`, `tokens_in`, `tokens_out`, `index_bloated`. |
 | `POST /api/index/rebuild` | Throws the search index away and builds it again from the log. |
 | `POST /api/store/rotate` | `name` (the space's name, typed to confirm): a new key, everything written again under it. 409 "A sync is running" while a cycle holds the space. The new string is then fetched with `POST /api/pair/show`. |
-| `GET /api/settings` | `token`, `space`, `work`, `language` (`code`, `name`, `options`), `second_opinion` (`on`, `service`, `model`, `threshold`, `services`, `key_set`, `problem`), `deny` (the kept-out patterns). |
-| `POST /api/settings/language`, `/second-opinion`, `/deny` | `code`; `on`, `service`, `model`, `threshold` (never on in a `work` space; its key joins the keys card); `patterns` (the whole list, lower-cased, de-duplicated). Written at once. |
+| `GET /api/settings` | `token`, `space`, `work`, `language` (`code`, `name`, `options`), `writer` (`name`, `options`, `problem`), `second_opinion` (`on`, `service`, `model`, `threshold`, `services`, `key_set`, `problem`), `deny` (the kept-out patterns). |
+| `POST /api/settings/language`, `/writer`, `/second-opinion`, `/deny` | `code`; `name` (one of `options`); `on`, `service`, `model`, `threshold` (never on in a `work` space; its key joins the keys card); `patterns` (the whole list, lower-cased, de-duplicated). Written at once. |
 | `GET /api/agents`, `POST /api/agents/install`, `/uninstall` | Where capture is installed for Claude Code and Codex (`installed`, `any`, `hooks.found` of `expected`, `mcp`, `paragraph`); install and uninstall put in or take out exactly three things, told by their mark, the changed files copied to `state/agent-backups` first. |
 | `GET /api/quality` | The last measurements, read only: hook ms per event, recall, record audit (a snapshot, or the space's own `quality.json`). |
 

@@ -128,6 +128,20 @@ pub struct Config {
     /// `remind = on`: the prompt reminder may speak (see `remind`). Off by
     /// default; an experiment.
     pub remind: bool,
+    /// Who writes the records, as `writer::Writer::from_config` reads it;
+    /// empty for the default, a model of the chain.
+    pub writer: String,
+    /// `pace = <minutes>`: how often the program starts a round by itself, as
+    /// `pace::minutes` reads it; empty for off, which is the default.
+    pub pace: String,
+    /// `arrival = on`: a session that moves into another project is given
+    /// its memory (see `arrival`). Off by default.
+    pub arrival: bool,
+    /// `start_chars`, as the config has it; read it through
+    /// [`Config::start_chars`].
+    start_chars: String,
+    /// `helper_commands`, as the config has it (see `helper_commands`).
+    pub helper_commands: String,
     /// The language records are written in, as the config has it; read it
     /// through [`Config::language`], which supplies the default.
     language: String,
@@ -137,6 +151,16 @@ pub struct Config {
 const DEFAULT_LANGUAGE: &str = "English";
 
 impl Config {
+    /// Characters of the session-start block.
+    pub fn start_chars(&self) -> usize {
+        crate::start_block::chars(&self.start_chars)
+    }
+
+    /// See [`crate::start_block::note`].
+    pub fn start_chars_note(&self) -> Option<String> {
+        crate::start_block::note(&self.start_chars)
+    }
+
     pub fn language(&self) -> &str {
         if self.language.is_empty() {
             DEFAULT_LANGUAGE
@@ -174,6 +198,21 @@ fn parse_config(text: &str) -> Config {
         }
         if key.trim() == "remind" {
             config.remind = value.trim() == "on";
+        }
+        if key.trim() == "writer" {
+            config.writer = value.trim().to_string();
+        }
+        if key.trim() == "pace" {
+            config.pace = value.trim().to_string();
+        }
+        if key.trim() == "arrival" {
+            config.arrival = value.trim() == "on";
+        }
+        if key.trim() == "start_chars" {
+            config.start_chars = value.trim().to_string();
+        }
+        if key.trim() == "helper_commands" {
+            config.helper_commands = value.trim().to_string();
         }
         if key.trim() == "language" {
             config.language = value.trim().to_string();

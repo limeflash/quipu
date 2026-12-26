@@ -1,7 +1,8 @@
-//! What an agent may read of the records that are there: the MCP tools and
-//! the terminal's `search` and `get` go through here. A record can be older
-//! than the rule of `deny_remotes` that refuses its project. The person's own
-//! page, `quipu history`, `restore` and `forget` still reach it.
+//! What an agent may read of the records that are there. The MCP tools, the
+//! session start, the arrival in another project and the terminal's `search`,
+//! `get`, `history` and `session` all ask here. A record can be older than the
+//! rule of `deny_remotes` that refuses its project. The person's own page,
+//! `quipu restore` and `forget` still reach it.
 
 use std::io;
 use std::path::Path;
@@ -23,15 +24,20 @@ impl Allowed {
     /// By the rules of now. `here` is the project the caller is in, already
     /// judged by its folder.
     pub fn read(space_dir: &Path, here: Option<&str>) -> Result<Allowed, String> {
-        let remotes = match space::read_config(space_dir) {
-            Ok(config) => config.deny_remotes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(format!("the space's config cannot be read: {e}")),
-        };
-        Ok(Allowed {
-            remotes,
+        match space::read_config(space_dir) {
+            Ok(config) => Ok(Allowed::of(&config, here)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Ok(Allowed::of(&space::Config::default(), here))
+            }
+            Err(e) => Err(format!("the space's config cannot be read: {e}")),
+        }
+    }
+
+    pub fn of(config: &space::Config, here: Option<&str>) -> Allowed {
+        Allowed {
+            remotes: config.deny_remotes.clone(),
             here: here.map(str::to_string),
-        })
+        }
     }
 
     /// The same for a command run in the current folder.
@@ -42,7 +48,7 @@ impl Allowed {
             .ok()
             .filter(|dir| !project::fenced(dir, &config.deny_remotes, &config.deny_paths))
             .map(|dir| project::key_for(&dir).project(config.machine_id));
-        Allowed::read(space_dir, project.as_deref())
+        Ok(Allowed::of(&config, project.as_deref()))
     }
 
     pub fn project(&self, key: &str) -> bool {
