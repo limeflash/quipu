@@ -19,6 +19,7 @@ mod freeze;
 mod grounding;
 mod harness;
 mod heads;
+mod helper_commands;
 mod hook;
 mod import;
 mod index;
@@ -114,6 +115,7 @@ usage: quipu <command>
   eval freeze <transcript> [--out DIR]
                                    turn a Claude Code transcript into hook payloads
   eval replay <frozen.jsonl>       run frozen payloads through the hook in a sandbox
+  eval helpers <frozen.jsonl>      events and model calls per `helper_commands` value
   eval quality --backend '<kind> <model> [effort]' [--judge '<backend>'] [--keep DIR | --store DIR]
                [--corpus DIR] [--sessions N] [--keys <space>]
                                    replay the frozen corpus; measure cost, record quality, recall.

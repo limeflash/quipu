@@ -257,12 +257,20 @@ fn recheck(
             State::Unchecked { .. } => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    record(&mut event, &captured.raw, dir)
+    record(&mut event, &captured.raw, dir, &config)
 }
 
 /// Writes a judged event to the spool. Says whether it ends a turn.
-fn record(event: &mut capture::Event, raw: &capture::Raw, dir: &Path) -> Option<bool> {
+fn record(
+    event: &mut capture::Event,
+    raw: &capture::Raw,
+    dir: &Path,
+    config: &space::Config,
+) -> Option<bool> {
     capture::mark_outside(event, raw);
+    if !crate::helper_commands::keep(crate::helper_commands::Mode::of(config), event, raw) {
+        return Some(false);
+    }
     spool::write(&dir.join(space::SPOOL_DIR), &event.to_json()).ok()?;
     Some(event.kind == capture::Kind::TurnEnd)
 }
@@ -358,7 +366,7 @@ fn capture_once(args: &[String]) -> Option<()> {
         }
     }
     drop(judged);
-    let turn_ended = record(&mut event, &captured.raw, &dir)?;
+    let turn_ended = record(&mut event, &captured.raw, &dir, &config)?;
     crate::arrival::after(agent, &dir, &config, &event, &payload);
     if turn_ended {
         // The hook's job ends here (DESIGN.md §3.1): the drain is a process

@@ -266,6 +266,10 @@ pub fn run(args: &[String]) -> i32 {
             Some(frozen) => report(replay(Path::new(frozen))),
             None => usage(),
         },
+        Some("helpers") => match args.get(1) {
+            Some(frozen) => report(crate::helper_commands::measure(Path::new(frozen))),
+            None => usage(),
+        },
         Some("said") => match (args.get(1), args.get(2).map(String::as_str), args.get(3)) {
             (Some(cases), Some("--backend"), Some(backend)) => {
                 let keys = match (args.get(4).map(String::as_str), args.get(5)) {
@@ -752,7 +756,27 @@ fn corpus_dir() -> std::io::Result<PathBuf> {
 
 fn freeze(path: &Path, out_dir: Option<PathBuf>) -> std::io::Result<bool> {
     let text = String::from_utf8_lossy(&fs::read(path)?).into_owned();
-    let (payloads, stats) = transcript::freeze(&text);
+    // Claude Code keeps what each helper did in a file of its own, under a
+    // folder named after the session's transcript.
+    let mut helpers = Vec::new();
+    match fs::read_dir(path.with_extension("").join("subagents")) {
+        Ok(entries) => {
+            let mut files = Vec::new();
+            for entry in entries {
+                let file = entry?.path();
+                if file.extension().is_some_and(|e| e == "jsonl") {
+                    files.push(file);
+                }
+            }
+            files.sort();
+            for file in files {
+                helpers.push(String::from_utf8_lossy(&fs::read(file)?).into_owned());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let (payloads, stats) = transcript::freeze_with_helpers(&text, &helpers);
     let Some(session) = payloads
         .first()
         .and_then(|p| p.str_at("session_id"))
