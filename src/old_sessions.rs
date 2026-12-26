@@ -747,9 +747,14 @@ pub fn dated(space_dir: &Path, session: &str, now: u64, worked_at: u64) -> u64 {
     }
 }
 
+/// How many imported sessions wait, a file each.
+pub fn waiting(space_dir: &Path) -> usize {
+    entries(&space_dir.join(QUEUE_DIR)).len()
+}
+
 /// For `quipu status`: what still waits.
 pub fn status(space_dir: &Path) -> Option<String> {
-    let waiting = entries(&space_dir.join(QUEUE_DIR)).len();
+    let waiting = waiting(space_dir);
     (waiting > 0).then(|| format!("import: {waiting} old session(s) wait behind live work"))
 }
 
