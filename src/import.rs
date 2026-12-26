@@ -325,6 +325,9 @@ fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
             ..Version::default()
         });
     }
+    // What was erased here does not come back from the old memory.
+    let erased = log::erased(dir).map_err(|e| e.to_string())?;
+    versions.retain(|v| !erased.contains(&v.id));
     for chunk in versions.chunks(SEGMENT_VERSIONS) {
         log::append(dir, machine, chunk).map_err(|e| format!("cannot write the records: {e}"))?;
     }

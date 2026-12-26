@@ -34,6 +34,7 @@ use crate::search::{self, Query};
 use crate::view::View;
 use crate::{chain, cli, drain, space, time};
 
+mod erase;
 mod keys;
 mod models;
 mod resources;
@@ -78,7 +79,7 @@ const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
 const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
-const POSTED: [&str; 27] = [
+const POSTED: [&str; 29] = [
     REOPEN_PATH,
     "/api/telegram/connect",
     "/api/telegram/code",
@@ -87,6 +88,8 @@ const POSTED: [&str; 27] = [
     "/api/telegram/test",
     "/api/telegram/disconnect",
     "/api/records/forget",
+    "/api/records/erase-plan",
+    "/api/records/erase",
     "/api/records/move",
     "/api/records/restore",
     "/api/agents/install",
@@ -1537,6 +1540,8 @@ impl Server {
             ["records", "forget"] => self.record_change(request, true),
             ["records", "restore"] => self.record_change(request, false),
             ["records", "move"] => self.record_move(request),
+            ["records", "erase-plan"] => self.record_erase(request, false),
+            ["records", "erase"] => self.record_erase(request, true),
             ["records", id] => self.record(id),
             ["records", id, "history"] => self.history(id),
             ["sessions"] => self.sessions(request),
@@ -1958,10 +1963,10 @@ mod tests {
     use super::*;
     use crate::log;
 
-    const KEY: &str = "0123456789abcdef0123456789abcdef";
-    const TOKEN: &str = "fedcba9876543210fedcba9876543210";
+    pub(super) const KEY: &str = "0123456789abcdef0123456789abcdef";
+    pub(super) const TOKEN: &str = "fedcba9876543210fedcba9876543210";
 
-    fn server(records: Vec<Version>) -> Server {
+    pub(super) fn server(records: Vec<Version>) -> Server {
         let root = crate::newfile::scratch("ui");
         let dir = space::init_in(&root, "personal").unwrap();
         if !records.is_empty() {
@@ -1984,7 +1989,7 @@ mod tests {
         }
     }
 
-    fn record(id: u128, secs: u64, kind: &str, project: &str, title: &str) -> Version {
+    pub(super) fn record(id: u128, secs: u64, kind: &str, project: &str, title: &str) -> Version {
         Version {
             id,
             hlc: secs * 1000,

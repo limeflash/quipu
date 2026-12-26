@@ -813,6 +813,8 @@ A fake backend returns, in turn: empty content, text in the wrong field, invalid
 | 8 × 60 | 6,315 | 0 | 0 | 0 / 300 | 0 | 220 |
 | 8 × 40, after the fixes below | 4,545 | 0 | 0 | 0 / 300 | 0 | 173 |
 
+**Kill during an erasure (2026-12-26, this Mac, debug build, `QUIPU_TEST_KILLS=200 cargo test kills_at_random`).** Each round fills a space, starts an erasure in a process of its own, appends records from another one meanwhile and kills the first at a random moment; in every other round only after its job is written. 200 rounds: 46 left the old state, 125 a job, 29 had finished. After the job was finished as the next drain would, the erased text was in no file of the space, and every version of every other record was there with the same content. A second test stops the erasure at each of its steps in turn, and once more while it is finished. Not yet run on Windows.
+
 Not yet run on Windows. The temporary files are what killed writers leave under `log/` and `index/runs/`. They were never read and never removed; a drain now removes those older than an hour.
 
 Fixed in the same pass, from a review of the storage code:

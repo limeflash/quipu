@@ -535,6 +535,10 @@ pub fn status(args: &[String]) -> i32 {
     for line in closed_lines(&crate::hook::closed(&dir)) {
         println!("{line}");
     }
+    match crate::erase::status(&dir) {
+        Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+        Err(e) => println!("erasing: cannot tell whether an erasure is unfinished: {e}"),
+    }
     if let Some(line) = crate::telegram::status_line(&dir) {
         println!("{line}");
     }

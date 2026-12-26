@@ -66,7 +66,7 @@ pub fn write_private(path: &Path, body: &str) -> io::Result<()> {
 /// Replaces `path` whole, so that no reader sees half of it: a temporary file
 /// beside it, its owner's alone from its first byte and on the disk before the
 /// rename. On any failure the old file stays and nothing is left behind.
-pub fn replace_private(path: &Path, body: &str) -> io::Result<()> {
+pub fn replace_private(path: &Path, body: &(impl AsRef<[u8]> + ?Sized)) -> io::Result<()> {
     use std::io::Write;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.{:x}.tmp", time::random_u64()));
@@ -78,9 +78,7 @@ pub fn replace_private(path: &Path, body: &str) -> io::Result<()> {
         options.mode(0o600);
     }
     let mut file = options.open(&tmp)?;
-    let written = file
-        .write_all(body.as_bytes())
-        .and_then(|()| file.sync_all());
+    let written = file.write_all(body.as_ref()).and_then(|()| file.sync_all());
     drop(file);
     let result = written.and_then(|()| fs::rename(&tmp, path));
     if result.is_err() {
