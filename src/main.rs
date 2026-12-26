@@ -28,6 +28,7 @@ mod lookup;
 mod mcp;
 mod newfile;
 mod note;
+mod pace;
 mod project;
 mod prompt;
 mod quality;

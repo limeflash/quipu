@@ -305,6 +305,9 @@ fn capture_once(args: &[String]) -> Option<()> {
     if session_state(&dir, &session, &config) == State::Refused {
         return None;
     }
+    if payload.str_at("hook_event_name") == Some("SessionEnd") {
+        crate::pace::start_now(&dir, name);
+    }
     if !session.is_empty() && !(config.deny_remotes.is_empty() && config.deny_paths.is_empty()) {
         *pending() = Some(Unjudged {
             agent: agent.clone(),

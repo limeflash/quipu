@@ -21,6 +21,7 @@ const SWITCHES: &[&str] = &[
     "strict",
     "dry-run",
     "quiet",
+    "paced",
     "json",
     "retry-parked",
     "no-open",
@@ -379,10 +380,11 @@ pub fn drain(args: &[String]) -> i32 {
     }
     let health = health_of(&dir);
     let chain = &health.chain;
-    let opts = match health.options(&dir, args.has("dry-run"), time::now_secs()) {
+    let mut opts = match health.options(&dir, args.has("dry-run"), time::now_secs()) {
         Ok(opts) => opts,
         Err(why) => return fail(why),
     };
+    opts.pace.waits = args.has("paced");
     // A dry run writes nothing and so needs no lock.
     let outcome = if opts.dry_run {
         crate::drain::drain(&opts, chain).map(Some)
@@ -436,6 +438,10 @@ pub fn drain(args: &[String]) -> i32 {
         );
     }
     match report.no_model {
+        Some(why) if chain.rest(opts.now).is_some() => {
+            println!("the rest waits for the limit of the models: {why}");
+            0
+        }
         Some(why) => {
             eprintln!("quipu: no model could answer; the events stay queued ({why})");
             1
@@ -530,6 +536,15 @@ pub fn status(args: &[String]) -> i32 {
     let health = health_of(&dir);
     let (waiting, parked, chain) = (health.waiting, health.parked, &health.chain);
     println!("capture: {waiting} event(s) waiting in the spool, {parked} session(s) parked");
+    for line in crate::pace::Queue::of(&dir, &health, now).lines(now) {
+        println!("{line}");
+    }
+    if health.pace.minutes > 0 {
+        println!(
+            "pace: a round every {} min; the end of a session, a compaction and `quipu drain` do not wait",
+            health.pace.minutes
+        );
+    }
     // Recent sessions the agents wrote but the space never got, or got in
     // part; nothing when all of them arrived whole.
     for line in crate::coverage::lines(&dir, args.get("space").unwrap_or("")) {

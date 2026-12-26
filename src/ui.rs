@@ -78,7 +78,7 @@ const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
 const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
-const POSTED: [&str; 28] = [
+const POSTED: [&str; 29] = [
     REOPEN_PATH,
     "/api/telegram/connect",
     "/api/telegram/code",
@@ -94,6 +94,7 @@ const POSTED: [&str; 28] = [
     "/api/settings/language",
     "/api/settings/writer",
     "/api/settings/second-opinion",
+    "/api/settings/pace",
     "/api/settings/deny",
     "/api/index/rebuild",
     "/api/store/rotate",
@@ -564,6 +565,7 @@ impl Server {
             .map(|p| p.first_at)
             .min();
         let models = health.chain.report(now);
+        let queue = crate::pace::Queue::of(&self.dir, &health, now);
 
         let mut problems: Vec<Value> = health
             .problems
@@ -576,9 +578,13 @@ impl Server {
                 ("action", action.map_or(Value::Null, s)),
             ]))
         };
+        // One that waits for its own limit is in order.
         let none_ready = models
             .iter()
-            .all(|m| m.condition != chain::Condition::Ready || m.access.is_some());
+            .all(|m| m.condition != chain::Condition::Ready && !m.resting || m.access.is_some());
+        if let Some(warning) = queue.warning(now) {
+            problem(warning, None);
+        }
         let waiting = health.wait_for_model();
         if waiting > 0 && models.is_empty() {
             problem(
@@ -785,12 +791,22 @@ impl Server {
                             members.push(("calls_this_hour", n(m.calls_this_hour)));
                             members.push((
                                 "hourly_limit",
-                                if m.hourly_limit > 0 {
-                                    n(m.hourly_limit)
+                                if m.limits.hourly > 0 {
+                                    n(m.limits.hourly)
                                 } else {
                                     Value::Null
                                 },
                             ));
+                            members.push(("calls_today", n(m.calls_today)));
+                            members.push((
+                                "daily_limit",
+                                if m.limits.daily > 0 {
+                                    n(m.limits.daily)
+                                } else {
+                                    Value::Null
+                                },
+                            ));
+                            members.push(("resting", Value::Bool(m.resting)));
                             members.push(("detail", s(&m.detail)));
                             members.push((
                                 "access",
@@ -800,6 +816,17 @@ impl Server {
                         })
                         .collect(),
                 ),
+            ),
+            (
+                "queue",
+                obj(vec![
+                    ("events", n(queue.events)),
+                    ("since", queue.since.map_or(Value::Null, at)),
+                    ("goes_on", queue.goes_on.map_or(Value::Null, at)),
+                    ("limited", Value::Bool(queue.limited)),
+                    ("behind", Value::Bool(queue.behind)),
+                    ("pace", n(health.pace.minutes as usize)),
+                ]),
             ),
             ("store", store),
             ("sync", sync),
@@ -1564,6 +1591,7 @@ impl Server {
             ["settings"] => self.settings(),
             ["settings", "language"] => self.settings_language(request),
             ["settings", "writer"] => self.settings_writer(request),
+            ["settings", "pace"] => self.settings_pace(request),
             ["settings", "second-opinion"] => self.settings_second_opinion(request),
             ["settings", "deny"] => self.settings_deny(request),
             ["quality"] => self.quality(),

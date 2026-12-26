@@ -419,6 +419,9 @@ impl Server {
     }
 
     fn status(&self) -> String {
+        let now = time::now_secs();
+        let health = drain::Health::of(&self.space_dir);
+        let queue = crate::pace::Queue::of(&self.space_dir, &health, now);
         let drain::Health {
             waiting,
             parked,
@@ -426,7 +429,7 @@ impl Server {
             problems,
             writer,
             ..
-        } = drain::Health::of(&self.space_dir);
+        } = health;
         let mut out = format!(
             "Space {}: {waiting} event(s) waiting to be turned into records, {parked} session(s) parked.\n",
             self.space
@@ -438,8 +441,9 @@ impl Server {
         }
         let coverage = crate::coverage::lines(&self.space_dir, &self.space);
         for line in chain
-            .status(time::now_secs())
+            .status(now)
             .into_iter()
+            .chain(queue.lines(now))
             .chain(problems)
             .chain(self.open().map_or_else(Some, |index| damage(&index)))
             .chain(coverage)
