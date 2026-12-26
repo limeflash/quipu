@@ -1021,6 +1021,7 @@ pub fn standing(agent: &str, roots: &Roots) -> Standing {
                 ),
                 mcp: member("mcp_config.json", &["mcpServers", "quipu"]).is_some(),
                 paragraph: has_paragraph(&read(&roots.antigravity("GEMINI.md"))),
+                outdated: None,
             }
         }
         "vibe" => Standing {
