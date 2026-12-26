@@ -24,4 +24,5 @@ pub mod slider;
 pub mod storage;
 pub mod telegram;
 pub mod user;
+pub mod waiting;
 pub mod writing;
