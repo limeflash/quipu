@@ -351,6 +351,7 @@ impl Server {
             .map(|account| {
                 let roots = crate::agents::Roots::claude_config(account.dir);
                 let st = crate::agents::standing("claude-code", &roots);
+                let outdated = crate::outdated::of("claude-code", &roots);
                 let spaces = crate::agents::claude_spaces(&roots);
                 let elsewhere = spaces.iter().find(|x| **x != self.space).cloned();
                 let space = spaces.into_iter().next();
@@ -360,7 +361,14 @@ impl Server {
                     ("email", s(&account.email)),
                     ("used", s(&crate::time::iso_utc(account.used))),
                     ("space", space.map_or(Value::Null, |x| s(&x))),
-                    ("installed", Value::Bool(st.installed())),
+                    (
+                        "outdated",
+                        outdated.as_ref().map_or(Value::Null, |o| s(&o.says())),
+                    ),
+                    (
+                        "installed",
+                        Value::Bool(st.installed() && outdated.is_none()),
+                    ),
                     ("any", Value::Bool(st.any())),
                     (
                         "hooks",

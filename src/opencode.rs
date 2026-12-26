@@ -34,6 +34,11 @@ fn constant(installed: &str, name: &str) -> Option<String> {
     }
 }
 
+/// The program an installed plugin's text calls.
+pub fn program_of(installed: &str) -> Option<String> {
+    constant(installed, "BIN")
+}
+
 /// The space an installed plugin's text names.
 pub fn space_of(installed: &str) -> Option<String> {
     constant(installed, "SPACE").filter(|s| crate::space::valid_name(s))
@@ -48,7 +53,7 @@ pub fn outdated(path: &Path) -> Option<Outdated> {
         Err(_) => return Some(plugin_outdated(None)),
     };
     let space = space_of(&installed);
-    let current = match (constant(&installed, "BIN"), &space) {
+    let current = match (program_of(&installed), &space) {
         (Some(binary), Some(space)) => installed == plugin(Path::new(&binary), space),
         _ => false,
     };

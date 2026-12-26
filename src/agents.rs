@@ -306,13 +306,15 @@ impl Standing {
 /// A command line is the memory's when its program is `quipu` and its first
 /// argument is `hook` or `context`.
 fn ours(command: &str) -> bool {
+    our_program(command).is_some()
+}
+
+/// The program such a command line runs.
+fn our_program(command: &str) -> Option<&str> {
     let command = command.trim();
     // A program path with a space in it is in quotes.
     let (program, rest) = match command.strip_prefix('"') {
-        Some(inner) => match inner.split_once('"') {
-            Some((program, rest)) => (program, rest),
-            None => return false,
-        },
+        Some(inner) => inner.split_once('"')?,
         None => command
             .split_once(char::is_whitespace)
             .unwrap_or((command, "")),
@@ -322,7 +324,65 @@ fn ours(command: &str) -> bool {
         .next()
         .unwrap_or("")
         .trim_end_matches(".exe");
-    name == "quipu" && matches!(rest.split_whitespace().next(), Some("hook" | "context"))
+    let hook = matches!(rest.split_whitespace().next(), Some("hook" | "context"));
+    (name == "quipu" && hook).then_some(program)
+}
+
+/// The programs that the installed hooks of an agent run.
+pub fn hook_programs(agent: &str, roots: &Roots) -> Vec<PathBuf> {
+    fn commands(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::Obj(members) => {
+                for (key, value) in members {
+                    match value {
+                        Value::Str(command) if key == "command" => found.push(command.clone()),
+                        value => commands(value, found),
+                    }
+                }
+            }
+            Value::Arr(items) => items.iter().for_each(|item| commands(item, found)),
+            _ => {}
+        }
+    }
+    let of_json = |path: PathBuf, key: &str| {
+        let mut found = Vec::new();
+        if let Some(hooks) = json::parse(&read(&path))
+            .ok()
+            .as_ref()
+            .and_then(|v| v.get(key))
+        {
+            commands(hooks, &mut found);
+        }
+        found
+    };
+    let of_toml = |block: &str| -> Vec<String> {
+        let command = |line: &str| {
+            let quoted = line.strip_prefix("command = '")?;
+            Some(quoted.strip_suffix('\'')?.to_string())
+        };
+        block.lines().filter_map(command).collect()
+    };
+    let commands = match agent {
+        "claude-code" => of_json(roots.settings(), "hooks"),
+        "antigravity" => of_json(roots.antigravity("hooks.json"), "quipu"),
+        "vibe" => of_toml(block_of(&read(&roots.vibe_hooks()))),
+        "opencode" => {
+            let program = crate::opencode::program_of(&read(&roots.opencode_plugin()));
+            return program.map(PathBuf::from).into_iter().collect();
+        }
+        _ => {
+            let config = read(&roots.codex_config());
+            of_toml(codex_span(&config).map_or("", |(a, b)| &config[a..b]))
+        }
+    };
+    let mut programs: Vec<PathBuf> = commands
+        .iter()
+        .filter_map(|c| our_program(c))
+        .map(PathBuf::from)
+        .collect();
+    programs.sort();
+    programs.dedup();
+    programs
 }
 
 /// A file's text, `None` when it does not exist. A file that exists but

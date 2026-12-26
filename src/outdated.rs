@@ -3,11 +3,15 @@
 //! nothing in the agents' files; `quipu status`, `quipu agents` and the page
 //! say what is behind and name the command that repairs it.
 
+use std::path::PathBuf;
+
 use crate::agents::{self, Roots};
 use crate::{note, opencode, space};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum What {
+    /// The program that the hooks run is gone from there: nothing is captured.
+    Program(PathBuf),
     /// The OpenCode plugin is another text.
     Plugin,
     /// So is the paragraph in the agent's instructions.
@@ -32,6 +36,10 @@ impl Outdated {
 
     pub fn says(&self) -> String {
         match &self.what {
+            What::Program(path) => format!(
+                "its hooks run {}, which is not there, so nothing is captured",
+                path.display()
+            ),
             What::Plugin => "the plugin is not the one this program installs".into(),
             What::Paragraph => {
                 "the paragraph in its instructions is not the one that fits this program and the \
@@ -53,6 +61,17 @@ pub fn of(agent: &str, roots: &Roots) -> Option<Outdated> {
 /// Like [`of`]; `notes` tells of a space whether its agent may write notes.
 fn of_with(agent: &str, roots: &Roots, notes: &dyn Fn(&str) -> bool) -> Option<Outdated> {
     let (agent, ..) = *agents::AGENTS.iter().find(|(id, ..)| *id == agent)?;
+    // A bare name is looked up by the agent's shell: not ours to judge.
+    let gone = agents::hook_programs(agent, roots)
+        .into_iter()
+        .find(|program| program.is_absolute() && !program.is_file());
+    if let Some(program) = gone {
+        return Some(Outdated {
+            agent,
+            what: What::Program(program),
+            space: agents::spaces(agent, roots).into_iter().next(),
+        });
+    }
     if agent == "opencode"
         && let Some(outdated) = opencode::outdated(&roots.opencode_plugin())
     {
@@ -73,7 +92,6 @@ fn of_with(agent: &str, roots: &Roots, notes: &dyn Fn(&str) -> bool) -> Option<O
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::Path;
 
     fn installed(name: &str, agent: &str) -> Roots {
         let home = crate::newfile::scratch(name);
@@ -82,9 +100,23 @@ mod tests {
             use_cli: false,
             claude_dir: None,
         };
-        let binary = Path::new("/opt/quipu/bin/quipu");
-        agents::install(agent, &roots, binary, "personal", &home.join("backups")).unwrap();
+        let binary = home.join("quipu");
+        fs::write(&binary, "").unwrap();
+        agents::install(agent, &roots, &binary, "personal", &home.join("backups")).unwrap();
         roots
+    }
+
+    #[test]
+    fn hooks_whose_program_is_gone_are_named_for_every_agent() {
+        for (agent, ..) in agents::AGENTS {
+            let roots = installed(&format!("outdated-gone-{agent}"), agent);
+            assert_eq!(of(agent, &roots), None, "{agent}");
+            fs::remove_file(roots.home.join("quipu")).unwrap();
+            let gone = of(agent, &roots).unwrap();
+            assert!(matches!(gone.what, What::Program(_)), "{agent}");
+            let repair = format!("quipu install {agent} --space personal");
+            assert_eq!(gone.repair("work"), repair);
+        }
     }
 
     #[test]
