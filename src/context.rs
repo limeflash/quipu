@@ -400,7 +400,7 @@ Details: mem_get(id), mem_search(query). {reach}\nToday is {}.\n",
 /// One sentence when memory is not being written, else nothing.
 fn health(space_dir: &Path, name: &str) -> Option<String> {
     let state = drain::Health::of(space_dir);
-    let (waiting, parked, chain) = (state.waiting, state.parked, &state.chain);
+    let (waiting, parked, chain) = (state.wait_for_model(), state.parked, &state.chain);
     if parked > 0 {
         Some(format!(
             "{parked} session(s) could not be turned into records and are parked; run `quipu status --space {name}`."

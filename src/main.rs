@@ -48,6 +48,7 @@ mod trust;
 mod ui;
 mod view;
 mod worth;
+mod writer;
 
 const USAGE: &str = "\
 usage: quipu <command>

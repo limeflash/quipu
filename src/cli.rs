@@ -453,8 +453,12 @@ pub fn probe(args: &[String]) -> i32 {
         Ok(dir) => dir,
         Err(code) => return code,
     };
-    let chain = health_of(&dir).chain;
+    let health = health_of(&dir);
+    let chain = health.chain;
     if chain.is_empty() {
+        if let Some(line) = health.writer.status() {
+            return fail(&format!("nothing to probe: writer = {line}"));
+        }
         return fail(
             "no usable backend in this space's config (add lines like: backend = claude <model>)",
         );
@@ -564,7 +568,9 @@ pub fn status(args: &[String]) -> i32 {
             "recall, last 7 days: {searches} search(es) found something, {followed} were followed by opening a record they found"
         );
     }
-    if chain.is_empty() {
+    if let Some(line) = health.writer.status() {
+        println!("writer: {line}");
+    } else if chain.is_empty() {
         println!("models: none configured — capturing, not compressing");
     }
     for line in chain.status(now) {
