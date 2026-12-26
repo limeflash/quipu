@@ -14,6 +14,7 @@ pub mod permissions;
 pub mod privacy;
 pub mod project;
 pub mod projects;
+pub mod recall;
 pub mod record;
 pub mod records;
 pub mod security;

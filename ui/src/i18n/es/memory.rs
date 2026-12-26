@@ -229,4 +229,57 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "Fijado. Conserva su color en el mapa sea cual sea el orden",
     ),
+    // Overview: agents using the memory, a column of bricks for each day
+    (
+        "Agents used the memory",
+        "Los agentes usaron la memoria",
+    ),
+    (
+        "[ USED BY AGENTS · LAST 7 DAYS ]",
+        "[ USO POR AGENTES · ÚLTIMOS 7 DÍAS ]",
+    ),
+    (
+        "search that found something led to the agent opening a record|searches that found something led to the agent opening a record",
+        "búsqueda con resultados: el agente abrió un registro|búsquedas con resultados: el agente abrió un registro",
+    ),
+    (
+        "search today led to the agent opening a record|searches today led to the agent opening a record",
+        "búsqueda de hoy: el agente abrió un registro|búsquedas de hoy: el agente abrió un registro",
+    ),
+    (
+        "search on {day} led to the agent opening a record|searches on {day} led to the agent opening a record",
+        "búsqueda del {day}: el agente abrió un registro|búsquedas del {day}: el agente abrió un registro",
+    ),
+    (
+        "{day} · {found} found, {opened} opened",
+        "{day} · {found} con resultados, {opened} abiertas",
+    ),
+    (
+        "opened by the agent",
+        "abierto por el agente",
+    ),
+    (
+        "found, not opened",
+        "encontrado, sin abrir",
+    ),
+    (
+        "One brick is {n} searches",
+        "Un bloque son {n} búsquedas",
+    ),
+    (
+        "Agents were reminded to search {n} time|Agents were reminded to search {n} times",
+        "Se recordó a los agentes que buscaran {n} vez|Se recordó a los agentes que buscaran {n} veces",
+    ),
+    (
+        "No agent has searched the memory this week",
+        "Ningún agente ha buscado en la memoria esta semana",
+    ),
+    (
+        "Agents were reminded {n} time. A search shows here once it finds something|Agents were reminded {n} times. A search shows here once it finds something",
+        "Se avisó a los agentes {n} vez. Una búsqueda aparece aquí cuando encuentra algo|Se avisó a los agentes {n} veces. Una búsqueda aparece aquí cuando encuentra algo",
+    ),
+    (
+        "Searches are counted once agents start asking the memory",
+        "Las búsquedas se cuentan cuando los agentes empiezan a consultar la memoria",
+    ),
 ];

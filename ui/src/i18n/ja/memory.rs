@@ -267,4 +267,57 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "ピン留め済み。並び順に関係なくマップで色を保ちます",
     ),
+    // Overview: agents using the memory, a column of bricks for each day
+    (
+        "Agents used the memory",
+        "エージェントによるメモリの利用",
+    ),
+    (
+        "[ USED BY AGENTS · LAST 7 DAYS ]",
+        "[ エージェントの利用 · 過去 7 日間 ]",
+    ),
+    (
+        "search that found something led to the agent opening a record|searches that found something led to the agent opening a record",
+        "件の結果があった検索で、エージェントが記録を開きました",
+    ),
+    (
+        "search today led to the agent opening a record|searches today led to the agent opening a record",
+        "件の今日の検索で、エージェントが記録を開きました",
+    ),
+    (
+        "search on {day} led to the agent opening a record|searches on {day} led to the agent opening a record",
+        "件の{day}の検索で、エージェントが記録を開きました",
+    ),
+    (
+        "{day} · {found} found, {opened} opened",
+        "{day} · 見つかった検索 {found}、開いた検索 {opened}",
+    ),
+    (
+        "opened by the agent",
+        "エージェントが開いた",
+    ),
+    (
+        "found, not opened",
+        "見つかったが未開封",
+    ),
+    (
+        "One brick is {n} searches",
+        "1 ブロックは検索 {n} 件",
+    ),
+    (
+        "Agents were reminded to search {n} time|Agents were reminded to search {n} times",
+        "エージェントに検索を {n} 回促しました",
+    ),
+    (
+        "No agent has searched the memory this week",
+        "今週メモリを検索したエージェントはいません",
+    ),
+    (
+        "Agents were reminded {n} time. A search shows here once it finds something|Agents were reminded {n} times. A search shows here once it finds something",
+        "エージェントに {n} 回促しました。何かが見つかった検索がここに表示されます",
+    ),
+    (
+        "Searches are counted once agents start asking the memory",
+        "エージェントがメモリに問い合わせると、検索が数えられます",
+    ),
 ];

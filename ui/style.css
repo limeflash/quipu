@@ -193,3 +193,15 @@ input[type=range]::-moz-range-thumb{width:10px;height:10px;border:0;border-radiu
 .ch-text{display:flex;flex-direction:column;gap:2px;min-width:0;max-width:72ch}
 @media (max-width:760px){.edit-form{padding-left:14px!important}}
 .calls-table{overflow-x:auto}.calls-table>div{min-width:632px}
+/* Agents used the memory: a column of bricks for each day. */
+.rc{display:grid;grid-template-columns:236px minmax(0,1fr);gap:40px;align-items:stretch}
+.rc-line{margin:4px 0 0;text-wrap:pretty}
+.rc-key{display:flex;flex-direction:column;gap:4px;margin-top:auto;padding-top:16px;font-size:12px;line-height:16px;color:#9A9BA1}
+.rc-key>span{display:flex;align-items:center;gap:8px}.rc-key i{flex:none;width:14px;height:8px;border-radius:2px}
+.rc-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.rc-day{display:flex;flex-direction:column;justify-content:flex-end;gap:3px;min-height:200px;min-width:0;border-radius:6px;cursor:default;transition:opacity .18s}.rc-dim{opacity:.4}
+.rc-brick{flex:none;height:12px;margin:0 6px;border-radius:3px;animation:rc-in .4s cubic-bezier(.2,.8,.2,1) both}
+@keyframes rc-in{from{opacity:0;transform:translateY(6px)}}
+.rc-n,.rc-l{font-size:12px;line-height:16px;text-align:center;color:#85868C}.rc-n{padding-bottom:4px}
+.rc-l{margin-top:5px;padding-top:8px;border-top:1px solid #303136;white-space:nowrap}.rc-on{color:#F2F2F3}
+@media (max-width:760px){.rc{grid-template-columns:minmax(0,1fr);gap:24px}.rc-brick{margin:0 3px}.rc-n,.rc-l{font-size:11px}}

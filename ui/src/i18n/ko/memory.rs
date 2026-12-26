@@ -220,4 +220,57 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "고정됨. 순서와 상관없이 지도에서 색을 유지합니다",
     ),
+    // Overview: agents using the memory, a column of bricks for each day
+    (
+        "Agents used the memory",
+        "에이전트의 메모리 사용",
+    ),
+    (
+        "[ USED BY AGENTS · LAST 7 DAYS ]",
+        "[ 에이전트 사용 · 최근 7일 ]",
+    ),
+    (
+        "search that found something led to the agent opening a record|searches that found something led to the agent opening a record",
+        "번의 결과 있는 검색에서 에이전트가 기록을 열었어요",
+    ),
+    (
+        "search today led to the agent opening a record|searches today led to the agent opening a record",
+        "번의 오늘 검색에서 에이전트가 기록을 열었어요",
+    ),
+    (
+        "search on {day} led to the agent opening a record|searches on {day} led to the agent opening a record",
+        "번의 {day} 검색에서 에이전트가 기록을 열었어요",
+    ),
+    (
+        "{day} · {found} found, {opened} opened",
+        "{day} · 찾음 {found}, 열어 봄 {opened}",
+    ),
+    (
+        "opened by the agent",
+        "에이전트가 열어 봄",
+    ),
+    (
+        "found, not opened",
+        "찾았지만 열지 않음",
+    ),
+    (
+        "One brick is {n} searches",
+        "블록 하나는 검색 {n}번",
+    ),
+    (
+        "Agents were reminded to search {n} time|Agents were reminded to search {n} times",
+        "에이전트에게 검색하라고 {n}번 알렸어요",
+    ),
+    (
+        "No agent has searched the memory this week",
+        "이번 주에 메모리를 검색한 에이전트가 없어요",
+    ),
+    (
+        "Agents were reminded {n} time. A search shows here once it finds something|Agents were reminded {n} times. A search shows here once it finds something",
+        "에이전트에게 {n}번 알렸어요. 무언가를 찾은 검색이 여기에 나타나요",
+    ),
+    (
+        "Searches are counted once agents start asking the memory",
+        "에이전트가 메모리에 묻기 시작하면 검색을 세요",
+    ),
 ];
