@@ -193,6 +193,26 @@ fn line_of(r: &Version) -> String {
     )
 }
 
+/// The search without records of projects the space refuses. They take no
+/// place: when some were found, more is asked for.
+fn allowed_hits(
+    index: &Index,
+    query: &Query,
+    refused: &[String],
+) -> std::io::Result<Vec<crate::index::Hit>> {
+    let mut limit = query.limit;
+    loop {
+        let mut hits = index.search(&Query { limit, ..*query })?;
+        let all = hits.len() < limit;
+        hits.retain(|h| !project::remote_refused(&h.record.project, refused));
+        if all || hits.len() >= query.limit {
+            hits.truncate(query.limit);
+            return Ok(hits);
+        }
+        limit *= 4;
+    }
+}
+
 impl Server {
     fn open(&self) -> Result<Index, String> {
         Index::open(&self.space_dir).map_err(|e| format!("the memory cannot be read: {e}"))
@@ -217,9 +237,10 @@ impl Server {
                 .clamp(1, MAX_LIMIT),
             now_ms: time::now_secs() * 1000,
         };
+        let refused = self.refused_remotes()?;
         let mut index = self.open()?;
         let hits = index
-            .ask(|index| index.search(&query))
+            .ask(|index| allowed_hits(index, &query, &refused))
             .map_err(|e| format!("search failed: {e}"))?;
         let scope = project
             .as_deref()
@@ -268,11 +289,23 @@ impl Server {
         }
     }
 
+    /// The rules on remotes, asked at every call: a record may be older than
+    /// the rule that refuses its project.
+    fn refused_remotes(&self) -> Result<Vec<String>, String> {
+        match space::read_config(&self.space_dir) {
+            Ok(config) => Ok(config.deny_remotes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(format!("the space's config cannot be read: {e}")),
+        }
+    }
+
     fn record(&self, index: &mut Index, args: &Value) -> Result<Version, String> {
         let id = arg_str(args, "id").ok_or("id is required")?;
+        let refused = self.refused_remotes()?;
         index
             .ask(|index| index.by_prefix(id))
             .map_err(|e| format!("the record cannot be read: {e}"))?
+            .filter(|r| !project::remote_refused(&r.project, &refused))
             .ok_or_else(|| {
                 format!(
                     "no single record matches \"{id}\" (give at least {} characters of its id)",
@@ -311,12 +344,14 @@ impl Server {
             ));
         }
         let every_project = arg_bool(args, "all_projects");
+        let refused = self.refused_remotes()?;
         let mut elsewhere = 0;
         let all: Vec<Version> = index
             .ask(|index| index.by_session(&focus.session))
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|r| !r.deleted && r.kind != SUMMARY)
+            .filter(|r| !project::remote_refused(&r.project, &refused))
             .filter(|r| {
                 let keep = every_project || r.project == focus.project;
                 elsewhere += usize::from(!keep);
@@ -349,10 +384,12 @@ impl Server {
     }
 
     fn projects(&self) -> Result<String, String> {
-        let projects = self
+        let refused = self.refused_remotes()?;
+        let mut projects = self
             .open()?
             .ask(|index| index.projects())
             .map_err(|e| e.to_string())?;
+        projects.retain(|(key, _)| !project::remote_refused(key, &refused));
         if projects.is_empty() {
             return Ok("The memory has no records yet.".to_string());
         }
@@ -789,6 +826,28 @@ mod tests {
             let text = instructions(&s.space_dir);
             assert!(text.contains(&format!("written in {language}.")), "{text}");
         }
+        std::fs::remove_dir_all(&s.space_dir).unwrap();
+    }
+
+    #[test]
+    fn a_project_refused_after_its_records_were_kept_is_not_served() {
+        let s = server();
+        let ask = |tool, args| call(&s, tool, args).0;
+        let search = r#"{"query":"hook","all_projects":true,"limit":1}"#;
+        assert!(ask("mem_projects", "{}").contains("o/other"));
+        let rule = "deny_remotes = github.com/o/other\n";
+        std::fs::write(s.space_dir.join(space::CONFIG_FILE), rule).unwrap();
+        assert!(!ask("mem_projects", "{}").contains("o/other"));
+        let found = ask("mem_search", search);
+        assert!(found.contains("Hook does not fsync"), "{found}");
+        let named = ask(
+            "mem_search",
+            r#"{"query":"hook","project":"github.com/o/other"}"#,
+        );
+        assert!(!named.contains("Elsewhere"), "{named}");
+        assert!(call(&s, "mem_get", r#"{"id":"dddd0000"}"#).1);
+        let around = ask("mem_timeline", r#"{"id":"aaaa0000","all_projects":true}"#);
+        assert!(!around.contains("Side trip"), "{around}");
         std::fs::remove_dir_all(&s.space_dir).unwrap();
     }
 

@@ -150,7 +150,8 @@ Order (engram.md §2.2 "cleaning order", `capture.go:158-202`): cut `<private>` 
 - `std` has no regular expressions: each rule is a hand-written scanner. That is a reimplementation of the *ideas* from the rule table, with its own test corpus (§12.6), not a port of the Go code.
 - **Change:** the same redactor runs on every door into the log — capture, import, and any agent write. The fork skips agent saves (engram.md §4, `store.go:4598-4600`).
 - The seed-phrase rule uses the 2,048-word BIP-39 English list, embedded as data in `src/data/bip39-english.txt` with the owner's yes (2026-11-23; recorded in DEPENDENCIES.md). It is a published standard list, not code.
-- The `deny_remotes` guard (§1.1) is in the hook: it reads the repository's git config (no `git` process) and costs nothing when the list is empty.
+- The `deny_remotes` guard (§1.1) is in the hook: it reads the repository's git config (no `git` process) and costs nothing when the list is empty. A worktree counts as its repository, so one that lies outside a folder of `deny_paths` is refused when its repository is inside.
+- **A rule holds for what was kept before it.** Before the drain sends a session's waiting events, it judges them by the rules of now. If one names what is refused, the session is closed as at the hook, with the rule in `quipu status`; its events go to the archive unread, and no model sees them. A disk that does not answer leaves them waiting. The MCP tools name no project, and give no record of one, whose remote a rule refuses. Records that were written before stay in the log. The key of a record tells neither its folder nor remotes other than `origin`: records refused only by those are still found.
 - **Rejected:** entropy detection. The fork planned and never built it (engram.md §9.2.5); the fork's history is that false positives were the problem (818 → 328 after fixes). It can enter later only with a measured false-positive count.
 
 ---

@@ -1836,6 +1836,10 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
         }
     }
 
+    let config = match space::read_config(opts.space_dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => space::Config::default(),
+        config => config?,
+    };
     let mut sessions: Vec<(String, Vec<Event>)> = Vec::new();
     for path in spool::list(&spool)? {
         match read_event(&path) {
@@ -1911,6 +1915,27 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
             if let Some(index) = &mut written
                 && exchanges_written(index, &id, &events)?
             {
+                continue;
+            }
+        }
+
+        // What the space has come to refuse since is not sent, and closes
+        // the session as it would at the hook.
+        match crate::hook::refused_since(events.iter().map(|e| &e.event), &config) {
+            Ok(None) => {}
+            Ok(Some(_)) if opts.dry_run => continue,
+            Ok(Some(rule)) => {
+                crate::hook::refuse(opts.space_dir, &id, &rule);
+                for event in &events {
+                    let day = &time::iso_utc(opts.now)[..10];
+                    move_into(&event.path, &opts.space_dir.join(EVENTS_DIR).join(day))?;
+                }
+                Failures::settle(opts.space_dir, &id);
+                continue;
+            }
+            // The disk did not answer: asked again in the next round.
+            Err(()) => {
+                report.failed += 1;
                 continue;
             }
         }
@@ -2807,6 +2832,31 @@ mod tests {
                 && calls.contains("\"records\":3")
                 && calls.contains("\"backend\":\"fake:1\"")
         );
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn what_was_refused_after_its_capture_is_neither_sent_nor_recorded() {
+        let space = temp_space();
+        turn(&space, "s1", 1);
+        turn(&space, "s2", 11);
+        let work = space.join("work");
+        let file = work.join("a.rs").display().to_string();
+        spool(&space, 5, "s1", "event", "Edit", &file, "+ a", "");
+        fs::write(
+            space.join("config"),
+            format!("deny_paths = {}\n", work.display()),
+        )
+        .unwrap();
+        let dry = drain(&opts(&space, true), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        assert_eq!((dry.sessions, files(&space.join("spool"))), (1, 9));
+        let report = drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        assert_eq!((report.sessions, report.failed), (1, 0));
+        assert_eq!(titles(&space), [""; 0]);
+        assert_eq!(files(&space.join("spool")), 0);
+        let closed = crate::hook::closed(&space);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].session, "s1");
         fs::remove_dir_all(&space).unwrap();
     }
 
