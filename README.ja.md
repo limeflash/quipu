@@ -26,7 +26,7 @@
 
 <p align="center">
   <picture>
-    <img src="docs/screenshots/overview.webp" width="960" alt="Quipu のローカル Web 画面の「概要」ページ：プロジェクトごとの記録をドットのマップで表示し、モデル、同期、最近のセッションが並んでいる">
+    <img src="docs/screenshots/overview.webp" width="960" alt="Quipu のローカル Web 画面の「概要」ページ：回答を待つ2件の許可、プロジェクトごとの記録のドットマップ、今週エージェントがメモリを使った頻度">
   </picture>
 </p>
 
@@ -100,26 +100,73 @@
 
 ### エージェントごとにワンクリック
 
-`quipu ui` を実行すると、メモリを閲覧・管理するローカルページが開きます。設定で、Claude Code、Codex、OpenCode、Mistral Vibe のそれぞれについて「インストール」を押すだけです。フック、MCP サーバー、エージェントの指示ファイルへの一段落が追加され、元の内容はバックアップされます。
+`quipu ui` を実行すると、メモリを閲覧・管理するローカルページが開きます。設定で、Claude Code、Codex、OpenCode、Mistral Vibe、Google Antigravity のそれぞれについて「インストール」を押すだけです。フック、MCP サーバー、エージェントの指示ファイルへの一段落が追加され、元の内容はバックアップされます。
 
 [ソース →](src/agents.rs)
 
 </td>
 <td width="50%">
-<picture><img src="docs/screenshots/settings.webp" width="100%" alt="設定の「エージェント」セクション：Claude Code、Codex、OpenCode、Mistral Vibe の4行があり、それぞれに「インストール」ボタンがある"></picture>
+<picture><img src="docs/screenshots/settings.webp" width="100%" alt="設定の「エージェント」セクション：Claude Code、Codex、OpenCode、Mistral Vibe、Antigravity の5行があり、それぞれに「インストール」ボタンがある"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 誰が書くかは、あなたが決める
+
+標準ではモデルが書きます。決定事項、教訓、修正、要約です。会話だけを残して、モデルを一切呼ばないこともできます。どの選択肢にも、同じ作業から何が残るのか、費用がいくらかかるのかが表示されます。
+
+[ソース →](src/writer.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/writing.webp" width="100%" alt="設定の「書き込み」セクション：「モデル」「会話と検索語」「会話とエージェント自身のメモ」「会話のみ」の4つのタイルと、残される内容の例"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 許可は、あなたの「はい」を待つ
+
+一度言っただけの「そのまま main にプッシュして」は、ずっと有効なルールではありません。継続的な許可のように聞こえるものは別に保管され、どのエージェントにも見えず、あなたが許可して初めて効力を持ちます。
+
+[ソース →](src/permission.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/permissions.webp" width="100%" alt="「許可」カード：まだ有効でない許可が2件。それぞれに本人の言葉、有効になる範囲、「許可しない」と「許可」のボタンがある"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 上限つきのモデルチェーン
+
+モデルは、どれかが応答するまで上から順に試されます。モデルごとに1時間と1日あたりの呼び出し上限を設定でき、どれだけ使ったかがページに表示されます。
+
+[ソース →](src/chain.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/models.webp" width="100%" alt="「モデルとコスト」ページ：メインのモデルと、呼び出し上限つきの予備モデル、日ごとの呼び出し回数"></picture>
 </td>
 </tr>
 </table>
 
 そのほか：
 
-- **上書きではなく履歴。** 記録にはバージョンがあります。`quipu history` で全バージョンを一覧し、`quipu restore` で1つを戻し、`quipu forget` で記録をすべてのマシンのあらゆる回答から外します。
+- **上書きではなく履歴。** 記録にはバージョンがあります。`quipu history` で全バージョンを一覧し、`quipu restore` で1つを戻し、`quipu forget` で記録をすべてのマシンのあらゆる回答から外します（本文は履歴に残ります）。`quipu erase` は本文そのものを完全に削除します。
 - **仕事と個人は、構造として分離。** *スペース*は、それぞれ独自のディレクトリ、キー、ストレージ、モデルチェーンを持ちます。1つのプロセスが開くのはちょうど1つのスペースで、どのコマンドも `--space` が必須です（デフォルトはありません）。拒否リスト（`deny_remotes`、`deny_paths`）は、そこにあってはならないリポジトリのイベントを、ディスクに書く前に捨てます。
+- **閉じられるセッション。** 拒否されたフォルダーやリポジトリの名前を挙げたセッションは閉じられます。その後何をしても、メモリからは何も渡されず、記録もされません。`quipu status` は閉じたセッションを、時刻とルールとともに一覧します。時間内に確認できなかった呼び出しがあると、専用のプロセスが確認を終えるまでの間だけ（ふつうは数秒）セッションが閉じられます。新しいセッションはすぐにメモリを使えます。閉じたセッションを開くには、持ち主が「セキュリティ」ページで*セッションを開く*を押すか、ターミナルで `quipu reopen --space <name> <session>` を実行します。パソコンから離れているときは、スマートフォンからもできます。同じページで自分の Telegram ボットを接続すると、セッションが閉じられたときに知らせが届き、あなたが指示すれば開きます。パス、プロジェクト、作業の本文が Telegram に送られることはありません。
 - **メモリはクレートゼロ。** ストレージ、インデックス、全文検索、JSON、MCP サーバー、ページの裏側の HTTP サーバーは、すべて `std` の上で自前で書かれています。HTTPS はシステムの `curl` を経由します。
 - **暗号は自前で書かない。** 暗号化は OS が担います。macOS では CommonCrypto、Windows では BCrypt (CNG) を、`extern` 経由で呼び出します。鍵はスペースのフォルダーにある本人専用のファイル `sync.key` です。バックアップは `~/.quipu` フォルダーのコピーで、鍵も含まれます。
 - **macOS と Windows は同格。** 片方でしか通らないテストはバグです。
 
 「クレートゼロ」の唯一の例外はページ自体です。`ui/` は別パッケージ（Leptos、WebAssembly にコンパイル）で、メモリ本体のバイナリはこれをリンクもせず、依存もしません。[DEPENDENCIES.md](DEPENDENCIES.md) を参照してください。
+
+## 自分のアプリ向けのメモリ
+
+Quipu はコーディングエージェント向けです。アプリやサイトに組み込むアシスタントには、別のモジュール **[quipu-embed](https://github.com/limeflash/quipu-embed)** があります。WebAssembly ファイル1つと薄い JavaScript ラッパーで、依存はありません。ユーザーがアシスタントに伝えたことを個別のメモとして覚え、ユーザーはそのメモを見て、変更し、取り消せます。メモはあなたのデータベースに置かれ、モデルはあなたのキーで呼び出されます。まだ初期版で、1.0 までは API が変わります。
 
 ## 数値
 
@@ -218,7 +265,7 @@ Copy-Item -Recurse -Force ui\dist "$env:USERPROFILE\.local\bin\ui"
 quipu ui --space personal
 ```
 
-ブラウザでページが開きます。設定で、使うエージェントごとに **インストール** を押し、同じ場所でモデルとそのキーも設定します。ターミナルからは `quipu install <agent> --space personal` で同じことができます（`claude-code`、`codex`、`opencode`、`vibe`）。`quipu agents --space personal` で、何が接続されているかを確認できます。
+ブラウザでページが開きます。設定で、使うエージェントごとに **インストール** を押し、同じ場所でモデルとそのキーも設定します。ターミナルからは `quipu install <agent> --space personal` で同じことができます（`claude-code`、`codex`、`opencode`、`vibe`、`antigravity`）。`quipu agents --space personal` で、何が接続されているかを確認できます。
 
 | エージェント | インストールで接続されるもの |
 |---|---|
@@ -226,6 +273,7 @@ quipu ui --space personal
 | Codex | フック、MCP サーバー、`AGENTS.md` への一段落 |
 | OpenCode | プラグイン、MCP サーバー、`AGENTS.md` への一段落 |
 | Mistral Vibe | フック、MCP サーバー、`AGENTS.md` への一段落 |
+| Google Antigravity | フック、MCP サーバー、`GEMINI.md` への一段落。エージェントの回答は取り込まれません（[何が、なぜ](docs/antigravity.md)） |
 
 エージェントの設定を自分で編集したい場合は、`quipu setup --space personal` が同じ設定を表示します。何も変更はしません。2台目のマシンを追加するには、1台目で `quipu pair show`、2台目で `quipu pair join` を実行します。
 
@@ -237,18 +285,23 @@ quipu ui --space personal
 |---|---|
 | `init` | スペースを作成する |
 | `ui [--port N] [--no-open]` | メモリをブラウザで開く。ローカル専用 |
-| `install <agent>` · `uninstall <agent>` · `agents` | エージェントを接続する（`claude-code`、`codex`、`opencode`、`vibe`）、接続を外す、接続済みの一覧を表示する |
+| `install <agent>` · `uninstall <agent>` · `agents` | エージェントを接続する（`claude-code`、`codex`、`opencode`、`vibe`、`antigravity`）、接続を外す、接続済みの一覧を表示する |
 | `setup` | エージェントを接続するための設定を表示する。何も変更しない |
 | `status` · `probe` | 待機中のものと書き込み済みのものを表示、全モデルのバックエンドに疎通確認 |
 | `search [--project K] [--strict] [--limit N] [--json] <query>` | 記録を検索する。各ヒットの見つかり方も表示 |
 | `get <id>` · `history <id>` | 記録1件の全文、その全バージョン |
 | `restore <id> [--version N]` · `forget <id>` | 以前のバージョンを現在のものにする、記録をすべての回答から外す |
+| `permissions [<id>]` | あなたの「はい」を待っているものを表示する。id を付けると、許可するかをターミナルで尋ねる |
+| `erase <id> [--keep ID,ID]` | 記録の本文を完全に削除する。全バージョンと、本文を含むやり取り、要約、保存済みイベントを、このマシン、共有ストレージ、他のマシンから消す。先にすべてを表示し、ターミナルで確認する。バックアップやエージェント自身の会話ログには手が届かない |
 | `add --kind … --title … --what …` | 記録を手動で1件書く（ほかと同様にマスキングされる） |
 | `move --project <host/owner/repo> <session>…` | セッションのうちプロジェクトのない記録を、あるプロジェクトに振り分ける |
 | `sync` · `store check` | パックを公開・取得する、ストレージをテストする |
 | `pair show` · `pair join` · `rotate --yes` | 別のマシンをスペースに参加させる、新しいキーを発行する |
 | `reindex` | ログから検索インデックスを再構築する |
 | `import engram <export.json>` | engram 自身のエクスポートから、そのメモリを取り込む |
+| `import recallium [--map FILE] [--dry-run]` | このマシンで動いている Recallium のメモリを引き継ぐ（[エージェント向けガイド](docs/MOVE-FROM-RECALLIUM.md)） |
+| `import translate --next <n>` · `--apply <file>` · `--keep <id>…` | スペースの言語でない記録は翻訳待ちになる。まとめて取り出す、訳を戻す、一部をそのまま取り込む |
+| `export --out <file>` · `import quipu <file> [--own]` | 現在の記録を1行1件のプレーンテキストファイルに書き出し、また読み込む。`--own` は手で書いたものをあなたのものとして保つ |
 | `hook <agent>` · `context` · `mcp` · `remind` | エージェントが呼び出すもの：取り込み、セッション開始時のブロック、MCP サーバー（stdio）、任意のプロンプトヒント |
 | `drain [--dry-run]` | スプールされたイベントを記録にまとめる（通常は自動で起動） |
 | `eval …` | 計測ハーネス：レイテンシ、マスキング、品質、想起、コスト |
@@ -274,7 +327,7 @@ flowchart LR
 
 1. **取り込み。** `quipu hook` はフックのペイロードを1つ読み、機密情報を取り除き、スペースのスプールにファイルを1つ書いて終了します。
 2. **書き込み。** ターンの終わりに、切り離された drain がスプールのイベントをスペースのモデルチェーンに送ります。あるバックエンドが失敗すると、次のバックエンドに切り替わります。モデルが書いた内容は検証され、再度マスキングされてからログに追記されます。既存の記録は、重複を作らずに新しいバージョンになります。
-3. **想起。** セッション開始時に `quipu context` が `<quipu-memory>` ブロックを出力します。`quipu mcp` は読み取りツールを提供します：`mem_search`、`mem_get`、`mem_timeline`、`mem_projects`、`mem_status`。記録は、区切りとラベルの付いたデータとして、所属するプロジェクトの中だけで返されます。
+3. **想起。** セッション開始時に `quipu context` が `<quipu-memory>` ブロックを出力します。`quipu mcp` は読み取りツールを提供します：`mem_search`、`mem_get`、`mem_timeline`、`mem_projects`、`mem_status`。`writer = agent` のスペースではさらに `mem_note` があり、エージェントはこれでメモを残します。記録は、区切りとラベルの付いたデータとして、所属するプロジェクトの中だけで返されます。
 4. **同期。** ストレージとキーを持つスペースは、drain のあとに公開し、セッション開始時と、エージェントが開いている間は5分ごとに、他のマシンのパックを取得します。
 
 ## 設計

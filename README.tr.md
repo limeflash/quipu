@@ -26,7 +26,7 @@
 
 <p align="center">
   <picture>
-    <img src="docs/screenshots/overview.webp" width="960" alt="Quipu'nun yerel web arayüzünün Genel bakış sayfası: projelere göre kayıtlar nokta haritası olarak, modeller, eşitleme ve son oturumlar">
+    <img src="docs/screenshots/overview.webp" width="960" alt="Quipu'nun yerel web arayüzünün Genel bakış sayfası: yanıt bekleyen iki izin, projelere göre kayıtların nokta haritası ve ajanların bu hafta belleği ne sıklıkla kullandığı">
   </picture>
 </p>
 
@@ -100,26 +100,73 @@ Kayıtlar, S3 uyumlu herhangi bir bucket veya paylaşılan bir klasör üzerinde
 
 ### Ajan başına tek tıklama
 
-`quipu ui`, belleği okumak ve yönetmek için yerel bir sayfa açar. Ayarlar'da Claude Code, Codex, OpenCode veya Mistral Vibe için Kur'a basın: kancalar, MCP sunucusu ve ajanın talimatlarına bir paragraf eklenir; önceki içeriğin yedeği alınır.
+`quipu ui`, belleği okumak ve yönetmek için yerel bir sayfa açar. Ayarlar'da Claude Code, Codex, OpenCode, Mistral Vibe veya Google Antigravity için Kur'a basın: kancalar, MCP sunucusu ve ajanın talimatlarına bir paragraf eklenir; önceki içeriğin yedeği alınır.
 
 [Kaynak →](src/agents.rs)
 
 </td>
 <td width="50%">
-<picture><img src="docs/screenshots/settings.webp" width="100%" alt="Ayarlar'ın Ajanlar bölümü: Claude Code, Codex, OpenCode ve Mistral Vibe için dört satır, her birinde bir Kur düğmesi"></picture>
+<picture><img src="docs/screenshots/settings.webp" width="100%" alt="Ayarlar'ın Ajanlar bölümü: Claude Code, Codex, OpenCode, Mistral Vibe ve Antigravity için beş satır, her birinde bir Kur düğmesi"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Kimin yazacağını siz seçersiniz
+
+Varsayılan olarak bir model yazar: kararlar, dersler, düzeltmeler ve bir özet. Ya da yalnızca konuşmaları saklayın ve hiç model çağırmayın. Her seçenek, aynı işten neyi sakladığını ve kaça mal olduğunu gösterir.
+
+[Kaynak →](src/writer.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/writing.webp" width="100%" alt="Ayarlar'ın Yazma bölümü: dört kutu (bir model; konuşmalar, arama sözcükleriyle; konuşmalar ve ajanın kendi notları; yalnızca konuşmalar) ve saklanan içeriğin bir örneği"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### İzin, sizin “evet”inizi bekler
+
+Bir kez söylenen “doğrudan main'e gönder” sonsuza dek geçerli bir kural değildir. Kalıcı izne benzeyen her şey ayrı tutulur, hiçbir ajan onu görmez ve ancak siz izin verdiğinizde işlemeye başlar.
+
+[Kaynak →](src/permission.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/permissions.webp" width="100%" alt="İzinler kartı: yürürlükte olmayan iki izin; her birinde kişinin sözleri, nerede geçerli olacağı ve İzin verme ile İzin ver düğmeleri"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Sınırlı bir model zinciri
+
+Modeller, biri yanıt verene kadar yukarıdan aşağıya denenir. Her birinin kendi saatlik ve günlük çağrı sınırı olabilir; sayfa bunun ne kadarının kullanıldığını gösterir.
+
+[Kaynak →](src/chain.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/models.webp" width="100%" alt="Modeller ve maliyet sayfası: bir ana model, çağrı sınırları olan bir yedek model ve günlük çağrılar"></picture>
 </td>
 </tr>
 </table>
 
 Ayrıca:
 
-- **Üzerine yazma değil, geçmiş.** Kayıtların sürümleri tutulur: `quipu history` her sürümü listeler, `quipu restore` birini geri getirir, `quipu forget` bir kaydı her makinedeki her yanıttan çıkarır.
+- **Üzerine yazma değil, geçmiş.** Kayıtların sürümleri tutulur: `quipu history` her sürümü listeler, `quipu restore` birini geri getirir, `quipu forget` bir kaydı her makinedeki her yanıttan çıkarır ve metnini geçmişte tutar; `quipu erase` metnin kendisini kalıcı olarak siler.
 - **İş ve kişisel, yapısı gereği ayrı.** Bir *alan* (space) kendi dizinine, anahtarına, deposuna ve model zincirine sahiptir. Bir süreç tam olarak bir tanesini açar ve her komut varsayılansız `--space` ister. Yasak listeleri (`deny_remotes`, `deny_paths`), orada bulunmaması gereken depolardan gelen olayları diske yazılmadan önce eler.
+- **Kapatılan oturumlar.** Yasaklı bir klasörün ya da deponun adını anan oturum kapatılır: sonrasında ne yaparsa yapsın bellekten hiçbir şey alamaz ve kaydedilmez. `quipu status`, kapatılan oturumları zamanı ve kuralıyla listeler. Zamanında denetlenemeyen bir çağrı, oturumu yalnızca ayrı bir süreç onu denetleyene kadar kapatır; bu genellikle saniyeler sürer. Yeni bir oturum belleği hemen kullanır; kapalı bir oturumu açmak için sahibi Güvenlik sayfasında *Oturumu aç*'a basar ya da terminalde `quipu reopen --space <name> <session>` komutunu çalıştırır. Bilgisayar başında değilken bu telefondan da yapılabilir: aynı sayfada kendi Telegram botunuzu bağlayın; bir oturum kapandığında size yazar, siz söylediğinizde de açar. İşle ilgili hiçbir yol, proje veya metin Telegram'a gitmez.
 - **Bellekte sıfır crate.** Depolama, dizin, tam metin arama, JSON, MCP sunucusu ve sayfanın arkasındaki HTTP sunucusu burada `std` ile yazıldı. HTTPS sistemin `curl`'ü üzerinden gider.
 - **Burada yazılmış kriptografi yok.** Şifreleme işletim sistemine aittir: macOS'ta CommonCrypto, Windows'ta BCrypt (CNG); `extern` ile çağrılır. Anahtar, alanın klasöründeki özel bir dosyadır: `sync.key`. Yedek, `~/.quipu` klasörünün anahtarlar dahil bir kopyasıdır.
 - **macOS ve Windows birinci sınıf.** Yalnızca birinde geçen bir test bir hatadır.
 
 "Sıfır crate" kuralının tek istisnası sayfanın kendisidir: `ui/`, bellek ikilisinin ne bağlandığı ne de bağımlı olduğu ayrı bir pakettir (Leptos, WebAssembly'ye derlenir). Bkz. [DEPENDENCIES.md](DEPENDENCIES.md).
+
+## Kendi uygulamanız için bellek
+
+Quipu kodlama ajanları içindir. Uygulamanızın ya da sitenizin içindeki asistan için ayrı bir modül var: **[quipu-embed](https://github.com/limeflash/quipu-embed)**. Tek bir WebAssembly dosyası ve ince bir JavaScript sarmalayıcıdan oluşur, bağımlılığı yoktur. Bir kişinin asistana söylediklerini, o kişinin görebildiği, değiştirebildiği ve geri alabildiği ayrı notlar olarak hatırlar. Notlar sizin veritabanınızda durur ve model sizin anahtarınızla çağrılır. Henüz erken bir sürüm: API'si 1.0'a kadar değişecek.
 
 ## Rakamlar
 
@@ -218,7 +265,7 @@ Copy-Item -Recurse -Force ui\dist "$env:USERPROFILE\.local\bin\ui"
 quipu ui --space personal
 ```
 
-Sayfa tarayıcıda açılır. Ayarlar'da kullandığınız her ajan için **Kur**'a basın; modeli ve anahtarını da orada ayarlayın. Terminalden `quipu install <agent> --space personal` aynı işi yapar (`claude-code`, `codex`, `opencode`, `vibe`), `quipu agents --space personal` ise nelerin bağlı olduğunu gösterir.
+Sayfa tarayıcıda açılır. Ayarlar'da kullandığınız her ajan için **Kur**'a basın; modeli ve anahtarını da orada ayarlayın. Terminalden `quipu install <agent> --space personal` aynı işi yapar (`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), `quipu agents --space personal` ise nelerin bağlı olduğunu gösterir.
 
 | Ajan | Kur'un bağladıkları |
 |---|---|
@@ -226,6 +273,7 @@ Sayfa tarayıcıda açılır. Ayarlar'da kullandığınız her ajan için **Kur*
 | Codex | kancalar, MCP sunucusu, `AGENTS.md` içinde bir paragraf |
 | OpenCode | bir eklenti, MCP sunucusu, `AGENTS.md` içinde bir paragraf |
 | Mistral Vibe | kancalar, MCP sunucusu, `AGENTS.md` içinde bir paragraf |
+| Google Antigravity | kancalar, MCP sunucusu, `GEMINI.md` içinde bir paragraf; ajanın yanıtları yakalanmaz ([ne ve neden](docs/antigravity.md)) |
 
 Ajanın yapılandırmasını kendiniz düzenlemeyi tercih ederseniz, `quipu setup --space personal` aynı ayarları yazdırır ve hiçbir şeyi değiştirmez. İkinci bir makine eklemek için ilkinde `quipu pair show`, ikincisinde `quipu pair join` çalıştırın.
 
@@ -237,18 +285,23 @@ Her komut `--space <name>` alır. Argümansız `quipu`, tam kullanımı yazdır�
 |---|---|
 | `init` | bir alan oluşturur |
 | `ui [--port N] [--no-open]` | belleği tarayıcıda açar; yalnızca yerel |
-| `install <agent>` · `uninstall <agent>` · `agents` | bir ajanı bağlar (`claude-code`, `codex`, `opencode`, `vibe`), yeniden çıkarır, bağlı olanları listeler |
+| `install <agent>` · `uninstall <agent>` · `agents` | bir ajanı bağlar (`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), yeniden çıkarır, bağlı olanları listeler |
 | `setup` | bir ajanı bağlayan ayarları yazdırır; hiçbir şeyi değiştirmez |
 | `status` · `probe` | nelerin beklediğini ve yazıldığını gösterir; her model arka ucunu yoklar |
 | `search [--project K] [--strict] [--limit N] [--json] <query>` | kayıtlarda arar; her sonucun nasıl bulunduğunu söyler |
 | `get <id>` · `history <id>` | bir kaydın tamamı; tüm sürümleri |
 | `restore <id> [--version N]` · `forget <id>` | önceki bir sürümü güncel yapar; bir kaydı her yanıttan çıkarır |
+| `permissions [<id>]` | onayınızı bekleyenleri gösterir; bir id verilirse, izin verilip verilmeyeceğini terminalde sorar |
+| `erase <id> [--keep ID,ID]` | bir kaydın metnini kalıcı olarak siler: sürümlerini ve onu içeren yazışmaları, özetleri, saklanan olayları; burada, paylaşılan depoda ve diğer makinelerde. Önce her şeyi gösterir ve terminalde sorar. Yedeklere ve ajanların kendi dökümlerine ulaşamaz |
 | `add --kind … --title … --what …` | elle bir kayıt yazar (diğerleri gibi gizli bilgiler silinir) |
 | `move --project <host/owner/repo> <session>…` | bir oturumun projesiz kayıtlarını bir projeye bağlar |
 | `sync` · `store check` | paketleri yayımlar ve alır; depoyu sınar |
 | `pair show` · `pair join` · `rotate --yes` | başka bir makinenin alana katılmasına izin verir; yeni anahtar üretir |
 | `reindex` | arama dizinini günlükten yeniden oluşturur |
 | `import engram <export.json>` | bir engram belleğini kendi dışa aktarımından alır |
+| `import recallium [--map FILE] [--dry-run]` | bu makinede çalışan bir Recallium'un anılarını devralır ([ajan için kılavuz](docs/MOVE-FROM-RECALLIUM.md)) |
+| `import translate --next <n>` · `--apply <file>` · `--keep <id>…` | alanın dilinde olmayan kayıtlar çeviri bekler: bir grubunu alır, çevrilmişini geri verir, bazılarını olduğu gibi içeri alır |
+| `export --out <file>` · `import quipu <file> [--own]` | güncel kayıtları her satırda bir tane olacak şekilde düz metin dosyasına yazar ve geri alır; `--own`, elle yazdıklarınızı sizin olarak tutar |
 | `hook <agent>` · `context` · `mcp` · `remind` | ajanların çağırdıkları: yakalama, oturum başı bloğu, MCP sunucusu (stdio), isteğe bağlı bir istem ipucu |
 | `drain [--dry-run]` | kuyruktaki olayları kayıtlara dönüştürür (normalde kendiliğinden başlar) |
 | `eval …` | ölçüm düzeneği: gecikme, gizli bilgi silme, kalite, hatırlama, maliyet |
@@ -274,7 +327,7 @@ flowchart LR
 
 1. **Yakalama.** `quipu hook` bir kanca verisini okur, gizli bilgileri siler, kuyruğa tek bir dosya yazar ve çıkar.
 2. **Yazma.** Bir turun sonunda ayrık bir boşaltıcı, kuyruktaki olayları alanın model zincirinden geçirir; bir arka uç yanıt vermezse sıradakine düşer. Modelin yazdığı doğrulanır, yeniden gizli bilgilerden arındırılır ve günlüğe eklenir; var olan bir kayıt, kopya yerine yeni bir sürüm alır.
-3. **Hatırlama.** `quipu context`, oturum başında `<quipu-memory>` bloğunu yazdırır. `quipu mcp` okuma araçlarını sunar: `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`. Kayıtlar, çitle çevrilmiş ve etiketlenmiş veri olarak ve yalnızca ait oldukları projenin içinde döner.
+3. **Hatırlama.** `quipu context`, oturum başında `<quipu-memory>` bloğunu yazdırır. `quipu mcp` okuma araçlarını sunar: `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`; `writer = agent` olan bir alanda ayrıca ajanın not tuttuğu `mem_note`. Kayıtlar, çitle çevrilmiş ve etiketlenmiş veri olarak ve yalnızca ait oldukları projenin içinde döner.
 4. **Eşitleme.** Deposu ve anahtarı olan bir alan, bir boşaltmadan sonra yayımlar; oturum başında ve bir ajan açıkken her beş dakikada diğer makinelerin paketlerini alır.
 
 ## Tasarım
