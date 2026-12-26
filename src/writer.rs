@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::capture::{Event, Kind};
 use crate::chain::{Call, Chain, Got, NoAnswer};
-use crate::drain::Options;
+use crate::drain::{MIN_EXCHANGE, Options};
 use crate::index::Index;
 use crate::record::{Version, id_hex};
 use crate::{clean, log, redact};
@@ -91,6 +91,8 @@ impl Writer {
     }
 }
 
+/// "yes", "go on", "да". Longer ones may be a rule ("use tabs").
+const MAX_GO_ON: usize = 5;
 const MAX_FILES: usize = 50;
 const MAX_FAILED: usize = 10;
 const FAILED: &str = "Failed commands:";
@@ -191,6 +193,15 @@ impl Facts {
             .find(|text| !text.is_empty())
             .unwrap_or("Failed commands")
     }
+}
+
+/// Whether the words of a turn that did nothing are kept when no model reads
+/// them: all but a mere "go on" with a short answer. `asked` counts the
+/// characters of its prompts.
+pub fn worth_keeping(asked: usize, answer: &str) -> bool {
+    asked > MAX_GO_ON
+        || answer.chars().count() >= MIN_EXCHANGE
+        || (asked == 0 && !answer.is_empty())
 }
 
 /// The version that comes after `old`.
@@ -403,13 +414,41 @@ mod tests {
         // A helper that worked on after the answer.
         put(&dir, 3, edit("/nowhere/src/late.rs"));
         round(&dir, NOW + 3600);
-        assert_eq!((waiting(&dir), records(&dir).len()), (1, 0));
+        assert_eq!((waiting(&dir), records(&dir).len()), (1, 1));
         round(&dir, NOW + 25 * 3600);
         let all = records(&dir);
-        assert_eq!((waiting(&dir), all.len()), (0, 1));
-        assert_eq!(all[0].title.replace('\\', "/"), "src/late.rs");
-        assert!(!all[0].what.contains("Agent:"), "nothing was answered");
+        assert_eq!((waiting(&dir), all.len()), (0, 2));
+        let late = all
+            .iter()
+            .find(|r| r.title.replace('\\', "/") == "src/late.rs")
+            .unwrap();
+        assert!(!late.what.contains("Agent:"), "nothing was answered");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_persons_words_are_kept_whatever_the_length_of_the_answer() {
+        let turn = |writer: &str, asked: &str, answer: &str| {
+            let dir = space_with(writer);
+            put(&dir, 1, prompt(asked));
+            put(&dir, 2, end(answer));
+            round(&dir, NOW);
+            let kept = records(&dir).pop().map(|r| r.what);
+            std::fs::remove_dir_all(&dir).unwrap();
+            kept
+        };
+        let rule = "always answer in Russian";
+        for writer in ["exchanges", "labels", "agent"] {
+            let kept = turn(writer, rule, "Done.").unwrap();
+            assert_eq!(kept, format!("User: {rule}\n\nAgent: Done."));
+            let kept = turn(writer, rule, "").unwrap();
+            assert_eq!(kept.trim_end(), format!("User: {rule}"));
+            assert_eq!(turn(writer, "да", "Done."), None);
+            assert_eq!(turn(writer, "", ""), None);
+        }
+        let long = "It is on port 6432, which the service file sets, and the client reads it from there at start.";
+        assert!(turn("exchanges", "go on", long).is_some());
+        assert_eq!(turn("model", rule, "Done."), None);
     }
 
     #[test]

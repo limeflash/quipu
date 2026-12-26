@@ -58,7 +58,7 @@ const MAX_SUPERSEDES: usize = 3;
 /// recorded yet for the user's words to correct costs no call.
 const MIN_FINAL_FOR_SUMMARY: usize = 500;
 /// A final message shorter than this ("Done.") is not kept as an exchange.
-const MIN_EXCHANGE: usize = 80;
+pub const MIN_EXCHANGE: usize = 80;
 /// Final messages shown to the model when several turns of a session are
 /// taken at once: the latest ones, up to this many characters in all.
 const MAX_FINALS: usize = 12_000;
@@ -1421,13 +1421,19 @@ impl Session<'_> {
         facts: &Facts,
         index: &mut Index,
     ) -> io::Result<Option<Version>> {
-        let said_enough = exchange_id(&self.id, end);
-        let Some(id) = said_enough.or((!facts.is_empty()).then(|| turn_id(&self.id, end))) else {
-            return Ok(None);
-        };
-        self.answers.push(id);
         let ended = end.kind == Kind::TurnEnd;
         let final_message = if ended { end.output.trim() } else { "" };
+        let keep = if self.opts.writer.needs_model() {
+            exchange_id(&self.id, end).is_some()
+        } else {
+            let asked = prompts.iter().map(|p| p.input.trim().chars().count()).sum();
+            !facts.is_empty() || writer::worth_keeping(asked, final_message)
+        };
+        if !keep {
+            return Ok(None);
+        }
+        let id = turn_id(&self.id, end);
+        self.answers.push(id);
         if let Some(old) = index.ask(|index| index.by_prefix(&id_hex(id)))? {
             return Ok(facts.complete(old, self.next_hlc(index), self.opts.machine));
         }
