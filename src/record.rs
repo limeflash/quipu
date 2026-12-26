@@ -51,6 +51,9 @@ pub const CAPTURED: &str = "captured";
 /// Origin of a record written by hand (`quipu add`). The drain never
 /// overwrites one.
 pub const BY_HAND: &str = "agent";
+/// Origin of a note the working agent wrote (see `note`). Not [`BY_HAND`]: it
+/// has no more standing than a captured record.
+pub const AGENT_NOTE: &str = "agent-note";
 
 /// The first eight hex digits of an id: how a record is named to a model
 /// and to a person. Six are enough to find it again ([`MIN_ID_PREFIX`]).
@@ -68,7 +71,7 @@ pub struct Version {
     pub hlc: u64,
     pub machine: u64,
     pub kind: String,
-    /// `captured`, `agent`, `imported` or `derived`.
+    /// `captured`, `agent`, `agent-note`, `imported` or `derived`.
     pub origin: String,
     /// Project key (`host/owner/repo`), or empty for no project.
     pub project: String,
@@ -106,6 +109,10 @@ pub struct Version {
     /// After it the record is kept for history but left out of the
     /// session-start block.
     pub until: String,
+    /// The person was asked about this permission and said yes (see
+    /// `permission`). Never set by the drain, and lost when it rewrites the
+    /// record: the yes was to these words.
+    pub agreed: bool,
 }
 
 impl Version {
@@ -190,6 +197,9 @@ impl Version {
         if self.weak {
             m.push(("weak".to_string(), Value::Bool(true)));
         }
+        if self.agreed {
+            m.push(("agreed".to_string(), Value::Bool(true)));
+        }
         if !self.trust.is_empty() {
             m.push(("trust".to_string(), Value::Str(self.trust.clone())));
         }
@@ -243,6 +253,7 @@ impl Version {
             seen: num("seen").unwrap_or(0.0) as u32,
             deleted: v.get("deleted") == Some(&Value::Bool(true)),
             weak: v.get("weak") == Some(&Value::Bool(true)),
+            agreed: v.get("agreed") == Some(&Value::Bool(true)),
             trust: text("trust"),
             branch: text("branch"),
             until: text("until"),

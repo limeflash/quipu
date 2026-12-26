@@ -36,6 +36,7 @@ use crate::{chain, cli, drain, space, time};
 
 mod keys;
 mod models;
+mod permissions;
 mod resources;
 mod settings;
 mod store;
@@ -78,8 +79,9 @@ const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
 const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
-const POSTED: [&str; 27] = [
+const POSTED: [&str; 31] = [
     REOPEN_PATH,
+    "/api/permissions/answer",
     "/api/telegram/connect",
     "/api/telegram/code",
     "/api/telegram/confirm",
@@ -92,8 +94,11 @@ const POSTED: [&str; 27] = [
     "/api/agents/install",
     "/api/agents/uninstall",
     "/api/settings/language",
+    "/api/settings/writer",
     "/api/settings/second-opinion",
+    "/api/settings/pace",
     "/api/settings/deny",
+    "/api/settings/start-chars",
     "/api/index/rebuild",
     "/api/store/rotate",
     "/api/models/chain",
@@ -563,6 +568,7 @@ impl Server {
             .map(|p| p.first_at)
             .min();
         let models = health.chain.report(now);
+        let queue = crate::pace::Queue::of(&self.dir, &health, now);
 
         let mut problems: Vec<Value> = health
             .problems
@@ -575,22 +581,27 @@ impl Server {
                 ("action", action.map_or(Value::Null, s)),
             ]))
         };
+        // One that waits for its own limit is in order.
         let none_ready = models
             .iter()
-            .all(|m| m.condition != chain::Condition::Ready || m.access.is_some());
-        if health.waiting > 0 && models.is_empty() {
+            .all(|m| m.condition != chain::Condition::Ready && !m.resting || m.access.is_some());
+        if let Some(warning) = queue.warning(now) {
+            problem(warning, None);
+        }
+        let waiting = health.wait_for_model();
+        if waiting > 0 && models.is_empty() {
             problem(
                 format!(
                     "No model is connected, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
-                    health.waiting
+                    waiting
                 ),
                 None,
             );
-        } else if health.waiting > 0 && none_ready {
+        } else if waiting > 0 && none_ready {
             problem(
                 format!(
                     "No model can be reached, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
-                    health.waiting
+                    waiting
                 ),
                 None,
             );
@@ -783,12 +794,22 @@ impl Server {
                             members.push(("calls_this_hour", n(m.calls_this_hour)));
                             members.push((
                                 "hourly_limit",
-                                if m.hourly_limit > 0 {
-                                    n(m.hourly_limit)
+                                if m.limits.hourly > 0 {
+                                    n(m.limits.hourly)
                                 } else {
                                     Value::Null
                                 },
                             ));
+                            members.push(("calls_today", n(m.calls_today)));
+                            members.push((
+                                "daily_limit",
+                                if m.limits.daily > 0 {
+                                    n(m.limits.daily)
+                                } else {
+                                    Value::Null
+                                },
+                            ));
+                            members.push(("resting", Value::Bool(m.resting)));
                             members.push(("detail", s(&m.detail)));
                             members.push((
                                 "access",
@@ -798,6 +819,17 @@ impl Server {
                         })
                         .collect(),
                 ),
+            ),
+            (
+                "queue",
+                obj(vec![
+                    ("events", n(queue.events)),
+                    ("since", queue.since.map_or(Value::Null, at)),
+                    ("goes_on", queue.goes_on.map_or(Value::Null, at)),
+                    ("limited", Value::Bool(queue.limited)),
+                    ("behind", Value::Bool(queue.behind)),
+                    ("pace", n(health.pace.minutes as usize)),
+                ]),
             ),
             ("store", store),
             ("sync", sync),
@@ -943,7 +975,9 @@ impl Server {
         let found = self
             .index()?
             .ask(|index| crate::context::gather(index, &project, &config))?;
-        let block = crate::context::render(
+        let budget = config.start_chars();
+        let block = crate::context::render_within(
+            budget,
             &project,
             "",
             "",
@@ -957,7 +991,7 @@ impl Server {
         Ok(obj(vec![
             ("project", Value::Str(project)),
             ("chars", n(block.as_ref().map_or(0, |b| b.chars().count()))),
-            ("budget", n(crate::context::BUDGET)),
+            ("budget", n(budget)),
             ("block", block.map_or(Value::Null, Value::Str)),
         ]))
     }
@@ -1551,6 +1585,8 @@ impl Server {
             ["telegram", "test"] => self.telegram_test(request),
             ["telegram", "disconnect"] => self.telegram_disconnect(request),
             ["user"] => self.user(),
+            ["permissions"] => self.permissions(),
+            ["permissions", "answer"] => self.permission_answer(request),
             ["models", "keys"] => self.models_keys(),
             ["models", "available"] => self.models_available(),
             ["models", "chain"] if request.method == "GET" => self.models_chain(),
@@ -1561,8 +1597,11 @@ impl Server {
             ["resources"] => self.resources(),
             ["settings"] => self.settings(),
             ["settings", "language"] => self.settings_language(request),
+            ["settings", "writer"] => self.settings_writer(request),
+            ["settings", "pace"] => self.settings_pace(request),
             ["settings", "second-opinion"] => self.settings_second_opinion(request),
             ["settings", "deny"] => self.settings_deny(request),
+            ["settings", "start-chars"] => self.settings_start_chars(request),
             ["quality"] => self.quality(),
             ["agents"] => self.agents(),
             ["agents", "install"] => self.agent_change(request, true),
@@ -1958,10 +1997,10 @@ mod tests {
     use super::*;
     use crate::log;
 
-    const KEY: &str = "0123456789abcdef0123456789abcdef";
-    const TOKEN: &str = "fedcba9876543210fedcba9876543210";
+    pub(super) const KEY: &str = "0123456789abcdef0123456789abcdef";
+    pub(super) const TOKEN: &str = "fedcba9876543210fedcba9876543210";
 
-    fn server(records: Vec<Version>) -> Server {
+    pub(super) fn server(records: Vec<Version>) -> Server {
         let root = crate::newfile::scratch("ui");
         let dir = space::init_in(&root, "personal").unwrap();
         if !records.is_empty() {

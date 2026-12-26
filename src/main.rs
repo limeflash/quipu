@@ -3,6 +3,8 @@
 mod access;
 mod agent_eval;
 mod agents;
+mod answer;
+mod arrival;
 mod attacks;
 mod bucket;
 mod capture;
@@ -17,14 +19,22 @@ mod freeze;
 mod grounding;
 mod harness;
 mod heads;
+mod helper_commands;
 mod hook;
 mod import;
 mod index;
 mod json;
+mod keywords;
+mod language;
 mod log;
+mod lookup;
 mod mcp;
 mod newfile;
+mod note;
 mod old_sessions;
+mod opencode;
+mod pace;
+mod permission;
 mod project;
 mod prompt;
 mod quality;
@@ -39,6 +49,7 @@ mod seal;
 mod search;
 mod space;
 mod spool;
+mod start_block;
 mod stats;
 mod store;
 mod stress;
@@ -49,6 +60,7 @@ mod trust;
 mod ui;
 mod view;
 mod worth;
+mod writer;
 
 const USAGE: &str = "\
 usage: quipu <command>
@@ -64,6 +76,8 @@ usage: quipu <command>
   search --space <name> [--project <key>] [--strict] [--limit N] [--json] <query>
                                    search records; says how each hit was found
   get --space <name> [--json] <id> print one record in full
+  session --space <name> [--limit N] [--cursor C] [--json] <session-id>
+                                   the records of one session, oldest first
   history --space <name> <id>      every version of a record, newest first
   restore --space <name> <id> [--version <number>]
                                    make an earlier version current again; nothing is removed
@@ -76,6 +90,9 @@ usage: quipu <command>
   drain --space <name> [--dry-run] turn spooled events into records (dry run: show, write nothing)
   reopen --space <name> <session>  give a closed session the memory back (`status` lists them);
                                    for the owner of the memory: asks at a terminal
+  permissions --space <name> [<id>]
+                                   what an agent may do without asking, as captured: list it, or
+                                   answer one with yes or no; for the owner: asks at a terminal
   probe --space <name>             send one tiny request to every model backend
   status --space <name>            what is waiting, what was written, which models are ready
   context --space <name>           SessionStart hook: print the memory block for a new session
@@ -88,6 +105,16 @@ usage: quipu <command>
   import sessions claude --space <name> [--since DATE] [--project KEY] [--dry-run]
   import engram <export.json> --space <name> [--map FILE] [--dry-run] [--force] [--reproject]
                                    take the old memory in from its own export
+  import quipu <file> --space <name> [--own] [--dry-run]
+                                   take the records of an export in; --own: it is your own export,
+                                   and what you wrote by hand stays so
+  import recallium --space <name> [--map FILE] [--port N] [--dry-run]
+                                   take over the memories of a Recallium that runs on this machine
+  import translate --space <name> --next <n> | --apply <file> | --keep <id>…
+                                   records in another language wait: give a batch, take translations,
+                                   or let records in as they are
+  export --space <name> --out <file>
+                                   write the current records to a file, one per line, in plain text
   rotate --space <name> --yes      a new key for the space; the other machines take the new pairing string
   store check --space <name>       try the space's store: reach, keys, write, read, list, delete
   pair show --space <name>         print the string that lets another machine join this space
@@ -101,6 +128,7 @@ usage: quipu <command>
   eval freeze <transcript> [--out DIR]
                                    turn a Claude Code transcript into hook payloads
   eval replay <frozen.jsonl>       run frozen payloads through the hook in a sandbox
+  eval helpers <frozen.jsonl>      events and model calls per `helper_commands` value
   eval quality --backend '<kind> <model> [effort]' [--judge '<backend>'] [--keep DIR | --store DIR]
                [--corpus DIR] [--sessions N] [--keys <space>]
                                    replay the frozen corpus; measure cost, record quality, recall.
@@ -167,6 +195,7 @@ fn main() {
         Some("add") => cli::add(&args[1..]),
         Some("search") => cli::search(&args[1..]),
         Some("get") => cli::get(&args[1..]),
+        Some("session") => lookup::run(&args[1..]),
         Some("history") => cli::history(&args[1..]),
         Some("restore") => cli::restore(&args[1..]),
         Some("forget") => cli::forget(&args[1..]),
@@ -177,6 +206,7 @@ fn main() {
         Some("reindex") => cli::reindex(&args[1..]),
         Some("drain") => cli::drain(&args[1..]),
         Some("reopen") => cli::reopen(&args[1..]),
+        Some("permissions") => cli::permissions(&args[1..]),
         Some("probe") => cli::probe(&args[1..]),
         Some("status") => cli::status(&args[1..]),
         Some("setup") => cli::setup(&args[1..]),
@@ -187,6 +217,7 @@ fn main() {
         Some("pair") => cli::pair(&args[1..]),
         Some("store") => cli::store(&args[1..]),
         Some("rotate") => cli::rotate(&args[1..]),
+        Some("export") => import::backup::export(&args[1..]),
         Some("import") => import::run(&args[1..]),
         Some("ui") => ui::run(&args[1..]),
         Some("context") => {

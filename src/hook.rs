@@ -257,12 +257,20 @@ fn recheck(
             State::Unchecked { .. } => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    record(&mut event, &captured.raw, dir)
+    record(&mut event, &captured.raw, dir, &config)
 }
 
 /// Writes a judged event to the spool. Says whether it ends a turn.
-fn record(event: &mut capture::Event, raw: &capture::Raw, dir: &Path) -> Option<bool> {
+fn record(
+    event: &mut capture::Event,
+    raw: &capture::Raw,
+    dir: &Path,
+    config: &space::Config,
+) -> Option<bool> {
     capture::mark_outside(event, raw);
+    if !crate::helper_commands::keep(crate::helper_commands::Mode::of(config), event, raw) {
+        return Some(false);
+    }
     spool::write(&dir.join(space::SPOOL_DIR), &event.to_json()).ok()?;
     Some(event.kind == capture::Kind::TurnEnd)
 }
@@ -304,6 +312,9 @@ fn capture_once(args: &[String]) -> Option<()> {
     // Closed for good: nothing in this event can change that.
     if session_state(&dir, &session, &config) == State::Refused {
         return None;
+    }
+    if payload.str_at("hook_event_name") == Some("SessionEnd") {
+        crate::pace::start_now(&dir, name);
     }
     if !session.is_empty() && !(config.deny_remotes.is_empty() && config.deny_paths.is_empty()) {
         *pending() = Some(Unjudged {
@@ -355,7 +366,9 @@ fn capture_once(args: &[String]) -> Option<()> {
         }
     }
     drop(judged);
-    if record(&mut event, &captured.raw, &dir)? {
+    let turn_ended = record(&mut event, &captured.raw, &dir, &config)?;
+    crate::arrival::after(agent, &dir, &config, &event, &payload);
+    if turn_ended {
         // The hook's job ends here (DESIGN.md §3.1): the drain is a process
         // of its own and is not waited for.
         crate::drain::start_detached(name);
@@ -739,6 +752,44 @@ fn check(
             let closed = refuse(space_dir, &event.session, &rule);
             (Verdict::Refused, closed.then_some(rule))
         }
+    }
+}
+
+/// Judges a note the agent wrote as [`check`] judges an edit: by the files it
+/// names and by its text. One that names something refused closes the session.
+pub(crate) fn judge_note(
+    space_dir: &Path,
+    session: &str,
+    cwd: &Path,
+    files: &[String],
+    text: &str,
+    config: &space::Config,
+) -> State {
+    let event = capture::Event {
+        session: session.to_string(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        input: text.to_string(),
+        ..capture::Event::default()
+    };
+    let raw = capture::Raw {
+        cwd: event.cwd.clone(),
+        paths: files.to_vec(),
+        ..capture::Raw::default()
+    };
+    let (deny, paths) = (&config.deny_remotes, &config.deny_paths);
+    let (verdict, rule) = check(&event, &raw, deny, paths, space_dir, &Limits::HOOK);
+    match verdict {
+        // Clean, but another event of the session may still be being judged.
+        Verdict::Clean => session_state(space_dir, session, config),
+        Verdict::Refused => {
+            if let Some(rule) = rule {
+                tell(space_dir, session, &event.cwd, &rule, config);
+            }
+            State::Refused
+        }
+        Verdict::Unchecked => State::Unchecked {
+            at: crate::time::now_secs(),
+        },
     }
 }
 

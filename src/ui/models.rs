@@ -1,8 +1,9 @@
 //! The chain of models from the page: what it is, trying a model, switching
 //! one off, and changing the list.
 //!
-//! The page may only put in what it can name: a kind (`ollama`, `opencode`,
-//! `claude`, `codex`), a model, one plain option and an hourly limit. A line with
+//! The page may only put in what it can name: a kind (`ollama`,
+//! `ollama-local`, `opencode`, `claude`, `codex`), a model, one plain option, an
+//! hourly limit and, for a local model, the seconds a request may take. A line with
 //! anything else in it, but for the `api=responses` the program itself adds
 //! to an OpenCode model that speaks that format (`url=`, `program=`, `config_dir=`, the `command`
 //! kind: all of which send text or start a program elsewhere) can be kept,
@@ -12,7 +13,7 @@ use super::store::bad;
 use super::*;
 use crate::chain;
 
-const KINDS: [&str; 4] = ["ollama", "opencode", "claude", "codex"];
+const KINDS: [&str; 5] = ["ollama", chain::local::KIND, "opencode", "claude", "codex"];
 
 fn model_name(text: &str) -> bool {
     // A leading `-` would reach the model's program as an option of its own.
@@ -103,6 +104,7 @@ impl Server {
     pub(super) fn models_available(&self) -> Answer {
         let live = ollama_models();
         let opencode = opencode_models();
+        let here = chain::local::models();
         let strs = |items: &[&str]| Value::Arr(items.iter().map(|m| s(m)).collect());
         let ollama: Vec<Value> = live.as_ref().map_or_else(
             || OLLAMA_FALLBACK.iter().map(|m| s(m)).collect(),
@@ -114,6 +116,23 @@ impl Server {
                 obj(vec![
                     ("models", Value::Arr(ollama)),
                     ("live", Value::Bool(live.is_some())),
+                ]),
+            ),
+            (
+                chain::local::KIND,
+                obj(vec![
+                    (
+                        "models",
+                        strs(
+                            &here
+                                .iter()
+                                .flatten()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>(),
+                        ),
+                    ),
+                    ("live", Value::Bool(here.is_some())),
+                    ("note", s(chain::local::LESS_EXACT)),
                 ]),
             ),
             (
@@ -135,6 +154,7 @@ impl Server {
                 "efforts",
                 obj(vec![
                     ("ollama", strs(&["think"])),
+                    (chain::local::KIND, strs(&["think"])),
                     ("opencode", strs(&["none", "low", "high"])),
                     ("claude", strs(&["low", "medium", "high", "xhigh", "max"])),
                     ("codex", strs(&["low", "medium", "high"])),
@@ -152,10 +172,12 @@ impl Server {
             .map(|(i, line)| {
                 let words: Vec<&str> = line.split_whitespace().collect();
                 let kind = words.first().copied().unwrap_or("");
-                let custom = words
-                    .iter()
-                    .skip(2)
-                    .any(|w| w.contains('=') && !w.starts_with("hourly=") && *w != "api=responses");
+                let custom = words.iter().skip(2).any(|w| {
+                    w.contains('=')
+                        && !crate::pace::is_limit(w)
+                        && *w != "api=responses"
+                        && !(kind == chain::local::KIND && w.starts_with("timeout="))
+                });
                 obj(vec![
                     ("index", n(i)),
                     ("text", s(line)),
@@ -267,7 +289,8 @@ impl Server {
 
     /// `POST /api/models/chain`: `items`, the whole new list in order. An
     /// item is `{"keep": n}` (the n-th line as it is now) or a new model:
-    /// `{"kind", "model", "effort", "hourly"}`.
+    /// `{"kind", "model", "effort", "hourly", "daily"}`, and `timeout` for a
+    /// local one.
     pub(super) fn models_set_chain(&self, request: &Request) -> Answer {
         let body = self.changing(request)?;
         let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
@@ -293,8 +316,11 @@ impl Server {
             let model = item.str_at("model").unwrap_or("").trim();
             let effort = item.str_at("effort").unwrap_or("").trim();
             let hourly = item.num_at("hourly").unwrap_or(0);
+            let daily = item.num_at("daily").unwrap_or(0);
             if !KINDS.contains(&kind) {
-                return Err(bad("a model is ollama, opencode, claude or codex"));
+                return Err(bad(
+                    "a model is ollama, ollama-local, opencode, claude or codex",
+                ));
             }
             if !model_name(model) {
                 return Err(bad(
@@ -307,12 +333,23 @@ impl Server {
             if hourly > 10_000 {
                 return Err(bad("an hourly limit up to 10 000"));
             }
+            if daily > 100_000 {
+                return Err(bad("a daily limit up to 100 000"));
+            }
             let mut line = format!("{kind} {model}");
             if !effort.is_empty() {
                 line.push_str(&format!(" {effort}"));
             }
             if hourly > 0 {
                 line.push_str(&format!(" hourly={hourly}"));
+            }
+            if daily > 0 {
+                line.push_str(&format!(" daily={daily}"));
+            }
+            if kind == chain::local::KIND
+                && let Some(seconds) = item.num_at("timeout")
+            {
+                line.push_str(&format!(" timeout={seconds}"));
             }
             // Which format the model speaks is the provider's to say.
             if kind == "opencode"
@@ -410,11 +447,23 @@ mod tests {
         );
         assert_eq!(items[2].get("custom"), Some(&Value::Bool(true)), "a url");
 
+        let local = |more: &str| {
+            let item = format!(
+                ",\"items\":[{{\"keep\":0}},{{\"kind\":\"ollama-local\",\"model\":\"acme:8b\"{more}}},{{\"keep\":1}},{{\"keep\":2}}]"
+            );
+            post(&server, "/api/models/chain", &item).0
+        };
+        assert_eq!(local(",\"timeout\":601"), 400);
+        assert_eq!(local(",\"timeout\":600"), 200);
+        assert_eq!(lines(&server)[1], "ollama-local acme:8b timeout=600");
+        let without = ",\"items\":[{\"keep\":0},{\"keep\":2},{\"keep\":3}]";
+        assert_eq!(post(&server, "/api/models/chain", without).0, 200);
+
         // Reorder, drop one, add one: kept lines come back as they were.
         let (status, _) = post(
             &server,
             "/api/models/chain",
-            ",\"items\":[{\"keep\":2},{\"keep\":0},{\"kind\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"effort\":\"high\",\"hourly\":20}]",
+            ",\"items\":[{\"keep\":2},{\"keep\":0},{\"kind\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"effort\":\"high\",\"hourly\":20,\"daily\":90}]",
         );
         assert_eq!(status, 200);
         assert_eq!(
@@ -422,7 +471,7 @@ mod tests {
             [
                 "ollama glm-5.3-flash think url=https://example.com/api/chat",
                 "ollama deepseek-v4.1-flash",
-                "claude claude-sonnet-5-5 high hourly=20"
+                "claude claude-sonnet-5-5 high hourly=20 daily=90"
             ]
         );
         let config = fs::read_to_string(server.dir.join(space::CONFIG_FILE)).unwrap();

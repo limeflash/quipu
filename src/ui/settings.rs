@@ -7,6 +7,7 @@
 
 use super::store::bad;
 use super::*;
+use crate::writer::Writer;
 use crate::{chain, worth};
 
 /// Code, the name the writing model is told, the language's own name.
@@ -64,6 +65,19 @@ const DECISION_MODELS: [(&str, &str, &str); 7] = [
 /// set (DESIGN.md §12.10), unless the space holds its own `quality.json`.
 const SNAPSHOT: &str = r#"{"taken":"2026-11-24","source":"the frozen set of 240 questions and 254 records, quipu eval","hook_ms":[{"what":"Edit, 4 KB","p50":3.0,"p95":3.6},{"what":"Shell, 200 KB","p50":4.4,"p95":4.8},{"what":"Read","p50":2.7,"p95":3.3},{"what":"Prompt","p50":2.7,"p95":3.3}],"recall":{"questions":240,"correct":150,"partial":35,"wrong":23,"not_found":32},"audit":{"records":254,"useful":72,"noise":24,"duplicate":4}}"#;
 
+fn writer_of(config: &space::Config) -> Value {
+    let (writer, problem) = match Writer::from_config(&config.writer) {
+        Ok(writer) => (writer, Value::Null),
+        Err(why) => (Writer::default(), s(&why)),
+    };
+    let names = Writer::ALL.map(|w| s(w.as_str()));
+    obj(vec![
+        ("name", s(writer.as_str())),
+        ("options", Value::Arr(names.to_vec())),
+        ("problem", problem),
+    ])
+}
+
 impl Server {
     /// `GET /api/settings`.
     pub(super) fn settings(&self) -> Answer {
@@ -86,6 +100,7 @@ impl Server {
             ("token", s(&self.token)),
             ("space", s(&self.space)),
             ("work", Value::Bool(is_work(&self.space))),
+            ("writer", writer_of(&config)),
             (
                 "language",
                 obj(vec![
@@ -106,6 +121,14 @@ impl Server {
                                 .collect(),
                         ),
                     ),
+                ]),
+            ),
+            (
+                "start_chars",
+                obj(vec![
+                    ("value", n(config.start_chars())),
+                    ("min", n(crate::start_block::DEFAULT)),
+                    ("max", n(crate::start_block::MAX)),
                 ]),
             ),
             (
@@ -162,6 +185,49 @@ impl Server {
         let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
         space::set_line(&self.dir, "language", Some(name))?;
         Ok(obj(vec![("ok", Value::Bool(true)), ("name", s(name))]))
+    }
+
+    /// `POST /api/settings/writer`: `name`. The default removes the line.
+    pub(super) fn settings_writer(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let name = body.str_at("name").unwrap_or("");
+        let writer = Writer::ALL
+            .into_iter()
+            .find(|w| w.as_str() == name)
+            .ok_or_else(|| bad("that writer is not one of the list"))?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let line = (writer != Writer::default()).then_some(name);
+        space::set_line(&self.dir, "writer", line)?;
+        Ok(obj(vec![("ok", Value::Bool(true)), ("name", s(name))]))
+    }
+
+    /// `POST /api/settings/pace`: `minutes`, 0 for off.
+    pub(super) fn settings_pace(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let minutes = body
+            .num_at("minutes")
+            .ok_or_else(|| bad("the minutes are missing"))?;
+        let line = (minutes > 0).then(|| minutes.to_string());
+        crate::pace::minutes(line.as_deref().unwrap_or("")).map_err(bad)?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        space::set_line(&self.dir, "pace", line.as_deref())?;
+        Ok(obj(vec![("ok", Value::Bool(true))]))
+    }
+
+    /// `POST /api/settings/start-chars`: `chars`, the size of the block a
+    /// session starts with. The default takes the line out.
+    pub(super) fn settings_start_chars(&self, request: &Request) -> Answer {
+        use crate::start_block::{DEFAULT, MAX};
+        let body = self.changing(request)?;
+        let chars = body
+            .num_at("chars")
+            .map(|n| n as usize)
+            .filter(|n| (DEFAULT..=MAX).contains(n))
+            .ok_or_else(|| bad("chars is a number from 3200 to 9000"))?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let line = (chars != DEFAULT).then(|| chars.to_string());
+        space::set_line(&self.dir, "start_chars", line.as_deref())?;
+        Ok(obj(vec![("ok", Value::Bool(true))]))
     }
 
     /// `POST /api/settings/second-opinion`: `on`, and when on `service`,
@@ -260,6 +326,13 @@ impl Server {
                     ),
                     ("mcp", Value::Bool(st.mcp)),
                     ("paragraph", Value::Bool(st.paragraph)),
+                    // The command that replaces an outdated plugin.
+                    (
+                        "repair",
+                        st.outdated
+                            .as_ref()
+                            .map_or(Value::Null, |o| s(&o.repair(&self.space))),
+                    ),
                 ])
             })
             .collect();
@@ -407,6 +480,24 @@ mod tests {
     }
 
     #[test]
+    fn the_writer_is_chosen_from_the_list_and_the_default_leaves_no_line() {
+        let server = server("ui-writer", "personal");
+        let named = || {
+            let (_, info) = ask(&server, "GET", "/api/settings", "");
+            let writer = info.get("writer").unwrap();
+            writer.str_at("name").unwrap().to_string()
+        };
+        assert_eq!(named(), "model");
+        let path = "/api/settings/writer";
+        assert_eq!(post(&server, path, ",\"name\":\"exchanges\"").0, 200);
+        assert_eq!(named(), "exchanges");
+        assert_eq!(post(&server, path, ",\"name\":\"nobody\"").0, 400);
+        assert_eq!(named(), "exchanges");
+        assert_eq!(post(&server, path, ",\"name\":\"model\"").0, 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().writer, "");
+    }
+
+    #[test]
     fn the_language_the_second_opinion_and_the_kept_out_list_are_written_at_once_and_refused_when_wrong()
      {
         let server = server("ui-settings", "personal");
@@ -421,6 +512,20 @@ mod tests {
                 .map(<[Value]>::len),
             Some(0)
         );
+
+        // The pace: minutes, or off.
+        let pace = |fields: &str| post(&server, "/api/settings/pace", fields).0;
+        assert_eq!([pace(",\"minutes\":2000"), pace("")], [400, 400]);
+        assert_eq!(pace(",\"minutes\":60"), 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().pace, "60");
+        let (_, status) = ask(&server, "GET", "/api/status", "");
+        let queue = status.get("queue").unwrap();
+        assert_eq!(
+            (queue.num_at("pace"), queue.num_at("events")),
+            (Some(60), Some(0))
+        );
+        assert_eq!(pace(",\"minutes\":0"), 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().pace, "");
 
         // Language: only one of the list.
         assert_eq!(
@@ -440,6 +545,17 @@ mod tests {
             info.get("language").and_then(|l| l.str_at("code")),
             Some("ru")
         );
+
+        // The start block: within its bounds, and the default is no line.
+        let size = |chars: &str| post(&server, "/api/settings/start-chars", chars).0;
+        assert_eq!(size(",\"chars\":9001"), 400);
+        assert_eq!(size(",\"chars\":5000"), 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().start_chars(), 5000);
+        let (_, block) = ask(&server, "GET", "/api/block", "");
+        assert_eq!(block.num_at("budget"), Some(5000));
+        assert_eq!(size(",\"chars\":3200"), 200);
+        let config = std::fs::read_to_string(server.dir.join(space::CONFIG_FILE)).unwrap();
+        assert!(!config.contains("start_chars"), "{config}");
 
         // Kept out: a clean list, whole.
         let (status, _) = post(

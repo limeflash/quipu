@@ -1018,6 +1018,12 @@ mod tests {
         json::to_string(&Value::Str(text.to_string()))
     }
 
+    /// Where Codex keeps a session of that day. A fixed day would leave the
+    /// window that is looked at, and the test would check nothing.
+    fn day_folder(at: u64) -> String {
+        time::iso_utc(at)[..10].replace('-', "/")
+    }
+
     fn iso(at: u64) -> String {
         // Milliseconds, as the agents write them.
         format!("{}.123Z", &time::iso_utc(at)[..19])
@@ -1433,7 +1439,7 @@ mod tests {
             r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"task_complete"}}}}"#,
             iso(end)
         ));
-        let dir = w.sources[2].root.join("2026/12/16");
+        let dir = w.sources[2].root.join(day_folder(w.now));
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join(format!("rollout-2026-12-16T18-39-56-{id}.jsonl")),
@@ -1546,7 +1552,7 @@ mod tests {
             root: w.root.join("home/.codex/sessions"),
             hooked: true,
         });
-        let dir = w.sources[2].root.join("2026/12/16");
+        let dir = w.sources[2].root.join(day_folder(w.now));
         fs::create_dir_all(&dir).unwrap();
         let start = w.now - 7200;
         let failed =

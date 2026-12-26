@@ -246,6 +246,9 @@ Every command takes `--space <name>`. `quipu` with no arguments prints the full 
 | `pair show` · `pair join` · `rotate --yes` | let another machine join the space; issue a new key |
 | `reindex` | rebuild the search index from the log |
 | `import engram <export.json>` | take an engram memory in from its own export |
+| `import recallium [--map FILE] [--dry-run]` | take over the memories of a Recallium that runs on this machine ([guide for an agent](docs/MOVE-FROM-RECALLIUM.md)) |
+| `import translate --next <n>` · `--apply <file>` · `--keep <id>…` | records not in the space's language wait for a translation: a batch of them, the way back, and letting some in as they are |
+| `export --out <file>` · `import quipu <file> [--own]` | the current records as a plain-text file, one per line, and back; `--own` keeps what you wrote by hand as yours |
 | `hook <agent>` · `context` · `mcp` · `remind` | what the agents call: capture, the session-start block, the MCP server (stdio), an optional prompt hint |
 | `drain [--dry-run]` | turn spooled events into records (normally starts by itself) |
 | `eval …` | the measurement harness: latency, redaction, quality, recall, cost |
@@ -271,7 +274,7 @@ flowchart LR
 
 1. **Capture.** `quipu hook` reads one hook payload, removes secrets, writes one file to the spool and exits.
 2. **Write.** At the end of a turn a detached drain sends the spooled events through the space's model chain, with fallback from one backend to the next. What the model writes is validated, redacted again and appended to the log; an existing record gets a new version instead of a duplicate.
-3. **Recall.** `quipu context` prints the `<quipu-memory>` block at session start. `quipu mcp` serves the read tools: `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`. Records come back as fenced, labelled data, only inside the project they belong to.
+3. **Recall.** `quipu context` prints the `<quipu-memory>` block at session start. `quipu mcp` serves the read tools: `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`; in a space with `writer = agent` also `mem_note`, with which the agent keeps a note. Records come back as fenced, labelled data, only inside the project they belong to.
 4. **Sync.** A space with a store and a key publishes after a drain and takes the other machines' packs at session start and every five minutes while an agent is open.
 
 ## Design

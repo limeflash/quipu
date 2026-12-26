@@ -526,6 +526,8 @@ mod tests {
             now: time::now_secs(),
             judge: None,
             user_check: None,
+            writer: Default::default(),
+            pace: Default::default(),
         };
         crate::drain::run_locked(&opts, &chain).unwrap();
 
