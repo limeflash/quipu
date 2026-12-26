@@ -1139,14 +1139,39 @@ const SCRIPT_FLAGS: &[&str] = &["-c", "-lc", "-ic", "-command", "/c", "/k"];
 /// What a list of names may go through and stay one.
 const FILTERS: &[&str] = &["grep", "head", "tail", "sort", "uniq", "wc", "cut", "tr"];
 
+/// Patterns looked for in the rest of their command; more is no plain list.
+const MAX_LISTINGS: usize = 16;
+
+/// Whether a command after a pipe only passes on lines of what it is given.
+/// `grep -r` reads the folder it is in, and `sort --files0-from=-` the files
+/// it is given the names of: of the flags only harmless ones will do.
+fn is_filter(program: &str, args: &[&str]) -> bool {
+    FILTERS.contains(&program)
+        && args
+            .iter()
+            .filter_map(|a| a.trim_start_matches(['"', '\'', '\\']).strip_prefix('-'))
+            .all(|flag| {
+                !flag.contains(['"', '\'', '\\', '$'])
+                    && match flag.strip_prefix('-') {
+                        Some(long) => long.is_empty() || long.starts_with("color"),
+                        None => program != "grep" || !flag.contains(['r', 'R', 'd', 'D', 'f']),
+                    }
+            })
+}
+
 /// The words `/a/b/*` of a command that only have the names in a folder
 /// printed: `ls -d /a/b/* | grep x`. That tells no more than `ls /a/b`, which
 /// names no refused folder either. Anything less plain is left out, and so is
 /// a word used elsewhere in the command, and any whose names could become the
-/// arguments of a program: in `$(…)`, or before a pipe to more than a filter.
+/// arguments of a program: in `$(…)`, before a pipe to more than a filter, or
+/// where `$_` or `!$` may stand for the last of them.
 fn listings(text: &str) -> HashSet<String> {
     let mut found = HashSet::new();
-    if !text.contains("ls -") || !text.contains("/*") {
+    let last_word = ["$_", "${_", "!$", "!!", "!*", "!:"];
+    if !text.contains("ls -")
+        || !text.contains("/*")
+        || last_word.iter().any(|name| text.contains(name))
+    {
         return found;
     }
     // The commands, each with whether a pipe leads into it and how many
@@ -1203,9 +1228,12 @@ fn listings(text: &str) -> HashSet<String> {
                 *uses.entry(word).or_default() += 1;
             }
         }
-        if piped && !FILTERS.contains(&program) {
+        if piped && !is_filter(program, &args) {
             break;
         }
+    }
+    if uses.len() > MAX_LISTINGS {
+        return found;
     }
     for (word, count) in uses {
         if text.matches(word).count() == count && !has_wildcard(word.trim_end_matches(['/', '*'])) {
@@ -2444,6 +2472,7 @@ mod tests {
             "ls -1d CODE/* /none/*/ | grep -iE 'mine|yours' | head; cd src; cat a | head -9",
             "cd CODE/mine && ls -d ../*; git log | head -3",
             "echo \"$(date)\"; ls -d CODE/*/ | sort",
+            "ls -d CODE/* | grep --color=never -v x | sort -r | head -n 3; grep -rn x src",
         ] {
             assert!(!denied(&mine, command), "{command}");
         }
@@ -2467,6 +2496,14 @@ mod tests {
             "cat \"$(true;ls -d CODE/*;)\"",
             "cat `true;ls -d CODE/*;`",
             "ls -d CODE/* > list; xargs cat < list",
+            "ls -d CODE/*; cd \"$_\"",
+            "ls -d CODE/*; cat ${_}/README.md",
+            "ls -d CODE/*\ncat !$/README.md",
+            // The filter reads more than it is given.
+            "cd CODE; ls -d CODE/* | grep -r x",
+            "cd CODE; ls -d CODE/* | grep -in \"-r\" x",
+            "cd CODE; ls -d CODE/* | grep --recursive x",
+            "ls -d CODE/* | tr '\\n' '\\0' | sort --files0-from=-",
             // Used once more.
             "ls -d CODE/*; grep -r x CODE/*",
             "ls -d CODE/*; grep -r x CODE/*/",
