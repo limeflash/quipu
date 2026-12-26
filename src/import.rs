@@ -31,6 +31,7 @@ use intake::{IMPORTED, Intake};
 
 pub mod backup;
 mod intake;
+mod recallium;
 
 const MARKER: &str = "state/imported-engram";
 const SEGMENT_VERSIONS: usize = 1000;
@@ -170,7 +171,8 @@ fn refusals<'a>(
 
 const USAGE: &str =
     "usage: quipu import engram <export.json> --space <name> [--map <file>] [--dry-run] [--force]
-       quipu import quipu <file> --space <name> [--dry-run]";
+       quipu import quipu <file> --space <name> [--dry-run]
+       quipu import recallium --space <name> [--map <file>] [--port <n>] [--dry-run]";
 
 pub fn run(args: &[String]) -> i32 {
     let Some(args) = parse(args) else {
@@ -178,19 +180,22 @@ pub fn run(args: &[String]) -> i32 {
     };
     let source = args.rest.first().map(String::as_str);
     let file = args.rest.get(1).map(Path::new);
-    let read: fn(&Path, &Path, &Args) -> Result<(), String> = match source {
-        Some("engram") => import,
-        Some("quipu") => backup::import,
-        _ => return fail(USAGE),
-    };
-    let Some(file) = file else {
+    if !matches!(
+        (source, file),
+        (Some("engram" | "quipu"), Some(_)) | (Some("recallium"), None)
+    ) {
         return fail(USAGE);
-    };
+    }
     let dir = match open_space(&args) {
         Ok(dir) => dir,
         Err(code) => return code,
     };
-    match read(&dir, file, &args) {
+    let done = match (source, file) {
+        (Some("quipu"), Some(file)) => backup::import(&dir, file, &args),
+        (_, Some(file)) => import(&dir, file, &args),
+        (_, None) => recallium::import(&dir, &args),
+    };
+    match done {
         Ok(()) => 0,
         Err(why) => fail(&why),
     }
