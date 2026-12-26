@@ -1139,6 +1139,20 @@ const SCRIPT_FLAGS: &[&str] = &["-c", "-lc", "-ic", "-command", "/c", "/k"];
 /// What a list of names may go through and stay one.
 const FILTERS: &[&str] = &["grep", "head", "tail", "sort", "uniq", "wc", "cut", "tr"];
 
+/// Whether a quoted word is a regular expression that begins with an escaped
+/// `*`, `?` or `[`: read as a pattern from the root, `'\?\?\?'` is every
+/// folder of the disk. PowerShell does expand a quoted pattern, so one with a
+/// name in it, `'\*\acme\*'`, stays one.
+fn is_escaped_text(word: &str) -> bool {
+    let named = |part: &str| {
+        let mut chars = part.chars();
+        (0..2).all(|_| chars.next().is_some_and(char::is_alphanumeric))
+    };
+    word.strip_prefix('\\')
+        .is_some_and(|rest| rest.starts_with(['*', '?', '[']))
+        && !word.split(['/', '\\']).any(named)
+}
+
 /// Patterns looked for in the rest of their command; more is no plain list.
 const MAX_LISTINGS: usize = 16;
 
@@ -1167,7 +1181,7 @@ fn is_filter(program: &str, args: &[&str]) -> bool {
 /// where `$_` or `!$` may stand for the last of them.
 fn listings(text: &str) -> HashSet<String> {
     let mut found = HashSet::new();
-    let last_word = ["$_", "${_", "!$", "!!", "!*", "!:"];
+    let last_word = ["$_", "${_", "${!", "!$", "!!", "!*", "!:"];
     if !text.contains("ls -")
         || !text.contains("/*")
         || last_word.iter().any(|name| text.contains(name))
@@ -1645,12 +1659,7 @@ impl<'a> Walk<'a> {
         }
         // A bare `*` elsewhere is a list mark or an argument, and `/*`
         // or `**/` a mark in code: a pattern there needs a name too.
-        // A quoted `\*` or `\?` at the start is a character of a text to look
-        // for: read from the root, `'\?\?\?'` is every folder of the disk.
-        let escaped = quoted
-            && word
-                .strip_prefix('\\')
-                .is_some_and(|rest| rest.starts_with(['*', '?', '[']));
+        let escaped = quoted && is_escaped_text(word);
         let listed = self.shell && named.listings.contains(word);
         let glob = self.shell
             && !escaped
@@ -2498,6 +2507,7 @@ mod tests {
             "ls -d CODE/* > list; xargs cat < list",
             "ls -d CODE/*; cd \"$_\"",
             "ls -d CODE/*; cat ${_}/README.md",
+            "x=_; ls -d CODE/*; cd \"${!x}\"",
             "ls -d CODE/*\ncat !$/README.md",
             // The filter reads more than it is given.
             "cd CODE; ls -d CODE/* | grep -r x",
@@ -2518,6 +2528,8 @@ mod tests {
             (r"\[a-z]*", true, false),
             (r"\*\*[a-z_]*", false, true),
             (r"..\*\acme*", true, true),
+            (r"\*\acme\*", true, true),
+            (r"\*\*\ac*", true, true),
             (r"C:\code\*", true, true),
         ] {
             let mut named = Named::default();
