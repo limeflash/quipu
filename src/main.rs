@@ -38,6 +38,7 @@ mod seal;
 mod search;
 mod space;
 mod spool;
+mod start_block;
 mod stats;
 mod store;
 mod stress;

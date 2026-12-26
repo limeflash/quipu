@@ -570,6 +570,11 @@ pub fn status(args: &[String]) -> i32 {
     for line in chain.status(now) {
         println!("models: {line}");
     }
+    if let Ok(config) = space::read_config(&dir)
+        && let Some(line) = config.start_chars_note()
+    {
+        println!("{line}");
+    }
     match Index::open(&dir) {
         Ok(index) => {
             if let Ok(open) = crate::heads::open(&dir, &index)
