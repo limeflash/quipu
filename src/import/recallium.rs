@@ -14,8 +14,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use super::intake::Intake;
-use super::read_map;
+use super::intake::{Fate, Intake};
+use super::{read_map, translate};
 use crate::cli::Args;
 use crate::json::{self, Value};
 use crate::record::{self, USER_SCOPE, Version};
@@ -204,9 +204,9 @@ struct Memory {
     text: String,
 }
 
-/// The memories in an opening's answer, and the numbers of those whose layout
-/// is not the one known here.
-fn opened(answer: &str, asked: &[u64]) -> (Vec<Memory>, Vec<u64>) {
+/// The memories in an opening's answer, and the numbers and projects of
+/// those without a full content that can be read.
+fn opened(answer: &str, asked: &[u64]) -> (Vec<Memory>, Vec<(u64, String)>) {
     // A memory's own text can hold a line like a heading: only the next
     // number in order, and one that was asked for, starts another memory.
     let mut blocks: Vec<(u64, Vec<&str>)> = Vec::new();
@@ -231,10 +231,16 @@ fn opened(answer: &str, asked: &[u64]) -> (Vec<Memory>, Vec<u64>) {
     for (number, lines) in blocks {
         match memory(number, &lines) {
             Some(memory) => out.push(memory),
-            None => unread.push(number),
+            None => unread.push((number, project_in(&lines).unwrap_or("?").to_string())),
         }
     }
     (out, unread)
+}
+
+/// The project a memory's first lines name.
+fn project_in<'a>(lines: &[&'a str]) -> Option<&'a str> {
+    let facts = lines.iter().find_map(|l| l.strip_prefix("**Project:** "))?;
+    Some(facts.split_once(" | **Type:** ")?.0.trim())
 }
 
 fn memory(number: u64, lines: &[&str]) -> Option<Memory> {
@@ -247,7 +253,7 @@ fn memory(number: u64, lines: &[&str]) -> Option<Memory> {
         return None;
     }
     let facts = head.iter().find_map(|l| l.strip_prefix("**Project:** "))?;
-    let (project, facts) = facts.split_once(" | **Type:** ")?;
+    let (_, facts) = facts.split_once(" | **Type:** ")?;
     let (kind, date) = facts.split_once(" | **Date:** ")?;
     let list = |label: &str| {
         head.iter()
@@ -260,7 +266,7 @@ fn memory(number: u64, lines: &[&str]) -> Option<Memory> {
     };
     Some(Memory {
         number,
-        project: project.trim().to_string(),
+        project: project_in(head)?.to_string(),
         kind: kind.trim().to_string(),
         date: date.split_whitespace().next()?.to_string(),
         files: list("**Related files:** "),
@@ -324,7 +330,44 @@ struct Seen {
     refused_files: usize,
     undated: Vec<u64>,
     unread: Vec<u64>,
-    projects: BTreeMap<String, usize>,
+    projects: BTreeMap<String, Count>,
+}
+
+/// What became of one old project's memories.
+#[derive(Default)]
+struct Count {
+    enter: usize,
+    wait: usize,
+    /// Kept out by the space's rules, or for want of a line in the map.
+    fenced: usize,
+    unread: usize,
+    /// Left out by the map, or without a date that can be read.
+    other: usize,
+}
+
+impl Seen {
+    fn of(&mut self, project: &str) -> &mut Count {
+        self.projects.entry(project.to_string()).or_default()
+    }
+
+    /// Hands the versions in, each with the old name of its project.
+    fn hand_in(
+        &mut self,
+        intake: &mut Intake,
+        held: &mut Vec<(String, Version)>,
+    ) -> Result<(), String> {
+        let (names, versions): (Vec<String>, Vec<Version>) = held.drain(..).unzip();
+        for (name, fate) in names.iter().zip(intake.take(versions)?) {
+            let count = self.of(name);
+            match fate {
+                Fate::Enters => count.enter += 1,
+                Fate::Waits => count.wait += 1,
+                Fate::Refused => count.fenced += 1,
+                Fate::HereAlready | Fate::Ahead => count.other += 1,
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn import(dir: &Path, args: &Args) -> Result<(), String> {
@@ -364,7 +407,7 @@ fn run(
     let mut held = Vec::new();
     let walked = walk(&mut client, &mut intake, map, top, &mut seen, &mut held);
     // What came before a failure is kept: the next run goes on from there.
-    intake.take(held)?;
+    seen.hand_in(&mut intake, &mut held)?;
     let mut said = intake.report();
     said.extend(account(&seen, &listed, map, &intake));
     if let Err(why) = walked {
@@ -383,7 +426,7 @@ fn walk(
     map: &HashMap<String, String>,
     top: u64,
     seen: &mut Seen,
-    held: &mut Vec<Version>,
+    held: &mut Vec<(String, Version)>,
 ) -> Result<(), String> {
     let machine = intake.config.machine_id;
     let fenced = !intake.config.deny_remotes.is_empty() || !intake.config.deny_paths.is_empty();
@@ -412,29 +455,44 @@ fn walk(
         if memories.is_empty() && unread.is_empty() && !answer.contains("Not_Found") {
             return Err("Recallium's answer has a layout this version does not know".into());
         }
-        seen.unread.extend(unread);
+        for (number, name) in unread {
+            last = last.max(number);
+            seen.unread.push(number);
+            seen.of(&name).unread += 1;
+        }
         for memory in memories {
             last = last.max(memory.number);
             seen.opened += 1;
-            *seen.projects.entry(memory.project.clone()).or_default() += 1;
             let refused = |file: &String| {
                 let path = Path::new(file);
                 path.is_absolute() && project::path_refused(path, &intake.config.deny_paths)
             };
             if memory.files.iter().any(refused) {
                 seen.refused_files += 1;
+                seen.of(&memory.project).fenced += 1;
                 continue;
             }
             let Some(project) = place_for(&memory.project, map, fenced) else {
+                let by_map = map.contains_key(&memory.project);
+                let count = seen.of(&memory.project);
+                *(if by_map {
+                    &mut count.other
+                } else {
+                    &mut count.fenced
+                }) += 1;
                 continue;
             };
+            let name = memory.project.clone();
             match version(memory, project, machine) {
-                Ok(version) => held.push(version),
-                Err(number) => seen.undated.push(number),
+                Ok(version) => held.push((name, version)),
+                Err(number) => {
+                    seen.undated.push(number);
+                    seen.of(&name).other += 1;
+                }
             }
         }
         if held.len() >= HANDFUL {
-            intake.take(std::mem::take(held))?;
+            seen.hand_in(intake, held)?;
         }
     }
     Ok(())
@@ -485,7 +543,7 @@ fn account(
     }
     for (numbers, why) in [
         (&seen.undated, "a date that cannot be read"),
-        (&seen.unread, "a layout this version does not know"),
+        (&seen.unread, "having no full content that can be read"),
     ] {
         if !numbers.is_empty() {
             let shown: Vec<String> = numbers.iter().take(20).map(|n| format!("#{n}")).collect();
@@ -501,6 +559,15 @@ fn account(
             ));
         }
     }
+    if !intake.waiting.is_empty() {
+        out.push(format!(
+            "{} record(s) wait for a translation in all: {} batch(es) of at most {}",
+            intake.waiting.len(),
+            translate::batches(&intake.waiting),
+            translate::USUAL
+        ));
+    }
+    out.push("   enter    wait  fenced no text   other  project".into());
     let fenced = !intake.config.deny_remotes.is_empty() || !intake.config.deny_paths.is_empty();
     let names: HashSet<&String> = listed.keys().chain(seen.projects.keys()).collect();
     let mut names: Vec<&String> = names.into_iter().collect();
@@ -514,8 +581,12 @@ fn account(
                      can say this is none of them"
                 .to_string(),
         };
-        let n = seen.projects.get(name).copied().unwrap_or(0);
-        out.push(format!("  {n:>6}  {name:<40} -> {to}"));
+        let none = Count::default();
+        let c = seen.projects.get(name).unwrap_or(&none);
+        out.push(format!(
+            "{:>8}{:>8}{:>8}{:>8}{:>8}  {name:<40} -> {to}",
+            c.enter, c.wait, c.fenced, c.unread, c.other
+        ));
     }
     out
 }
@@ -529,13 +600,21 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
+    /// Stands for the type of a memory printed without its full content.
+    const NO_TEXT: &str = "no text";
+
     /// A memory as the old program prints it, its text with a fence and a
     /// line like a heading in it.
     fn printed(n: usize, number: u64, project: &str, kind: &str, files: &str) -> String {
+        if kind == NO_TEXT {
+            return format!(
+                "### {n}. 📌 Memory #{number}\n**Project:** {project} | **Type:** debug | **Date:** 08/15/2026\n\n"
+            );
+        }
         format!(
             "### {n}. 📌 Memory #{number}\n**Project:** {project} | **Type:** {kind} | **Date:** 08/15/2026\n\
              **Related files:** {files}\n**Tags:** port, staging\n\n💡 **Summary:** Short.\n\n\
-             **Full Content:**\n```\n## Port of item {number}\n```\nport = 8443\n```\n### 9. 📌 Memory #1\nToken ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n```\n\n"
+             **Full Content:**\n```\n## Port of item {number} that the server listens on for the staging proxy\n```\nport = 8443\n```\n### 9. 📌 Memory #1\nToken ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n```\n\n"
         )
     }
 
@@ -668,7 +747,10 @@ mod tests {
         assert_eq!(kinds, ["bugfix", "discovery", "preference"]);
         assert_eq!(all[0].project, "github.com/acme/api");
         assert_eq!(all[2].project, USER_SCOPE);
-        assert_eq!(all[0].title, "Port of item 3");
+        assert_eq!(
+            all[0].title,
+            "Port of item 3 that the server listens on for the staging proxy"
+        );
         assert_eq!(all[0].place, "src/a.rs, src/b.rs");
         assert_eq!(all[0].keywords, ["port", "staging"]);
         assert_eq!(all[0].sources, ["recallium:3", "recallium-type:debug"]);
@@ -730,6 +812,54 @@ mod tests {
         assert_eq!(all.len(), 1, "{said}");
         assert_eq!(all[0].sources[0], "recallium:3");
         assert!(said.contains("LEFT OUT"), "{said}");
+    }
+
+    #[test]
+    fn a_dry_run_counts_each_project_and_what_becomes_of_it() {
+        let base = newfile::scratch("recallium-e");
+        let dir = space::init_in(&base, "personal").unwrap();
+        let config = dir.join("config");
+        let text = std::fs::read_to_string(&config).unwrap();
+        // Everything here is English, so in this space it all waits.
+        let text = text + "language = Russian\ndeny_remotes = github.com/corp/*\n";
+        std::fs::write(&config, text).unwrap();
+        let (port, _) = stub(
+            vec![
+                (3, "alpha", "debug", String::new()),
+                (4, "alpha", "debug", String::new()),
+                (5, "alpha", NO_TEXT, String::new()),
+                (6, "gamma", "debug", String::new()),
+                (7, "beta", "debug", String::new()),
+                (8, "delta", "debug", String::new()),
+            ],
+            usize::MAX,
+        );
+        let map = HashMap::from([
+            ("alpha".to_string(), "local/alpha".to_string()),
+            ("gamma".to_string(), "github.com/corp/api".to_string()),
+            ("delta".to_string(), LEAVE_OUT.to_string()),
+        ]);
+        let said = run(&dir, port, &map, true).unwrap();
+        let row = |name: &str| -> Vec<usize> {
+            let line = said
+                .iter()
+                .find(|l| l.contains(&format!("  {name} ")))
+                .unwrap();
+            line.split_whitespace()
+                .map_while(|w| w.parse().ok())
+                .collect()
+        };
+        assert_eq!(row("alpha"), [0, 2, 0, 1, 0], "{said:?}");
+        assert_eq!(row("gamma"), [0, 0, 1, 0, 0]);
+        assert_eq!(row("beta"), [0, 0, 1, 0, 0]);
+        assert_eq!(row("delta"), [0, 0, 0, 0, 1]);
+        let said = said.join("\n");
+        assert!(said.contains("2 record(s) wait for a translation in all: 1 batch(es)"));
+        assert!(
+            said.contains("no full content that can be read: #5"),
+            "{said}"
+        );
+        assert!(records(&dir).is_empty() && translate::load(&dir).unwrap().is_empty());
     }
 
     #[test]

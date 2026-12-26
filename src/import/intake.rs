@@ -41,6 +41,16 @@ pub struct Intake {
     _lock: Option<Lock>,
 }
 
+/// What becomes of one record handed in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Fate {
+    Enters,
+    Waits,
+    HereAlready,
+    Refused,
+    Ahead,
+}
+
 /// What became of the records handed in.
 #[derive(Debug, Default, PartialEq)]
 pub struct Taken {
@@ -100,13 +110,16 @@ impl Intake {
     }
 
     /// Takes the versions in, as this machine's and, unless they are the
-    /// person's own, as imported.
-    pub fn take(&mut self, versions: Vec<Version>) -> Result<(), String> {
+    /// person's own, as imported. Says of each, in their order, what becomes
+    /// of it.
+    pub fn take(&mut self, versions: Vec<Version>) -> Result<Vec<Fate>, String> {
         let latest = (time::now_secs() + sync::FUTURE_SECS) * 1000;
         let mut fresh = Vec::new();
+        let mut fates = Vec::with_capacity(versions.len());
         for version in versions {
-            if self.has(version.id) {
+            fates.push(if self.has(version.id) {
                 self.taken.here_already += 1;
+                Fate::HereAlready
             } else if self
                 .config
                 .deny_remotes
@@ -114,19 +127,23 @@ impl Intake {
                 .any(|p| project::matches(p, &version.project))
             {
                 self.taken.refused += 1;
+                Fate::Refused
             } else if version.hlc > latest {
                 self.taken.ahead += 1;
+                Fate::Ahead
             } else {
                 let version = self.clean(version);
                 if self.speaks(&version) {
                     self.known.insert(version.id);
                     fresh.push(version);
+                    Fate::Enters
                 } else {
                     self.taken.waiting += 1;
                     self.taken.waiting_chars += translate::prose_of(&version).chars().count();
                     self.waiting.insert((version.hlc, version.id), version);
+                    Fate::Waits
                 }
-            }
+            });
         }
         if !self.dry {
             for chunk in fresh.chunks(SEGMENT_VERSIONS) {
@@ -138,7 +155,7 @@ impl Intake {
                 .map_err(|e| format!("cannot write the waiting records: {e}"))?;
         }
         self.taken.entered += fresh.len();
-        Ok(())
+        Ok(fates)
     }
 
     /// Whether a record's prose is in the space's language. An exchange is what

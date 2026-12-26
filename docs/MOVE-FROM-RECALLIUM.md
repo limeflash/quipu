@@ -34,8 +34,15 @@ language will need a translation (step 5).
 quipu import recallium --space <space> --dry-run
 ```
 
-It reads everything and writes nothing. It says how many memories Recallium lists, how many would
-enter, how many are in another language and how much text that is, and where each project would go.
+It reads everything and writes nothing. It says how many memories Recallium lists, how much text is
+in another language and how many batches of translation that makes, and for each project:
+
+- `enter`: records that would come in;
+- `wait`: records in another language, which wait for a translation (step 5);
+- `fenced`: left out by the space's rules, or because the map does not name the project (step 3);
+- `no text`: Recallium did not give their full content; their numbers are listed;
+- `other`: left out by the map, or with a date that cannot be read;
+- where the project would go.
 
 ## 3. Ask about the projects
 
@@ -89,7 +96,7 @@ Records in another language than the space's did not enter. `quipu status` count
 none, go to step 6. If the language of the space is the wrong one, stop and settle that first.
 
 **Say the cost and wait for a yes.** The import said how many characters wait. All of it is read once
-and written once, by a model on the person's account. A rough guide, not a measurement: a token is
+and written once, by a model on the person's account; the dry run named the number of batches. A rough guide, not a measurement: a token is
 about four characters of English and two to three of most other languages, so 300,000 characters of
 Russian are some 100,000 to 150,000 tokens read and about 75,000 written. Tell the person the
 numbers for their case, which model would do it, and that it can be done in parts or not at all: what is not translated

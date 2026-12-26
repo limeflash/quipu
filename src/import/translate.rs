@@ -20,6 +20,8 @@ use crate::language::{self, Language, Parts};
 use crate::record::{MIN_ID_PREFIX, Version, id_hex};
 use crate::{newfile, space};
 
+/// Records in one batch, as the guide for agents asks for them.
+pub const USUAL: usize = 10;
 /// Records in one batch, when `--next` is given more.
 const MOST: usize = 50;
 /// A batch ends when it has this many characters, but never empty.
@@ -69,7 +71,7 @@ pub fn status_line(dir: &Path, space: &str) -> Option<String> {
         Ok(waiting) if waiting.is_empty() => None,
         Ok(waiting) => Some(format!(
             "import: {} record(s) are not in this space's language and wait for a translation: \
-             quipu import translate --space {space} --next 10",
+             quipu import translate --space {space} --next {USUAL}",
             waiting.len()
         )),
         Err(e) => Some(format!("import: the waiting records cannot be read: {e}")),
@@ -120,21 +122,43 @@ pub fn prose_of(v: &Version) -> String {
     fields(v).map(|(_, text)| text.as_str()).join("\n")
 }
 
+/// How many of these records make the first batch of at most `n`.
+fn first_batch<'a>(records: impl Iterator<Item = &'a Version>, n: usize) -> usize {
+    let mut size = 0;
+    records
+        .take(n.clamp(1, MOST))
+        .take_while(|v| {
+            let first = size == 0;
+            size += fields(v)
+                .map(|(_, text)| text.chars().count())
+                .iter()
+                .sum::<usize>();
+            first || size <= BATCH_CHARS
+        })
+        .count()
+}
+
+/// How many batches of the usual size all that waits would take.
+pub fn batches(waiting: &Waiting) -> usize {
+    let all: Vec<&Version> = waiting.values().collect();
+    let (mut done, mut count) = (0, 0);
+    while done < all.len() {
+        done += first_batch(all[done..].iter().copied(), USUAL).max(1);
+        count += 1;
+    }
+    count
+}
+
 fn batch(dir: &Path, n: usize) -> Result<String, String> {
     let config = space::read_config(dir).map_err(|e| e.to_string())?;
     let waiting = load(dir).map_err(|e| e.to_string())?;
-    let mut size = 0;
     let mut records = Vec::new();
-    for v in waiting.values().take(n.clamp(1, MOST)) {
+    for v in waiting.values().take(first_batch(waiting.values(), n)) {
         let mut record = vec![("id".to_string(), Value::Str(id_hex(v.id)))];
         for (name, text) in fields(v) {
             if !text.is_empty() {
                 record.push((name.to_string(), Value::Str(text.clone())));
-                size += text.chars().count();
             }
-        }
-        if size > BATCH_CHARS && !records.is_empty() {
-            break;
         }
         records.push(Value::Obj(record));
     }
@@ -437,6 +461,26 @@ mod tests {
                 .all(|v| v.what == FOREIGN && v.origin == "imported")
         );
         assert!(!batch(&dir, 10).unwrap().contains("--keep"));
+    }
+
+    #[test]
+    fn the_batches_foretold_are_the_ones_given() {
+        let long = "слово ".repeat(BATCH_CHARS / 10);
+        let mut waiting = Waiting::new();
+        for n in 1..=25u128 {
+            let v = record(n, "bugfix", "Порт", if n <= 3 { &long } else { FOREIGN });
+            waiting.insert((v.hlc, v.id), v);
+        }
+        // One long text a batch, the third with nine short ones, then ten each.
+        let foretold = batches(&waiting);
+        let mut given = 0;
+        while !waiting.is_empty() {
+            let n = first_batch(waiting.values(), USUAL);
+            waiting = waiting.into_iter().skip(n).collect();
+            given += 1;
+        }
+        assert_eq!((foretold, given), (5, 5));
+        assert_eq!(batches(&Waiting::new()), 0);
     }
 
     #[test]
