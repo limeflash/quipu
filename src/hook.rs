@@ -712,6 +712,44 @@ fn check(
     }
 }
 
+/// Judges a note the agent wrote as [`check`] judges an edit: by the files it
+/// names and by its text. One that names something refused closes the session.
+pub(crate) fn judge_note(
+    space_dir: &Path,
+    session: &str,
+    cwd: &Path,
+    files: &[String],
+    text: &str,
+    config: &space::Config,
+) -> State {
+    let event = capture::Event {
+        session: session.to_string(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        input: text.to_string(),
+        ..capture::Event::default()
+    };
+    let raw = capture::Raw {
+        cwd: event.cwd.clone(),
+        paths: files.to_vec(),
+        ..capture::Raw::default()
+    };
+    let (deny, paths) = (&config.deny_remotes, &config.deny_paths);
+    let (verdict, rule) = check(&event, &raw, deny, paths, space_dir, &Limits::HOOK);
+    match verdict {
+        // Clean, but another event of the session may still be being judged.
+        Verdict::Clean => session_state(space_dir, session, config),
+        Verdict::Refused => {
+            if let Some(rule) = rule {
+                tell(space_dir, session, &event.cwd, &rule, config);
+            }
+            State::Refused
+        }
+        Verdict::Unchecked => State::Unchecked {
+            at: crate::time::now_secs(),
+        },
+    }
+}
+
 /// Looks at every place the event names: where the session is, the file it
 /// touched, and each path in its command or arguments. The error is the rule
 /// that refuses one of them.

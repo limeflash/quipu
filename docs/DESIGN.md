@@ -86,7 +86,7 @@ A **record** is a sequence of immutable **versions**. The newest version by `(hl
 | `id` | 128-bit. Random for ordinary records. **Derived** (hash) for keyed ones: `(project, topic_key)`, `(session, project, "summary")`, `(project, "card")`, `("user", "card")` — so two machines writing the same topic converge on one record instead of two (engram.md §7.3 "topic_key across machines") |
 | `hlc`, `machine_id` | Hybrid logical clock (max of wall-clock ms and last seen + 1) and writer. The merge order (§6.3) |
 | `kind` | `decision, architecture, bugfix, feature, refactor, config, pattern, discovery, learning` (the fork's nine, `prompt.go:14-17`), plus `preference` (user scope), `summary`, `exchange` (§3.8), `card`, `alias`, `run` (consolidation log) |
-| `origin` | `captured` · `agent` · `imported` · `derived` |
+| `origin` | `captured` · `agent` (by hand) · `agent-note` (§10.1) · `imported` · `derived` |
 | `project`, `session` | ids; `project` may be `none` |
 | `title`, `what`, `why`, `where`, `learned` | The body. `summary` and `card` have their own shapes (§3.5, §8.2). In `where`, an absolute path inside the record's own repository (a worktree of it included) is written relative to the checkout's root at write time, so it names the same file on every machine and outlives the worktree; other paths stay as written (`project::relative_place`, 2026-12-20) |
 | `keywords` | 3–8 search aliases written by the model at write time (§3.2) |
@@ -639,9 +639,10 @@ The text of a failed call is cleaned before it is stored: the keys that call use
 
 ### 10.1 MCP (JSON-RPC over stdio, written here)
 
-`mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`. All read-only.
+`mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`. All read-only. One that writes, `mem_note`, is an experiment that is off.
 
-- **No write tool in v1 — decision.** **Source:** the owner's current setup deliberately exposes none; the fork removed `mem_save` and every record there is captured (engram.md §6.1). The data model keeps `origin=agent` (imports use it) and the redactor covers that door, so a write tool can be added as a measured experiment (engram.md §9.3 q3): does it raise recall, at what noise.
+- **A write tool is an experiment, off by default — decision.** With `writer = agent` in the space's config, and only then, the server also offers `mem_note` (`src/note.rs`): kind (`decision`, `bugfix`, `learning`, `failed_attempt`, the last kept as a `learning` with a keyword), title, what, why, files. **For it:** the working agent knows what it decided and why, and no second model has to be paid or reached. **Against it:** it writes only when it thinks of it, it judges its own work, and what it writes enters memory without the drain's checks. **Source:** the owner's setup and the fork expose no such tool; the fork removed `mem_save` (engram.md §6.1, §9.3 q3). To be measured before it becomes more: does it raise recall, and at what noise.
+- **What a note may be.** Its origin is `agent-note`, not `agent`, which is the word for a record written by hand and outranks captured ones. A note is always a new record: it replaces nothing and has no topic key. It cannot be filed as a record about the user (no such kind, never the user scope), and text that reads as an order to an agent (§7.1) is refused. It is redacted; a field over its limit is refused, not cut (title 120 characters, what 1,200, why 600, ten files); a session writes at most twelve and none twice. The hook does not look into calls of the memory's own tools, so the note itself is judged as the hook judges an edit, by its files and its text: naming a refused place closes the session. It is marked `external` when the session read outside text: in an event still waiting, in a record already made, or in a record the server showed it. An agent that does not name its session (all but Claude Code) is not offered the tool, because none of this could be checked.
 - **Rejected:** engram's 25-tool surface, save nudges, PreToolUse guards that block on failure (engram.md §6.1–6.2, §9.2.5).
 
 **Built (2026-11-23):** `quipu mcp` (`src/mcp.rs`) with `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`. Search defaults to the project of the directory the agent started in. A replaced record is marked out of date and its replacement is listed before it. Its instructions tell the agent which language the records are written in, as set for the space, so that it searches with words of that language. While it runs, the server drains the spool and tidies the index once a minute.
@@ -710,7 +711,7 @@ The owner asked for it: a session closed by accident (§1.2) stays closed until 
 | 2 | Storage written here, or system SQLite through `extern` | Written here | The second needs a DEPENDENCIES.md change and a Windows check (§4.1) |
 | 3 | The remote: an S3-compatible bucket (which one?) | R2 or any S3-compatible bucket you already have | It is your account and credentials (§6.1) |
 | 4 | Local files unencrypted, relying on FileVault / BitLocker | Yes | PLAN.md q10 says "encryption at rest"; this reads it as "in the cloud" (§7.4) |
-| 5 | No agent write tool in v1 | Yes | Keeps today's behaviour (§10.1) |
+| 5 | No agent write tool, but for the `writer = agent` experiment | Yes | Off by default, so today's behaviour stays (§10.1) |
 | 6 | Raw redacted events kept 14 days locally | Yes | Sensitive data on disk, in exchange for prompt A/B and provenance (§3.1) |
 | 7 | Work space: local-only, no model chain until you configure work-owned ones | Yes | Which work provider and remote, if any, is a work decision (§6.5) |
 | 8 | Eval corpus: which sessions, and that their redacted text goes to the judge models | Personal sessions only | Your data (§12.0) |

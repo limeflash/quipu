@@ -24,6 +24,7 @@ mod json;
 mod log;
 mod mcp;
 mod newfile;
+mod note;
 mod project;
 mod prompt;
 mod quality;
