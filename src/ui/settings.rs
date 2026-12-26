@@ -7,6 +7,7 @@
 
 use super::store::bad;
 use super::*;
+use crate::helper_commands::Mode;
 use crate::writer::Writer;
 use crate::{chain, worth};
 
@@ -78,6 +79,36 @@ fn writer_of(config: &space::Config) -> Value {
     ])
 }
 
+fn helper_commands_of(config: &space::Config) -> Value {
+    let mode = Mode::of(config);
+    let set = config.helper_commands.as_str();
+    let problem = if set.is_empty() || set == mode.as_str() {
+        Value::Null
+    } else {
+        crate::helper_commands::status_line(config).map_or(Value::Null, |why| s(&why))
+    };
+    obj(vec![
+        ("name", s(mode.as_str())),
+        (
+            "options",
+            Value::Arr(Mode::ALL.map(|m| s(m.as_str())).to_vec()),
+        ),
+        ("problem", problem),
+    ])
+}
+
+fn pace_of(config: &space::Config) -> Value {
+    let (minutes, problem) = match crate::pace::minutes(&config.pace) {
+        Ok(minutes) => (minutes, Value::Null),
+        Err(why) => (0, s(&why)),
+    };
+    obj(vec![
+        ("minutes", n(minutes as usize)),
+        ("max", n(crate::pace::MAX_MINUTES as usize)),
+        ("problem", problem),
+    ])
+}
+
 impl Server {
     /// `GET /api/settings`.
     pub(super) fn settings(&self) -> Answer {
@@ -101,6 +132,9 @@ impl Server {
             ("space", s(&self.space)),
             ("work", Value::Bool(is_work(&self.space))),
             ("writer", writer_of(&config)),
+            ("pace", pace_of(&config)),
+            ("helper_commands", helper_commands_of(&config)),
+            ("arrival", Value::Bool(config.arrival)),
             (
                 "language",
                 obj(vec![
@@ -228,6 +262,44 @@ impl Server {
         let line = (chars != DEFAULT).then(|| chars.to_string());
         space::set_line(&self.dir, "start_chars", line.as_deref())?;
         Ok(obj(vec![("ok", Value::Bool(true))]))
+    }
+
+    /// `POST /api/settings/helper-commands`: `name`. The default removes the
+    /// line.
+    pub(super) fn settings_helper_commands(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let name = body.str_at("name").unwrap_or("");
+        let mode = Mode::ALL
+            .into_iter()
+            .find(|m| m.as_str() == name)
+            .ok_or_else(|| bad("the commands of helpers are kept full, short or off"))?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let line = (mode != Mode::Full).then_some(name);
+        space::set_line(&self.dir, "helper_commands", line)?;
+        Ok(obj(vec![("ok", Value::Bool(true)), ("name", s(name))]))
+    }
+
+    /// `POST /api/settings/arrival`: `on`. Off removes the line.
+    pub(super) fn settings_arrival(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let Some(&Value::Bool(on)) = body.get("on") else {
+            return Err(bad("on is true or false"));
+        };
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        space::set_line(&self.dir, "arrival", on.then_some("on"))?;
+        Ok(obj(vec![("ok", Value::Bool(true))]))
+    }
+
+    /// `GET /api/import/waiting`: the imported records that wait for a
+    /// translation, as a count, and the command that hands them out.
+    pub(super) fn import_waiting(&self) -> Answer {
+        use crate::import::translate;
+        let config = space::read_config(&self.dir)?;
+        Ok(obj(vec![
+            ("count", n(translate::load(&self.dir)?.len())),
+            ("language", s(config.language())),
+            ("command", s(&translate::command(&self.space))),
+        ]))
     }
 
     /// `POST /api/settings/second-opinion`: `on`, and when on `service`,
@@ -509,6 +581,58 @@ mod tests {
         assert_eq!(named(), "exchanges");
         assert_eq!(post(&server, path, ",\"name\":\"model\"").0, 200);
         assert_eq!(space::read_config(&server.dir).unwrap().writer, "");
+    }
+
+    #[test]
+    fn the_commands_of_helpers_and_the_arrival_are_chosen_and_the_defaults_leave_no_line() {
+        let server = server("ui-helpers", "personal");
+        let now = || {
+            let (_, info) = ask(&server, "GET", "/api/settings", "");
+            let helpers = info.get("helper_commands").unwrap();
+            let name = helpers.str_at("name").unwrap().to_string();
+            (name, info.get("arrival") == Some(&Value::Bool(true)))
+        };
+        assert_eq!(now(), ("full".to_string(), false));
+        let (helpers, arrival) = ("/api/settings/helper-commands", "/api/settings/arrival");
+        assert_eq!(post(&server, helpers, ",\"name\":\"short\"").0, 200);
+        assert_eq!(post(&server, arrival, ",\"on\":true").0, 200);
+        assert_eq!(now(), ("short".to_string(), true));
+        assert_eq!(post(&server, helpers, ",\"name\":\"some\"").0, 400);
+        assert_eq!(post(&server, arrival, ",\"on\":\"yes\"").0, 400);
+        assert_eq!(ask(&server, "POST", arrival, "{\"on\":false}").0, 403);
+        assert_eq!(now(), ("short".to_string(), true));
+        assert_eq!(post(&server, helpers, ",\"name\":\"full\"").0, 200);
+        assert_eq!(post(&server, arrival, ",\"on\":false").0, 200);
+        let config = space::read_config(&server.dir).unwrap();
+        assert_eq!(
+            (config.helper_commands.as_str(), config.arrival),
+            ("", false)
+        );
+    }
+
+    #[test]
+    fn imported_records_that_wait_are_counted_and_a_damaged_file_is_said() {
+        let server = server("ui-waiting", "personal");
+        let count = |answer: &Value| answer.num_at("count");
+        let (status, answer) = ask(&server, "GET", "/api/import/waiting", "");
+        assert_eq!((status, count(&answer)), (200, Some(0)));
+        std::fs::create_dir_all(server.dir.join("state")).unwrap();
+        let mut waiting = crate::import::translate::load(&server.dir).unwrap();
+        let record = record::Version {
+            id: 7,
+            hlc: 9,
+            title: "un título".into(),
+            ..record::Version::default()
+        };
+        waiting.insert((record.hlc, record.id), record);
+        crate::import::translate::store(&server.dir, &waiting).unwrap();
+        let (_, answer) = ask(&server, "GET", "/api/import/waiting", "");
+        assert_eq!(count(&answer), Some(1));
+        let command = answer.str_at("command").unwrap();
+        assert!(command.starts_with("quipu import translate --space personal"));
+        let file = server.dir.join("state/import-waiting.jsonl");
+        std::fs::write(file, "no record\n").unwrap();
+        assert_eq!(ask(&server, "GET", "/api/import/waiting", "").0, 500);
     }
 
     #[test]

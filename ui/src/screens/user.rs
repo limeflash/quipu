@@ -10,7 +10,7 @@ use leptos::prelude::*;
 #[component]
 pub fn User() -> impl IntoView {
     let data = LocalResource::new(move || async move { api::get::<api::User>("/api/user").await });
-    view! { <section class="card" style="flex: 1; align-self: flex-start; min-width: 0; padding: 20px 8px 8px; display: flex; flex-direction: column; gap: 4px">
+    view! { <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px"><crate::screens::permissions::Permissions changed=Callback::new(move |()| data.refetch())/><section class="card" style="min-width: 0; padding: 20px 8px 8px; display: flex; flex-direction: column; gap: 4px">
         <div style="display: flex; align-items: baseline; gap: 10px; padding: 0 12px 8px"><h1 style="margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em">{tr("About you")}</h1><span class="t2">{tr("Agents get these in every project. Rules come first")}</span></div>
         {move || data.get().map(|result| match result {
             Err(failure) => view! { <Failed failure=failure/> }.into_any(),
@@ -27,5 +27,5 @@ pub fn User() -> impl IntoView {
                 })
             }).collect_view().into_any(),
         })}
-    </section> }
+    </section></div> }
 }

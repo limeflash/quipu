@@ -15,7 +15,7 @@ pub const HOUR: u64 = 3600;
 pub const DAY: u64 = 24 * HOUR;
 /// When the last round that asked a model began, in Unix seconds.
 const ROUND_FILE: &str = "state/pace";
-const MAX_MINUTES: u64 = 1440;
+pub const MAX_MINUTES: u64 = 1440;
 /// Work that is older than this while a limit holds the queue shows that
 /// more comes in than goes out. A session that never ended waits a day.
 const BEHIND: u64 = DAY + HOUR;

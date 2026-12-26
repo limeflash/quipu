@@ -125,14 +125,9 @@ pub const TABLE: &[(&str, &str)] = &[
         "Сессии захватываются, но не превращаются в записи",
     ),
     (" · tried again at {time}", " · повторная попытка в {time}"),
-    ("[ LAST 24 HOURS ]", "[ ЗА ПОСЛЕДНИЕ 24 ЧАСА ]"),
     (
         "{n} record|{n} records",
         "{n} запись|{n} записи|{n} записей",
-    ),
-    (
-        "from {calls} calls, {input} tokens in, {output} out",
-        "вызовов: {calls}, токенов на входе: {input}, на выходе: {output}",
     ),
     (
         "{n} failed round|{n} failed rounds",

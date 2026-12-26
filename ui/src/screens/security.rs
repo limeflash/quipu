@@ -172,10 +172,7 @@ impl Page {
             }
         });
         self.ask();
-        leptos::task::spawn_local(async move {
-            let answer = api::get::<api::Status>("/api/status").await;
-            self.status.set(Some(answer));
-        });
+        crate::app::ask_status(self.status);
     }
 }
 
