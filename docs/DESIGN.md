@@ -765,6 +765,8 @@ The text of a failed call is cleaned before it is stored: the keys that call use
 
 An install that lacks one of these hooks is shown as partly installed, one made before `PostToolUseFailure` was added included; `quipu install` completes it.
 
+Quipu's part of Codex's `config.toml` and of Vibe's `hooks.toml` stands between two marker comments. Codex does not know them and writes its own tables between them: the trust in each hook, the trusted folders. So an install and a removal take out only the tables that are Quipu's, by their names and the commands they run; every other one stays, below the new block.
+
 No hook ever returns a blocking decision, and a failing hook exits 0 silently (C1; lessons.md: 77 rejected prompts).
 
 ### 10.4 Claude Desktop mod

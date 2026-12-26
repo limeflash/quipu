@@ -849,9 +849,9 @@ fn vibe_blocks(binary: &Path, space: &str) -> Result<(String, String), String> {
     Ok((hooks, mcp))
 }
 
-/// The `[[mcp_servers]]` table named `quipu` in Vibe's `config.toml`: from
-/// its header to the next header at the start of a line, or the end.
-fn vibe_server_span(config: &str) -> Option<(usize, usize)> {
+/// The tables of a TOML text, each from its header to the next header at the
+/// start of a line, or the end.
+fn toml_tables(config: &str) -> Vec<(usize, usize)> {
     // A header is a line that opens with `[` outside a value: a multi-line
     // array's `[` lines are not, so the depth of open brackets is followed.
     let mut heads = Vec::new();
@@ -868,13 +868,37 @@ fn vibe_server_span(config: &str) -> Option<(usize, usize)> {
         at += line.len();
     }
     heads.push(config.len());
-    heads.windows(2).map(|w| (w[0], w[1])).find(|&(a, b)| {
+    heads.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
+/// The header line of a table, without its comment.
+fn toml_head(table: &str) -> String {
+    toml_code(table.lines().next().unwrap_or(""))
+        .trim()
+        .to_string()
+}
+
+/// The text of a table's string key, without its quotes.
+fn toml_text(table: &str, key: &str) -> Option<String> {
+    table.lines().skip(1).find_map(|line| {
+        let code = toml_code(line);
+        let (k, v) = code.split_once('=')?;
+        let v = v.trim();
+        let quote = v.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let inner = v.strip_prefix(quote)?.strip_suffix(quote)?;
+        (k.trim() == key).then(|| match quote {
+            '"' => inner.replace("\\\"", "\"").replace("\\\\", "\\"),
+            _ => inner.to_string(),
+        })
+    })
+}
+
+/// The `[[mcp_servers]]` table named `quipu` in Vibe's `config.toml`.
+fn vibe_server_span(config: &str) -> Option<(usize, usize)> {
+    toml_tables(config).into_iter().find(|&(a, b)| {
         let table = &config[a..b];
-        toml_code(table.lines().next().unwrap_or("")).trim() == "[[mcp_servers]]"
-            && table.lines().any(|l| {
-                matches!(toml_code(l).split_once('='), Some((k, v))
-                    if k.trim() == "name" && matches!(v.trim(), "\"quipu\"" | "'quipu'"))
-            })
+        toml_head(table) == "[[mcp_servers]]"
+            && toml_text(table, "name").as_deref() == Some("quipu")
     })
 }
 
@@ -933,8 +957,78 @@ fn codex_span(text: &str) -> Option<(usize, usize)> {
     (from < to).then_some((from, to))
 }
 
+/// What stands between the markers and is not Quipu's: lines above the first
+/// table, and tables. Codex writes its own settings there (the trust in the
+/// hooks, the trusted folders), since to it the end marker is only a comment
+/// at the end of the file. `leaving` also gives up what is set for Quipu's
+/// server, which means nothing without the server.
+fn not_ours(block: &str, leaving: bool) -> (String, String) {
+    let tables = toml_tables(block);
+    let top = block[..tables.first().map_or(block.len(), |t| t.0)]
+        .split_inclusive('\n')
+        .filter(|l| !toml_code(l).trim().is_empty())
+        .collect();
+    let tables: Vec<&str> = tables.into_iter().map(|(a, b)| &block[a..b]).collect();
+    let our_hook = |table: &&str| {
+        // By what it runs, not by the program's name, which may be another
+        // one (a renamed copy).
+        toml_text(table, "command").is_some_and(|c| {
+            [
+                " hook codex --space ",
+                " remind codex --space ",
+                " context --space ",
+            ]
+            .iter()
+            .any(|run| c.contains(run))
+        })
+    };
+    let mut kept: Vec<&str> = Vec::new();
+    let mut at = 0;
+    while at < tables.len() {
+        let table = tables[at];
+        let head = toml_head(table);
+        at += 1;
+        // Codex: an event's entry, and its hooks in the tables after it.
+        if let Some(event) = head
+            .strip_prefix("[[hooks.")
+            .and_then(|h| h.strip_suffix("]]"))
+            .filter(|e| !e.contains('.'))
+        {
+            let inner = format!("[[hooks.{event}.hooks]]");
+            let count = tables[at..]
+                .iter()
+                .take_while(|t| toml_head(t) == inner)
+                .count();
+            let hooks = &tables[at..at + count];
+            at += count;
+            if hooks.is_empty() || !hooks.iter().all(our_hook) {
+                kept.push(table);
+                kept.extend(hooks.iter().filter(|h| !our_hook(h)));
+            }
+            continue;
+        }
+        let ours = head == "[mcp_servers.quipu]"
+            || leaving && head.starts_with("[mcp_servers.quipu.")
+            || head == "[[hooks]]"
+                && toml_text(table, "name").is_some_and(|n| n.starts_with("quipu-"));
+        if !ours {
+            kept.push(table);
+        }
+    }
+    // A comment above a table is read as the end of the table before it.
+    let text: String = kept
+        .concat()
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with("# synchronous: ") && l.trim_end() != CODEX_END)
+        .collect();
+    let text = text.trim_end();
+    let end = if text.is_empty() { "" } else { "\n" };
+    (top, format!("{text}{end}"))
+}
+
 /// `config` with Quipu's marked block put in, in place of the old one or at
-/// the end. `foreign` is a line that must not be outside the block (Quipu's
+/// the end. What others wrote into the old one goes below the new one.
+/// `foreign` is a line that must not be outside the block (Quipu's
 /// server added by the agent's own command).
 fn with_block(path: &Path, config: &str, block: &str, foreign: &str) -> Result<String, String> {
     whole_markers(path, config, CODEX_BEGIN, CODEX_END)?;
@@ -955,7 +1049,13 @@ fn with_block(path: &Path, config: &str, block: &str, foreign: &str) -> Result<S
             } else {
                 to
             };
-            format!("{}{block}{}", &config[..from], &config[to..])
+            let (top, tables) = not_ours(&config[from..to], false);
+            let gap = if tables.is_empty() { "" } else { "\n" };
+            format!(
+                "{}{top}{block}{gap}{tables}{}",
+                &config[..from],
+                &config[to..]
+            )
         }
         None => {
             let mut out = config.to_string();
@@ -970,7 +1070,8 @@ fn with_block(path: &Path, config: &str, block: &str, foreign: &str) -> Result<S
     })
 }
 
-/// `config` without Quipu's marked block, or `None` when it has none.
+/// `config` without Quipu's marked block, or `None` when it has none. What
+/// others wrote into the block stays.
 fn without_block(config: &str) -> Option<String> {
     let (from, to) = codex_span(config)?;
     let to = if config[to..].starts_with('\n') {
@@ -978,12 +1079,14 @@ fn without_block(config: &str) -> Option<String> {
     } else {
         to
     };
-    let from = if config[..from].ends_with("\n\n") {
+    let (top, tables) = not_ours(&config[from..to], true);
+    let kept = top + &tables;
+    let from = if kept.is_empty() && config[..from].ends_with("\n\n") {
         from - 1
     } else {
         from
     };
-    Some(format!("{}{}", &config[..from], &config[to..]))
+    Some(format!("{}{kept}{}", &config[..from], &config[to..]))
 }
 
 // ---- Antigravity ----
@@ -1989,6 +2092,85 @@ command = \"true\"
         assert_eq!(fs::read_to_string(roots.codex_md()).unwrap(), "Be brief.\n");
         assert!(!standing("codex", &roots).any());
         assert!(codex_spaces(&roots).is_empty());
+    }
+
+    #[test]
+    fn what_codex_wrote_into_the_block_survives_an_install_and_a_removal() {
+        let (roots, backups) = home("agents-codex-inside");
+        fs::create_dir_all(roots.home.join(".codex")).unwrap();
+        fs::write(roots.codex_config(), "model = \"x\"\n").unwrap();
+        let old = Path::new("/opt/old/quipu");
+        let bin = Path::new("/opt/new/quipu");
+        install("codex", &roots, old, "personal", &backups).unwrap();
+        // Codex puts its tables before the server, the last one of the file.
+        let theirs = "[hooks.state]\n\n\
+            [hooks.state.'/Users/me/.codex/config.toml:stop:0:0']\ntrusted_hash = \"sha256:12\"\n\n\
+            [tui]\nlist = [\n  [1, 2],\n]\n\n[projects.'/Users/me/[acme]']\ntrust_level = \"trusted\"\n\n\
+            [[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = 'say done'\n";
+        let tool = "[mcp_servers.quipu.tools.mem_search]\napproval_mode = \"approve\"\n";
+        let text = fs::read_to_string(roots.codex_config()).unwrap();
+        let text = text
+            .replace(
+                "[mcp_servers.quipu]\n",
+                &format!("{theirs}\n[mcp_servers.quipu]\n"),
+            )
+            .replace(CODEX_END, &format!("\n{tool}{CODEX_END}"));
+        fs::write(roots.codex_config(), &text).unwrap();
+
+        install("codex", &roots, bin, "personal", &backups).unwrap();
+        let once = fs::read_to_string(roots.codex_config()).unwrap();
+        assert!(once.contains(theirs) && once.contains(tool), "{once}");
+        assert!(!once.contains("/opt/old/"), "{once}");
+        for ours in ["[mcp_servers.quipu]\n", " remind codex ", CODEX_BEGIN] {
+            assert_eq!(once.matches(ours).count(), 1, "{ours}: {once}");
+        }
+        assert_eq!(once.matches(" hook codex ").count(), 3, "{once}");
+        assert!(standing("codex", &roots).installed());
+        install("codex", &roots, bin, "personal", &backups).unwrap();
+        assert_eq!(fs::read_to_string(roots.codex_config()).unwrap(), once);
+
+        // Taken out of the file as Codex left it, and of the repaired one.
+        for file in [&text, &once] {
+            fs::write(roots.codex_config(), file).unwrap();
+            uninstall("codex", &roots, &backups).unwrap();
+            let left = fs::read_to_string(roots.codex_config()).unwrap();
+            assert!(left.starts_with("model = \"x\"\n"), "{left}");
+            assert!(left.contains(theirs), "{left}");
+            assert!(
+                !left.contains("/opt/") && !left.contains(CODEX_BEGIN),
+                "{left}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_block_is_taken_apart_by_whose_tables_they_are() {
+        let block = codex_block("/opt/q/quipu", "personal").unwrap();
+        assert_eq!(not_ours(&block, false), (String::new(), String::new()));
+        let renamed = codex_block("/opt/q/quipu-0.4", "personal").unwrap();
+        assert_eq!(not_ours(&renamed, true), (String::new(), String::new()));
+        // A hook of the person beside ours in one entry: the entry stays.
+        let mixed = block.replace(
+            "[[hooks.SessionStart]]",
+            "[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"say \\\"done\\\"\"\n\n[[hooks.SessionStart]]",
+        );
+        let (top, tables) = not_ours(&mixed, false);
+        assert_eq!(top, "");
+        assert_eq!(
+            tables,
+            "[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"say \\\"done\\\"\"\n"
+        );
+        // A key above the first table belongs to what is above the block.
+        let above = block.replace(
+            "[[hooks.PostToolUse]]",
+            "model = \"x\"\n[[hooks.PostToolUse]]",
+        );
+        assert_eq!(not_ours(&above, false).0, "model = \"x\"\n");
+        // Vibe's hooks go by their names.
+        let (hooks, _) = vibe_blocks(Path::new("/opt/q/quipu"), "personal").unwrap();
+        let own = "[[hooks]]\nname = \"lint\"\ntype = \"post_tool\"\ncommand = 'lint'\n";
+        let with = hooks.replace(CODEX_END, &format!("{own}{CODEX_END}"));
+        assert_eq!(not_ours(&with, true), (String::new(), own.to_string()));
     }
 
     #[test]
