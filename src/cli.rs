@@ -189,7 +189,11 @@ pub fn search(args: &[String]) -> i32 {
         },
         now_ms: time::now_ms(),
     };
-    let hits = match store.ask(|store| store.search(&query)) {
+    let allowed = match crate::allowed::Allowed::here(&dir) {
+        Ok(allowed) => allowed,
+        Err(why) => return fail(&why),
+    };
+    let hits = match store.ask(|store| allowed.search(store, &query)) {
         Ok(hits) => hits,
         Err(e) => return fail(&format!("cannot search: {e}")),
     };
@@ -276,7 +280,11 @@ pub fn get(args: &[String]) -> i32 {
     };
     // Housekeeping is best effort: the index is correct without it.
     let _ = store.maintain();
-    let r = match store.ask(|store| store.by_prefix(wanted)) {
+    let allowed = match crate::allowed::Allowed::here(&dir) {
+        Ok(allowed) => allowed,
+        Err(why) => return fail(&why),
+    };
+    let r = match store.ask(|store| allowed.by_prefix(store, wanted)) {
         Ok(Some(r)) => r,
         Ok(None) => return fail(&format!("no single record matches {wanted:?}")),
         Err(e) => return fail(&format!("cannot read the record: {e}")),

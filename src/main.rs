@@ -3,6 +3,7 @@
 mod access;
 mod agent_eval;
 mod agents;
+mod allowed;
 mod attacks;
 mod bucket;
 mod capture;

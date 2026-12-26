@@ -18,6 +18,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::allowed::Allowed;
 use crate::index::Index;
 use crate::json::{self, Value};
 use crate::project;
@@ -193,26 +194,6 @@ fn line_of(r: &Version) -> String {
     )
 }
 
-/// The search without records of projects the space refuses. They take no
-/// place: when some were found, more is asked for.
-fn allowed_hits(
-    index: &Index,
-    query: &Query,
-    refused: &[String],
-) -> std::io::Result<Vec<crate::index::Hit>> {
-    let mut limit = query.limit;
-    loop {
-        let mut hits = index.search(&Query { limit, ..*query })?;
-        let all = hits.len() < limit;
-        hits.retain(|h| !project::remote_refused(&h.record.project, refused));
-        if all || hits.len() >= query.limit {
-            hits.truncate(query.limit);
-            return Ok(hits);
-        }
-        limit *= 4;
-    }
-}
-
 impl Server {
     fn open(&self) -> Result<Index, String> {
         Index::open(&self.space_dir).map_err(|e| format!("the memory cannot be read: {e}"))
@@ -237,10 +218,10 @@ impl Server {
                 .clamp(1, MAX_LIMIT),
             now_ms: time::now_secs() * 1000,
         };
-        let refused = self.refused_remotes()?;
+        let allowed = self.allowed()?;
         let mut index = self.open()?;
         let hits = index
-            .ask(|index| allowed_hits(index, &query, &refused))
+            .ask(|index| allowed.search(index, &query))
             .map_err(|e| format!("search failed: {e}"))?;
         let scope = project
             .as_deref()
@@ -289,23 +270,17 @@ impl Server {
         }
     }
 
-    /// The rules on remotes, asked at every call: a record may be older than
-    /// the rule that refuses its project.
-    fn refused_remotes(&self) -> Result<Vec<String>, String> {
-        match space::read_config(&self.space_dir) {
-            Ok(config) => Ok(config.deny_remotes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(format!("the space's config cannot be read: {e}")),
-        }
+    /// Asked at every call: the rules can change while the server runs.
+    fn allowed(&self) -> Result<Allowed, String> {
+        Allowed::read(&self.space_dir, self.project.as_deref())
     }
 
     fn record(&self, index: &mut Index, args: &Value) -> Result<Version, String> {
         let id = arg_str(args, "id").ok_or("id is required")?;
-        let refused = self.refused_remotes()?;
+        let allowed = self.allowed()?;
         index
-            .ask(|index| index.by_prefix(id))
+            .ask(|index| allowed.by_prefix(index, id))
             .map_err(|e| format!("the record cannot be read: {e}"))?
-            .filter(|r| !project::remote_refused(&r.project, &refused))
             .ok_or_else(|| {
                 format!(
                     "no single record matches \"{id}\" (give at least {} characters of its id)",
@@ -344,14 +319,14 @@ impl Server {
             ));
         }
         let every_project = arg_bool(args, "all_projects");
-        let refused = self.refused_remotes()?;
+        let allowed = self.allowed()?;
         let mut elsewhere = 0;
         let all: Vec<Version> = index
             .ask(|index| index.by_session(&focus.session))
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|r| !r.deleted && r.kind != SUMMARY)
-            .filter(|r| !project::remote_refused(&r.project, &refused))
+            .filter(|r| allowed.project(&r.project))
             .filter(|r| {
                 let keep = every_project || r.project == focus.project;
                 elsewhere += usize::from(!keep);
@@ -384,12 +359,12 @@ impl Server {
     }
 
     fn projects(&self) -> Result<String, String> {
-        let refused = self.refused_remotes()?;
+        let allowed = self.allowed()?;
         let mut projects = self
             .open()?
             .ask(|index| index.projects())
             .map_err(|e| e.to_string())?;
-        projects.retain(|(key, _)| !project::remote_refused(key, &refused));
+        projects.retain(|(key, _)| allowed.project(key));
         if projects.is_empty() {
             return Ok("The memory has no records yet.".to_string());
         }
