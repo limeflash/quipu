@@ -170,7 +170,8 @@ pub fn write(desk: &Desk, args: &Value) -> Result<String, String> {
 
     // Before the index is opened: an event leaves the spool only after its
     // record is written, so it is met in one place or the other.
-    let mut external = desk.read_external || drain::waiting_outside(desk.space_dir, desk.session);
+    let mut external =
+        desk.read_external || drain::waiting::waiting_outside(desk.space_dir, desk.session);
     let mut index =
         Index::open(desk.space_dir).map_err(|e| format!("the memory cannot be read: {e}"))?;
     let earlier = index

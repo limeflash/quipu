@@ -236,7 +236,7 @@ Decided by the owner, when asked how Quipu should meet a benchmark made of perso
 
 ### 3.6 Built and tried on a real session (2026-11-23)
 
-`src/drain.rs`, `src/chain.rs`, `src/prompt.rs`; commands `quipu drain [--dry-run]`, `quipu probe`, `quipu status`.
+`src/drain.rs` (one round) with `src/drain/`, `src/chain.rs`, `src/prompt.rs`; commands `quipu drain [--dry-run]`, `quipu probe`, `quipu status`.
 
 - **A real session through the whole path** (this project's own transcript, frozen, fed through the hook into a throwaway space; backend Codex `gpt-6.1-terra` at low effort): 82 payloads → 66 spooled events → 5 model calls → 17 record versions written (20 in a dry run of the same input; three merged through the ladder of §3.4 once earlier chunks were visible). 14–20 s per call. All 66 events moved to the archive; the spool was empty; search found the records.
 - **Cross-language recall works once the prompt insists.** The first prompt asked for the user's words "if the user wrote in another language" and got English keywords only: a Russian query found nothing. With the rule made a requirement (at least two keywords in the user's language), a one-call test with a Russian request produced `"хук тормозит"`, `"сброс на диск"` beside the English ones, and the Russian query found the English record. One test, one model: to be confirmed on the recall set (§12.1, cross-language category).

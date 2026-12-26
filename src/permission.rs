@@ -207,7 +207,7 @@ fn known(
             let had = actions(&text(old));
             wanted.iter().all(|a| had.contains(a)) && wanted.is_empty() == had.is_empty()
         };
-        crate::drain::same_fact(&text(old), &new)
+        crate::drain::merge::same_fact(&text(old), &new)
             || (!key.is_empty() && old.topic_key == key && no_more())
     };
     let here = |r: &Version| [project, USER_SCOPE].contains(&r.project.as_str());

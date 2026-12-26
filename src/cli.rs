@@ -384,7 +384,7 @@ pub fn drain(args: &[String]) -> i32 {
         Err(code) => return code,
     };
     if args.has("retry-parked") {
-        match crate::drain::unpark(&dir) {
+        match crate::drain::waiting::unpark(&dir) {
             Ok(count) => println!("{count} parked session(s) put back in the queue"),
             Err(e) => return fail(&format!("cannot read the parked sessions: {e}")),
         }

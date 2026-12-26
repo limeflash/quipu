@@ -1691,7 +1691,7 @@ pub fn start_detached(space_dir: &Path, space_name: &str) {
     let syncs = space::read_config(space_dir).is_ok_and(|c| !c.sync.is_empty())
         && space_dir.join(KEY_FILE).exists();
     if syncs {
-        drain::start_own_command("sync", space_name);
+        drain::process::start_own_command("sync", space_name);
     }
 }
 

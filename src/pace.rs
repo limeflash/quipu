@@ -133,7 +133,7 @@ impl Pace {
 pub fn start_now(space_dir: &Path, name: &str) {
     let paced = space::read_config(space_dir).is_ok_and(|c| minutes(&c.pace).unwrap_or(0) > 0);
     if paced {
-        crate::drain::start_own_command("drain", name);
+        crate::drain::process::start_own_command("drain", name);
     }
 }
 

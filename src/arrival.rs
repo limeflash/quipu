@@ -101,7 +101,7 @@ fn answer(
     let name = payload
         .str_at("hook_event_name")
         .filter(|n| n.starts_with("PostToolUse"))?;
-    let at = drain::repo_dir(event);
+    let at = drain::events::repo_dir(event);
     let key = project::key_for(&at).project(config.machine_id);
     if key.is_empty() || key == home {
         return None;

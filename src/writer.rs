@@ -6,7 +6,8 @@ use std::path::Path;
 
 use crate::capture::{Event, Kind};
 use crate::chain::{Call, Chain, Got};
-use crate::drain::{MIN_EXCHANGE, Options};
+use crate::drain::Options;
+use crate::drain::exchanges::MIN_EXCHANGE;
 use crate::index::Index;
 use crate::record::{Version, id_hex};
 use crate::{clean, keywords, log, redact};

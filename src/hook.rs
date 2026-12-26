@@ -69,7 +69,7 @@ impl Unjudged {
             &mark,
             &at,
         ];
-        let child = crate::drain::own_command(&args)
+        let child = crate::drain::process::own_command(&args)
             .and_then(|mut command| command.stdin(std::process::Stdio::piped()).spawn().ok());
         if let Some(mut pipe) = child.and_then(|child| child.stdin) {
             let _ = pipe.write_all(&self.payload);

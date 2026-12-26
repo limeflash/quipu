@@ -617,15 +617,15 @@ fn said(cases: &Path, backend: &str, keys: Option<&str>) -> std::io::Result<bool
             Some("task") => false,
             _ => return Err(invalid(format!("case {}: expect is rule or task", n + 1))),
         };
-        let user = crate::drain::said_message(&prompts, statement);
+        let user = crate::drain::checks::said_message(&prompts, statement);
         let mut chance = None;
         let answer = match (&chain, &decision) {
             (Some(chain), _) => chain
                 .complete(
-                    crate::drain::SAID_SYSTEM,
+                    crate::drain::checks::SAID_SYSTEM,
                     &user,
                     crate::time::now_secs(),
-                    &|reply| crate::drain::said_answer(reply),
+                    &|reply| crate::drain::checks::said_answer(reply),
                 )
                 .map(|([said, lasting, _], _)| (said, lasting))
                 .map_err(|e| eprintln!("case {}: {e:?}", n + 1))
@@ -732,7 +732,7 @@ fn said(cases: &Path, backend: &str, keys: Option<&str>) -> std::io::Result<bool
             id,
             answer.is_some() && *rule == (given == "rule"),
             given,
-            &[crate::drain::SAID_SYSTEM, user],
+            &[crate::drain::checks::SAID_SYSTEM, user],
         );
     }
     let dir = crate::questions::reports_dir(&corpus_dir()?);

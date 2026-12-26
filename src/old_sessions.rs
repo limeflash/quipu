@@ -12,9 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::capture;
 use crate::cli::{Args, fail, open_space};
-use crate::drain::{
-    EVENT_RETENTION_DAYS, EVENTS_DIR, Lock, MAX_BATCH_CHARS, PARKED_DIR, captured_at,
-};
+use crate::drain::events::captured_at;
+use crate::drain::session::MAX_BATCH_CHARS;
+use crate::drain::{EVENT_RETENTION_DAYS, EVENTS_DIR, Lock, PARKED_DIR};
 use crate::index::Index;
 use crate::{
     agents, coverage, freeze, helper_commands, hook, log, newfile, project, record, space, spool,
