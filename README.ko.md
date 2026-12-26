@@ -26,7 +26,7 @@
 
 <p align="center">
   <picture>
-    <img src="docs/screenshots/overview.webp" width="960" alt="Quipu 로컬 웹 인터페이스의 개요 페이지: 프로젝트별 기록을 점 지도로 보여 주고, 모델, 동기화, 최근 세션이 표시됩니다">
+    <img src="docs/screenshots/overview.webp" width="960" alt="Quipu 로컬 웹 인터페이스의 개요 페이지: 답을 기다리는 권한 두 건, 프로젝트별 기록의 점 지도, 이번 주에 에이전트가 메모리를 사용한 빈도">
   </picture>
 </p>
 
@@ -98,26 +98,73 @@
 
 ### 에이전트마다 클릭 한 번
 
-`quipu ui`는 메모리를 읽고 관리하는 로컬 페이지를 엽니다. 설정에서 Claude Code, Codex, OpenCode, Mistral Vibe 중 원하는 에이전트의 설치를 누르면 훅, MCP 서버, 에이전트 지침의 문단 하나가 추가되며, 기존 내용은 백업됩니다.
+`quipu ui`는 메모리를 읽고 관리하는 로컬 페이지를 엽니다. 설정에서 Claude Code, Codex, OpenCode, Mistral Vibe, Google Antigravity 중 원하는 에이전트의 설치를 누르면 훅, MCP 서버, 에이전트 지침의 문단 하나가 추가되며, 기존 내용은 백업됩니다.
 
 [소스 →](src/agents.rs)
 
 </td>
 <td width="50%">
-<picture><img src="docs/screenshots/settings.webp" width="100%" alt="설정의 에이전트 섹션: Claude Code, Codex, OpenCode, Mistral Vibe 네 줄과 각각의 설치 버튼"></picture>
+<picture><img src="docs/screenshots/settings.webp" width="100%" alt="설정의 에이전트 섹션: Claude Code, Codex, OpenCode, Mistral Vibe, Antigravity 다섯 줄과 각각의 설치 버튼"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 누가 쓸지는 직접 정합니다
+
+기본은 모델이 씁니다. 결정, 교훈, 수정 사항, 요약을 남깁니다. 대화만 남기고 모델을 전혀 호출하지 않을 수도 있습니다. 각 선택지는 같은 작업에서 무엇이 남는지와 비용이 얼마인지 보여 줍니다.
+
+[소스 →](src/writer.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/writing.webp" width="100%" alt="설정의 기록 작성 섹션: 모델, 대화와 검색어, 대화와 에이전트가 직접 쓴 메모, 대화만의 타일 네 개와 무엇이 남는지 보여 주는 예시"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 권한은 당신의 승낙을 기다립니다
+
+한 번 말한 “그냥 main에 푸시해”는 영원한 규칙이 아닙니다. 계속 유효한 허락처럼 들리는 말은 따로 보관되어 어떤 에이전트도 볼 수 없고, 당신이 허용해야 비로소 효력이 생깁니다.
+
+[소스 →](src/permission.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/permissions.webp" width="100%" alt="권한 카드: 아직 효력이 없는 권한 두 건. 각각 사용자가 한 말, 적용될 범위, 허용 안 함과 허용 버튼이 있습니다"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 한도가 있는 모델 체인
+
+모델은 하나가 응답할 때까지 위에서부터 차례로 시도합니다. 모델마다 시간당, 하루당 호출 한도를 둘 수 있고, 페이지에서 얼마나 썼는지 확인할 수 있습니다.
+
+[소스 →](src/chain.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/models.webp" width="100%" alt="모델 및 비용 페이지: 주 모델과 호출 한도가 있는 예비 모델, 그리고 일별 호출 수"></picture>
 </td>
 </tr>
 </table>
 
 그 밖에도:
 
-- **덮어쓰지 않고 이력을 남깁니다.** 기록은 버전으로 관리됩니다. `quipu history`는 모든 버전을 보여 주고, `quipu restore`는 이전 버전을 되살리며, `quipu forget`은 모든 기기의 모든 답변에서 기록을 제거합니다.
+- **덮어쓰지 않고 이력을 남깁니다.** 기록은 버전으로 관리됩니다. `quipu history`는 모든 버전을 보여 주고, `quipu restore`는 이전 버전을 되살리며, `quipu forget`은 모든 기기의 모든 답변에서 기록을 제거하되 본문은 이력에 남깁니다. `quipu erase`는 본문 자체를 영구히 지웁니다.
 - **업무와 개인을 구조적으로 분리합니다.** *공간*(space)은 자기만의 디렉터리, 키, 저장소, 모델 체인을 가집니다. 프로세스는 공간을 정확히 하나만 열고, 모든 명령은 기본값 없이 `--space`를 받습니다. 거부 목록(`deny_remotes`, `deny_paths`)은 있어서는 안 되는 저장소의 이벤트를 디스크에 쓰기 전에 버립니다.
+- **닫힌 세션.** 거부된 폴더나 저장소를 언급한 세션은 닫힙니다. 이후 무엇을 하든 메모리에서 아무것도 받지 못하고 기록되지도 않습니다. `quipu status`는 닫힌 세션을 시각, 규칙과 함께 보여 줍니다. 제때 검사하지 못한 호출이 있으면 별도 프로세스가 검사를 마칠 때까지만 세션이 닫히며, 보통 몇 초입니다. 새 세션은 바로 메모리를 씁니다. 닫힌 세션을 열려면 세션 주인이 보안 페이지에서 *세션 열기*를 누르거나 터미널에서 `quipu reopen --space <name> <session>`을 실행합니다. 컴퓨터 앞에 없을 때는 휴대전화로 할 수 있습니다. 같은 페이지에서 본인의 Telegram 봇을 연결하면, 세션이 닫힐 때 메시지를 보내고 당신이 지시하면 세션을 엽니다. 경로, 프로젝트, 작업 내용은 Telegram으로 전송되지 않습니다.
 - **메모리 코어에 크레이트가 없습니다.** 저장소, 인덱스, 전문 검색, JSON, MCP 서버, 페이지를 제공하는 HTTP 서버까지 모두 `std`만으로 직접 작성했습니다. HTTPS는 시스템 `curl`을 거칩니다.
 - **암호화를 직접 구현하지 않았습니다.** 암호화는 운영체제가 맡습니다. macOS는 CommonCrypto를, Windows는 BCrypt(CNG)를 `extern`으로 호출합니다. 키는 스페이스 폴더에 있는 비공개 파일 `sync.key`입니다. 백업은 `~/.quipu` 폴더를 복사한 것이며, 키도 함께 들어 있습니다.
 - **macOS와 Windows를 모두 1급으로 지원합니다.** 둘 중 하나에서만 통과하는 테스트는 버그입니다.
 
 "크레이트 없음"의 유일한 예외는 페이지 자체입니다. `ui/`는 별도 패키지(Leptos, WebAssembly로 컴파일)이며, 메모리 바이너리는 이를 링크하지도 의존하지도 않습니다. [DEPENDENCIES.md](DEPENDENCIES.md)를 참고하세요.
+
+## 직접 만드는 앱을 위한 메모리
+
+Quipu는 코딩 에이전트용입니다. 앱이나 사이트 안의 어시스턴트를 위한 별도 모듈도 있습니다: **[quipu-embed](https://github.com/limeflash/quipu-embed)**. WebAssembly 파일 하나와 얇은 JavaScript 래퍼로 이루어져 있고 의존성이 없습니다. 사람이 어시스턴트에게 말한 것을 개별 메모로 기억하며, 그 사람은 메모를 보고, 고치고, 되돌릴 수 있습니다. 메모는 당신의 데이터베이스에 저장되고, 모델은 당신의 키로 호출됩니다. 초기 버전이라 1.0까지는 API가 바뀝니다.
 
 ## 수치
 
@@ -214,7 +261,7 @@ Copy-Item -Recurse -Force ui\dist "$env:USERPROFILE\.local\bin\ui"
 quipu ui --space personal
 ```
 
-브라우저에서 페이지가 열립니다. 설정에서 사용하는 에이전트마다 **설치**를 누르고, 모델과 그 키도 여기서 설정하세요. 터미널에서는 `quipu install <agent> --space personal`로 같은 작업을 할 수 있고(`claude-code`, `codex`, `opencode`, `vibe`), `quipu agents --space personal`은 연결된 항목을 보여 줍니다.
+브라우저에서 페이지가 열립니다. 설정에서 사용하는 에이전트마다 **설치**를 누르고, 모델과 그 키도 여기서 설정하세요. 터미널에서는 `quipu install <agent> --space personal`로 같은 작업을 할 수 있고(`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), `quipu agents --space personal`은 연결된 항목을 보여 줍니다.
 
 | 에이전트 | 설치로 연결되는 것 |
 |---|---|
@@ -222,6 +269,7 @@ quipu ui --space personal
 | Codex | 훅, MCP 서버, `AGENTS.md`의 문단 하나 |
 | OpenCode | 플러그인, MCP 서버, `AGENTS.md`의 문단 하나 |
 | Mistral Vibe | 훅, MCP 서버, `AGENTS.md`의 문단 하나 |
+| Google Antigravity | 훅, MCP 서버, `GEMINI.md`의 문단 하나. 에이전트의 답변은 수집하지 않습니다([무엇이, 왜](docs/antigravity.md)) |
 
 에이전트 설정을 직접 편집하고 싶다면 `quipu setup --space personal`이 같은 설정을 출력만 하고 아무것도 바꾸지 않습니다. 두 번째 기기를 추가하려면 첫 번째 기기에서 `quipu pair show`를, 두 번째 기기에서 `quipu pair join`을 실행하세요.
 
@@ -233,18 +281,23 @@ quipu ui --space personal
 |---|---|
 | `init` | 공간 만들기 |
 | `ui [--port N] [--no-open]` | 브라우저에서 메모리 열기, 로컬 전용 |
-| `install <agent>` · `uninstall <agent>` · `agents` | 에이전트 연결(`claude-code`, `codex`, `opencode`, `vibe`), 연결 해제, 연결된 목록 보기 |
+| `install <agent>` · `uninstall <agent>` · `agents` | 에이전트 연결(`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), 연결 해제, 연결된 목록 보기 |
 | `setup` | 에이전트를 연결하는 설정 출력, 아무것도 바꾸지 않음 |
 | `status` · `probe` | 대기 중인 항목과 작성된 항목, 모든 모델 백엔드에 핑 |
 | `search [--project K] [--strict] [--limit N] [--json] <query>` | 기록 검색, 각 결과를 어떻게 찾았는지 표시 |
 | `get <id>` · `history <id>` | 기록 하나를 전체 보기, 그 기록의 모든 버전 |
 | `restore <id> [--version N]` · `forget <id>` | 이전 버전을 현재 버전으로 되돌리기, 모든 답변에서 기록 제거 |
+| `permissions [<id>]` | 당신의 승낙을 기다리는 것 보기. id를 주면 허용할지 터미널에서 묻기 |
+| `erase <id> [--keep ID,ID]` | 기록의 본문 영구 삭제: 모든 버전과, 그 내용이 담긴 대화, 요약, 저장된 이벤트를 이 기기, 공유 저장소, 다른 기기에서 지움. 먼저 전부 보여 주고 터미널에서 확인을 받음. 백업과 에이전트 자체의 대화 기록에는 닿지 않음 |
 | `add --kind … --title … --what …` | 기록 하나를 직접 작성(다른 기록과 같이 비밀 정보 제거) |
 | `move --project <host/owner/repo> <session>…` | 프로젝트가 없는 세션의 기록을 한 프로젝트에 정리 |
 | `sync` · `store check` | 팩 게시와 가져오기, 저장소 테스트 |
 | `pair show` · `pair join` · `rotate --yes` | 다른 기기를 공간에 합류시키기, 새 키 발급 |
 | `reindex` | 로그에서 검색 인덱스 다시 만들기 |
 | `import engram <export.json>` | engram 메모리를 자체 내보내기 파일에서 가져오기 |
+| `import recallium [--map FILE] [--dry-run]` | 이 기기에서 실행 중인 Recallium의 메모리 넘겨받기([에이전트용 안내](docs/MOVE-FROM-RECALLIUM.md)) |
+| `import translate --next <n>` · `--apply <file>` · `--keep <id>…` | 공간의 언어가 아닌 기록은 번역을 기다림: 한 묶음 꺼내기, 번역한 것 돌려넣기, 일부를 그대로 들이기 |
+| `export --out <file>` · `import quipu <file> [--own]` | 현재 기록을 한 줄에 하나씩 일반 텍스트 파일로 내보내고 다시 가져오기. `--own`은 손으로 쓴 것을 당신의 것으로 유지 |
 | `hook <agent>` · `context` · `mcp` · `remind` | 에이전트가 호출하는 것: 수집, 세션 시작 블록, MCP 서버(stdio), 선택적 프롬프트 힌트 |
 | `drain [--dry-run]` | 스풀된 이벤트를 기록으로 바꾸기(보통은 저절로 시작됨) |
 | `eval …` | 측정 하네스: 지연 시간, 비밀 정보 제거, 품질, 회상, 비용 |
@@ -270,7 +323,7 @@ flowchart LR
 
 1. **수집.** `quipu hook`은 훅 페이로드 하나를 읽고, 비밀 정보를 제거하고, 스풀에 파일 하나를 쓴 뒤 종료합니다.
 2. **작성.** 턴이 끝나면 분리된 드레인이 스풀된 이벤트를 공간의 모델 체인에 보내며, 한 백엔드가 실패하면 다음 백엔드로 넘어갑니다. 모델이 쓴 내용은 검증과 두 번째 비밀 정보 제거를 거쳐 로그에 추가되고, 이미 있는 기록은 중복을 만드는 대신 새 버전을 받습니다.
-3. **회상.** `quipu context`는 세션 시작 시 `<quipu-memory>` 블록을 출력합니다. `quipu mcp`는 읽기 도구 `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`를 제공합니다. 기록은 구분선으로 감싸고 라벨을 붙인 데이터로, 해당 기록이 속한 프로젝트 안에서만 돌아옵니다.
+3. **회상.** `quipu context`는 세션 시작 시 `<quipu-memory>` 블록을 출력합니다. `quipu mcp`는 읽기 도구 `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`를 제공합니다. `writer = agent`인 공간에서는 에이전트가 메모를 남기는 `mem_note`도 제공합니다. 기록은 구분선으로 감싸고 라벨을 붙인 데이터로, 해당 기록이 속한 프로젝트 안에서만 돌아옵니다.
 4. **동기화.** 저장소와 키가 있는 공간은 드레인 뒤에 게시하고, 세션 시작 시와 에이전트가 열려 있는 동안 5분마다 다른 기기의 팩을 가져옵니다.
 
 ## 설계

@@ -26,7 +26,7 @@
 
 <p align="center">
   <picture>
-    <img src="docs/screenshots/overview.webp" width="960" alt="The Overview page of Quipu's local web interface: records by project as a map of dots, the models, sync and the latest sessions">
+    <img src="docs/screenshots/overview.webp" width="960" alt="The Overview page of Quipu's local web interface: two permissions that wait for an answer, records by project as a map of dots, and how often agents used the memory this week">
   </picture>
 </p>
 
@@ -98,13 +98,55 @@ Records travel as sealed packs through any S3-compatible bucket or a shared fold
 
 ### One click per agent
 
-`quipu ui` opens a local page to read and manage the memory. Under Settings, press Install for Claude Code, Codex, OpenCode or Mistral Vibe: hooks, the MCP server and a paragraph in the agent's instructions, with a backup of what was there.
+`quipu ui` opens a local page to read and manage the memory. Under Settings, press Install for Claude Code, Codex, OpenCode, Mistral Vibe or Google Antigravity: hooks, the MCP server and a paragraph in the agent's instructions, with a backup of what was there.
 
 [Source →](src/agents.rs)
 
 </td>
 <td width="50%">
-<picture><img src="docs/screenshots/settings.webp" width="100%" alt="The Agents section of Settings: four rows for Claude Code, Codex, OpenCode and Mistral Vibe, each with an Install button"></picture>
+<picture><img src="docs/screenshots/settings.webp" width="100%" alt="The Agents section of Settings: five rows for Claude Code, Codex, OpenCode, Mistral Vibe and Antigravity, each with an Install button"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### You choose who writes
+
+A model by default: decisions, lessons, fixes and a summary. Or keep the conversations alone and call no model at all. Each choice shows what it keeps of the same piece of work and what it costs.
+
+[Source →](src/writer.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/writing.webp" width="100%" alt="The Writing section of Settings: four tiles, a model, conversations with search words, conversations with the agent's own notes, conversations only, and an example of what is kept"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### A permission waits for your yes
+
+“Just push it to main” said once is not a rule for ever. What sounds like a lasting permission is held apart, no agent sees it, and it starts to work only when you allow it.
+
+[Source →](src/permission.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/permissions.webp" width="100%" alt="The Permissions card: two permissions not in force, each with the person's words, where it would hold, and the buttons Don't allow and Allow"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Models in a chain, with limits
+
+Models are tried from the top down until one answers. Each can have its own limit of calls an hour and a day, and the page shows how much of it is used.
+
+[Source →](src/chain.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/models.webp" width="100%" alt="The Models and cost page: a main model and a backup with its limits of calls, and the calls per day"></picture>
 </td>
 </tr>
 </table>
@@ -119,6 +161,10 @@ Also:
 - **macOS and Windows are both first-class.** A test that passes on only one of them is a bug.
 
 The one exception to "zero crates" is the page itself: `ui/` is a separate package (Leptos, compiled to WebAssembly) that the memory binary neither links nor depends on. See [DEPENDENCIES.md](DEPENDENCIES.md).
+
+## Memory for your own app
+
+Quipu is for coding agents. For the assistant inside your app or site there is a separate module, **[quipu-embed](https://github.com/limeflash/quipu-embed)**: one WebAssembly file and a thin JavaScript wrapper, no dependencies. It remembers what a person tells the assistant, as separate notes that the person can see, change and undo. The notes live in your database, and the model is called with your key. It is an early version: its API will change until 1.0.
 
 ## Numbers
 
@@ -241,6 +287,7 @@ Every command takes `--space <name>`. `quipu` with no arguments prints the full 
 | `search [--project K] [--strict] [--limit N] [--json] <query>` | search records; says how each hit was found |
 | `get <id>` · `history <id>` | one record in full; every version of it |
 | `restore <id> [--version N]` · `forget <id>` | make an earlier version current; take a record out of every answer |
+| `permissions [<id>]` | what waits for your yes; with an id, asks at a terminal whether to allow it |
 | `erase <id> [--keep ID,ID]` | remove a record's text for good: its versions, the exchanges, summaries and stored events that hold it, here, in the shared store and on the other machines. Shows everything first and asks at a terminal. It cannot reach backups or the agents' own transcripts |
 | `add --kind … --title … --what …` | write one record by hand (redacted like any other) |
 | `move --project <host/owner/repo> <session>…` | file a session's project-less records under a project |

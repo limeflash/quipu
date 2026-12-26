@@ -26,7 +26,7 @@
 
 <p align="center">
   <picture>
-    <img src="docs/screenshots/overview.webp" width="960" alt="Quipu 本地网页界面的“概览”页：按项目划分的记录点阵图、模型、同步状态和最近的会话">
+    <img src="docs/screenshots/overview.webp" width="960" alt="Quipu 本地网页界面的“概览”页：两项等待回答的权限、按项目划分的记录点阵图，以及本周智能体使用记忆的频率">
   </picture>
 </p>
 
@@ -100,26 +100,73 @@
 
 ### 每个智能体只需点一下
 
-`quipu ui` 会打开一个本地页面，用来查看和管理记忆。在“设置”里，为 Claude Code、Codex、OpenCode 或 Mistral Vibe 点击“安装”即可：钩子、MCP 服务器，以及智能体指令里的一段说明，原有内容会先备份。
+`quipu ui` 会打开一个本地页面，用来查看和管理记忆。在“设置”里，为 Claude Code、Codex、OpenCode、Mistral Vibe 或 Google Antigravity 点击“安装”即可：钩子、MCP 服务器，以及智能体指令里的一段说明，原有内容会先备份。
 
 [源码 →](src/agents.rs)
 
 </td>
 <td width="50%">
-<picture><img src="docs/screenshots/settings.webp" width="100%" alt="“设置”中的“智能体”部分：四行分别对应 Claude Code、Codex、OpenCode 和 Mistral Vibe，每行都有一个“安装”按钮"></picture>
+<picture><img src="docs/screenshots/settings.webp" width="100%" alt="“设置”中的“智能体”部分：五行分别对应 Claude Code、Codex、OpenCode、Mistral Vibe 和 Antigravity，每行都有一个“安装”按钮"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 由谁来写，你说了算
+
+默认由模型来写：决策、经验教训、修复和摘要。也可以只保留对话，完全不调用模型。每个选项都会展示：同样一段工作它能留下什么、要花多少钱。
+
+[源码 →](src/writer.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/writing.webp" width="100%" alt="“设置”中的“写入”部分：四个选项卡片（模型；对话，附搜索词；对话，加上智能体自己的笔记；仅对话），以及一个所保留内容的示例"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 权限要等你点头
+
+说过一次的“直接推到 main 上吧”，并不是永久有效的规则。听起来像长期授权的话会被单独存放，任何智能体都看不到，只有你允许之后它才开始生效。
+
+[源码 →](src/permission.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/permissions.webp" width="100%" alt="“权限”卡片：两项未生效的权限，各自显示当事人的原话、适用范围，以及“不允许”和“允许”按钮"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 带上限的模型链
+
+模型从上到下依次尝试，直到有一个给出回答。每个模型都可以设置自己的每小时和每天调用上限，页面会显示已经用了多少。
+
+[源码 →](src/chain.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/models.webp" width="100%" alt="“模型与费用”页：一个主模型、一个带调用上限的备用模型，以及每天的调用次数"></picture>
 </td>
 </tr>
 </table>
 
 此外：
 
-- **保留历史，而不是覆盖。** 记录有版本：`quipu history` 列出所有版本，`quipu restore` 恢复某个版本，`quipu forget` 把一条记录从所有设备上的所有回答中移除。
+- **保留历史，而不是覆盖。** 记录有版本：`quipu history` 列出所有版本，`quipu restore` 恢复某个版本，`quipu forget` 把一条记录从所有设备上的所有回答中移除，但其文本仍保留在历史里；`quipu erase` 则永久删除文本本身。
 - **工作与个人从构造上就是分开的。** 一个*空间*拥有自己独立的目录、密钥、存储和模型链。一个进程只会打开一个空间，每条命令都必须带 `--space`，没有默认值。拒绝列表（`deny_remotes`、`deny_paths`）会在写盘之前丢弃那些不该出现在这里的仓库的事件。
+- **关闭的会话。** 会话一旦提到被拒绝的文件夹或仓库，就会被关闭：无论之后做什么，它都从记忆里得不到任何内容，也不会被记录。`quipu status` 会列出已关闭的会话，附时间和触发的规则。如果某次调用没能及时检查完，会话只会关闭到一个独立进程把它检查完为止，通常只需几秒。新会话可以立即使用记忆；要打开已关闭的会话，由它的主人在“安全”页点击*打开会话*，或在终端运行 `quipu reopen --space <name> <session>`。不在电脑前时，可以用手机完成：在同一页面接入你自己的 Telegram 机器人，会话被关闭时它会发消息给你，你让它打开，它就打开。任何路径、项目或工作内容都不会发到 Telegram。
 - **记忆核心零 crate。** 存储、索引、全文搜索、JSON、MCP 服务器，以及页面背后的 HTTP 服务器，全都基于 `std` 在本项目中实现。HTTPS 通过系统的 `curl` 完成。
 - **不自己写密码学。** 加密交给操作系统：macOS 上是 CommonCrypto，Windows 上是 BCrypt (CNG)，通过 `extern` 调用。密钥是空间文件夹里的一个私有文件 `sync.key`。备份就是 `~/.quipu` 文件夹的一份副本，密钥也在其中。
 - **macOS 和 Windows 同等重要。** 只在其中一个系统上通过的测试，就是缺陷。
 
 “零 crate”唯一的例外是网页本身：`ui/` 是一个独立的包（Leptos，编译为 WebAssembly），记忆的二进制文件既不链接它，也不依赖它。详见 [DEPENDENCIES.md](DEPENDENCIES.md)。
+
+## 给你自己应用的记忆
+
+Quipu 是给编程智能体用的。如果是你的应用或网站里的助手，另有一个独立模块 **[quipu-embed](https://github.com/limeflash/quipu-embed)**：一个 WebAssembly 文件加一层很薄的 JavaScript 封装，没有依赖。它把用户告诉助手的内容记成一条条独立的笔记，用户可以查看、修改和撤销。笔记存在你的数据库里，模型用你的密钥调用。目前是早期版本：在 1.0 之前 API 还会变化。
 
 ## 数据
 
@@ -218,7 +265,7 @@ Copy-Item -Recurse -Force ui\dist "$env:USERPROFILE\.local\bin\ui"
 quipu ui --space personal
 ```
 
-页面会在浏览器中打开。在“设置”里，为你用到的每个智能体点击 **安装**，并在同一处设置模型及其密钥。在终端里，`quipu install <agent> --space personal` 效果相同（`claude-code`、`codex`、`opencode`、`vibe`），`quipu agents --space personal` 会显示当前已连接的内容。
+页面会在浏览器中打开。在“设置”里，为你用到的每个智能体点击 **安装**，并在同一处设置模型及其密钥。在终端里，`quipu install <agent> --space personal` 效果相同（`claude-code`、`codex`、`opencode`、`vibe`、`antigravity`），`quipu agents --space personal` 会显示当前已连接的内容。
 
 | 智能体 | “安装”会连接什么 |
 |---|---|
@@ -226,6 +273,7 @@ quipu ui --space personal
 | Codex | 钩子、MCP 服务器、`AGENTS.md` 中的一段说明 |
 | OpenCode | 一个插件、MCP 服务器、`AGENTS.md` 中的一段说明 |
 | Mistral Vibe | 钩子、MCP 服务器、`AGENTS.md` 中的一段说明 |
+| Google Antigravity | 钩子、MCP 服务器、`GEMINI.md` 中的一段说明；不会捕获智能体的回答（[缺什么、为什么](docs/antigravity.md)） |
 
 如果你更想自己编辑智能体的配置，`quipu setup --space personal` 会打印出同样的设置，但不会改动任何内容。要添加第二台设备，请在第一台上运行 `quipu pair show`，在第二台上运行 `quipu pair join`。
 
@@ -237,18 +285,23 @@ quipu ui --space personal
 |---|---|
 | `init` | 创建一个空间 |
 | `ui [--port N] [--no-open]` | 在浏览器中打开记忆；仅限本地 |
-| `install <agent>` · `uninstall <agent>` · `agents` | 连接一个智能体（`claude-code`、`codex`、`opencode`、`vibe`）；再把它断开；列出已连接的内容 |
+| `install <agent>` · `uninstall <agent>` · `agents` | 连接一个智能体（`claude-code`、`codex`、`opencode`、`vibe`、`antigravity`）；再把它断开；列出已连接的内容 |
 | `setup` | 打印连接智能体所需的设置；不做任何改动 |
 | `status` · `probe` | 查看待处理和已写入的内容；测试每个模型后端是否可达 |
 | `search [--project K] [--strict] [--limit N] [--json] <query>` | 搜索记录；会说明每条结果是怎么找到的 |
 | `get <id>` · `history <id>` | 完整查看一条记录；查看它的所有版本 |
 | `restore <id> [--version N]` · `forget <id>` | 把较早的版本设为当前版本；把一条记录从所有回答中移除 |
+| `permissions [<id>]` | 查看在等你点头的内容；带上 id 时，会在终端里询问是否允许 |
+| `erase <id> [--keep ID,ID]` | 永久删除一条记录的文本：它的各个版本，以及包含它的对话、摘要和已存事件，本机、共享存储和其他设备上的都删。会先全部列出，并在终端里询问。备份和智能体自己的会话记录是它够不到的 |
 | `add --kind … --title … --what …` | 手动写入一条记录（和其他记录一样会做脱敏） |
 | `move --project <host/owner/repo> <session>…` | 把某个会话中没有项目的记录归到一个项目下 |
 | `sync` · `store check` | 发布并接收数据包；测试存储 |
 | `pair show` · `pair join` · `rotate --yes` | 让另一台设备加入空间；签发新密钥 |
 | `reindex` | 根据日志重建搜索索引 |
 | `import engram <export.json>` | 从 engram 自己的导出文件导入其记忆 |
+| `import recallium [--map FILE] [--dry-run]` | 接收本机上运行的 Recallium 里的记忆（[给智能体的指南](docs/MOVE-FROM-RECALLIUM.md)） |
+| `import translate --next <n>` · `--apply <file>` · `--keep <id>…` | 不是空间所用语言的记录会等待翻译：取出一批、把译好的写回、让其中一些原样放行 |
+| `export --out <file>` · `import quipu <file> [--own]` | 把当前记录导出为纯文本文件（每行一条），以及再导回；`--own` 让你手写的内容仍算作你的 |
 | `hook <agent>` · `context` · `mcp` · `remind` | 智能体会调用的部分：捕获、会话开始时的记忆块、MCP 服务器（stdio）、可选的提示词提示 |
 | `drain [--dry-run]` | 把缓冲区里的事件整理成记录（通常会自动启动） |
 | `eval …` | 评测工具：延迟、脱敏、质量、召回、成本 |
@@ -274,7 +327,7 @@ flowchart LR
 
 1. **捕获。** `quipu hook` 读取一份钩子数据，移除敏感信息，向缓冲区写入一个文件后退出。
 2. **写入。** 每轮结束时，一个独立的 drain 进程会把缓冲区里的事件送入该空间的模型链，一个后端失败就换下一个。模型写出的内容会经过校验、再次脱敏，然后追加到日志中；已有的记录会得到一个新版本，而不是产生重复。
-3. **召回。** 会话开始时，`quipu context` 会打印 `<quipu-memory>` 块。`quipu mcp` 提供只读工具：`mem_search`、`mem_get`、`mem_timeline`、`mem_projects`、`mem_status`。记录会作为带围栏、带标签的数据返回，并且只在它所属的项目内返回。
+3. **召回。** 会话开始时，`quipu context` 会打印 `<quipu-memory>` 块。`quipu mcp` 提供只读工具：`mem_search`、`mem_get`、`mem_timeline`、`mem_projects`、`mem_status`；在设置了 `writer = agent` 的空间里还有 `mem_note`，智能体用它记下笔记。记录会作为带围栏、带标签的数据返回，并且只在它所属的项目内返回。
 4. **同步。** 配有存储和密钥的空间会在每次 drain 之后发布，并在会话开始时以及智能体打开期间每五分钟接收其他设备的数据包。
 
 ## 设计

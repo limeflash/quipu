@@ -54,7 +54,7 @@ STORE = os.path.join(PROFILE, ".quipu-demo-store")  # the folder they sync throu
 
 # The chain of models the demo space is set up with. No key is written anywhere:
 # the models answer "ready" because nothing has failed, not because anything was tried.
-BACKENDS = ["ollama deepseek-v4.1-flash", "codex gpt-6.1-terra low hourly=20"]
+BACKENDS = ["ollama deepseek-v4.1-flash", "codex gpt-6.1-terra low hourly=20 daily=100"]
 
 
 def load_demo_space():
@@ -108,6 +108,8 @@ def make_homes():
     quipu(OTHER, "sync", "--quiet")
     write_calls(THIS)
     write_calls(OTHER)
+    write_searches(THIS)
+    write_permissions(THIS)
     for home in (THIS, OTHER):
         quipu(home, "reindex")
 
@@ -138,6 +140,42 @@ def write_calls(home):
                     "backend": "ollama:deepseek-v4.1-flash", "in": 5200 + 310 * n + 90 * k, "cached": 0,
                     "out": 640 + 40 * n, "records": 2 + k, "dropped": 0, "attempts": 1,
                     "ms": 8200 + 350 * n, "dry_run": False}) + "\n")
+
+
+# Searches of the week that found something, and how many led to opening a record: oldest day first.
+SEARCHES = [(4, 1), (6, 3), (9, 5), (8, 3), (3, 2), (5, 3), (7, 4)]
+
+
+def write_searches(home):
+    """The log of the agents' searches (time, process, what, the ids found or opened)."""
+    now = int(time.time())
+    path = os.path.join(home, "demo", "state", "recall")
+    with open(path, "w", encoding="utf-8") as f:
+        for day, (found, opened) in enumerate(SEARCHES):
+            for n in range(found):
+                at = now - (len(SEARCHES) - 1 - day) * 86400 - 600 * (n + 1)
+                f.write(f"{at}\t{day}{n}\tsearch\t{'%032x' % (day * 100 + n + 1)}\n")
+                if n < opened:
+                    f.write(f"{at + 5}\t{day}{n}\tget\t{'%032x' % (day * 100 + n + 1)}\n")
+
+
+# What a person said that sounds like a lasting permission: (title, their words, project).
+PERMISSIONS = [
+    ("Push small documentation fixes straight to main", "Typos and broken links do not need a branch, just push them.", "@user"),
+    ("Deploy to staging whenever the tests pass", "Said while the pipeline was being set up.", "github.com/acme/storefront"),
+]
+
+
+def write_permissions(home):
+    folder = os.path.join(home, "demo", "state", "permissions")
+    os.makedirs(folder, exist_ok=True)
+    now = int(time.time())
+    for n, (title, what, project) in enumerate(PERMISSIONS):
+        record = {"id": "%032x" % (0xA1 + n), "hlc": now * 1000, "machine": "%016x" % 1,
+                  "kind": "preference" if project == "@user" else "decision", "origin": "captured",
+                  "project": project, "session": "demo-00", "title": title, "what": what}
+        with open(os.path.join(folder, "%032x.json" % (0xB1 + n)), "w", encoding="utf-8") as f:
+            json.dump({"refused": False, "at": now - 3600 * (n + 1), "record": record}, f)
 
 
 def demo_sessions(home):
@@ -314,6 +352,15 @@ def search(page, query):
     time.sleep(1.5)
 
 
+def section(page, name, text):
+    """A section of the page, with the card that says `text` at the top of the picture."""
+    click(page, name)
+    page.wait(f"document.querySelector('main').innerText.toLowerCase().includes({json.dumps(text.lower())})", text)
+    page.js("""(text => { const all = [...document.querySelectorAll('main .card, main section')];
+      const card = all.filter(e => e.innerText.toLowerCase().includes(text)).pop();
+      window.scrollTo(0, card.getBoundingClientRect().top + scrollY - 90); })(%s)""" % json.dumps(text.lower()))
+
+
 SCREENS = [
     # name, what to do before the picture
     ("overview", lambda p: click(p, "Overview")),
@@ -321,6 +368,9 @@ SCREENS = [
     ("sessions", lambda p: click(p, "Sessions")),
     ("machines", lambda p: click(p, "Machines")),
     ("settings", lambda p: click(p, "Settings")),
+    ("writing", lambda p: section(p, "Settings", "Who writes the records")),
+    ("permissions", lambda p: section(p, "About you", "Permissions")),
+    ("models", lambda p: click(p, "Models & cost")),
     ("search", lambda p: search(p, "cache")),
 ]
 

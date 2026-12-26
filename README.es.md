@@ -26,7 +26,7 @@
 
 <p align="center">
   <picture>
-    <img src="docs/screenshots/overview.webp" width="960" alt="La página Visión general de la interfaz web local de Quipu: los registros por proyecto como un mapa de puntos, los modelos, la sincronización y las últimas sesiones">
+    <img src="docs/screenshots/overview.webp" width="960" alt="La página Visión general de la interfaz web local de Quipu: dos permisos que esperan respuesta, los registros por proyecto como un mapa de puntos y con qué frecuencia usaron los agentes la memoria esta semana">
   </picture>
 </p>
 
@@ -98,26 +98,73 @@ Los registros viajan como paquetes sellados a través de cualquier bucket compat
 
 ### Un clic por agente
 
-`quipu ui` abre una página local para leer y gestionar la memoria. En Ajustes, pulsa Instalar para Claude Code, Codex, OpenCode o Mistral Vibe: hooks, el servidor MCP y un párrafo en las instrucciones del agente, con una copia de seguridad de lo que había.
+`quipu ui` abre una página local para leer y gestionar la memoria. En Ajustes, pulsa Instalar para Claude Code, Codex, OpenCode, Mistral Vibe o Google Antigravity: hooks, el servidor MCP y un párrafo en las instrucciones del agente, con una copia de seguridad de lo que había.
 
 [Código →](src/agents.rs)
 
 </td>
 <td width="50%">
-<picture><img src="docs/screenshots/settings.webp" width="100%" alt="La sección Agentes de Ajustes: cuatro filas para Claude Code, Codex, OpenCode y Mistral Vibe, cada una con un botón Instalar"></picture>
+<picture><img src="docs/screenshots/settings.webp" width="100%" alt="La sección Agentes de Ajustes: cinco filas para Claude Code, Codex, OpenCode, Mistral Vibe y Antigravity, cada una con un botón Instalar"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Tú decides quién escribe
+
+Por defecto, un modelo: decisiones, lecciones, correcciones y un resumen. O guarda solo las conversaciones y no llames a ningún modelo. Cada opción muestra qué conserva de un mismo trabajo y cuánto cuesta.
+
+[Código →](src/writer.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/writing.webp" width="100%" alt="La sección Escritura de Ajustes: cuatro opciones (un modelo; conversaciones, con palabras de búsqueda; conversaciones y las notas del propio agente; solo conversaciones) y un ejemplo de lo que se guarda"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Un permiso espera tu sí
+
+«Súbelo directo a main», dicho una vez, no es una regla para siempre. Lo que suena a permiso duradero se aparta, ningún agente lo ve y solo empieza a valer cuando tú lo permites.
+
+[Código →](src/permission.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/permissions.webp" width="100%" alt="La tarjeta Permisos: dos permisos sin vigencia, cada uno con las palabras de la persona, dónde valdría y los botones No permitir y Permitir"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Modelos en cadena, con límites
+
+Los modelos se prueban de arriba abajo hasta que uno responde. Cada uno puede tener su propio límite de llamadas por hora y por día, y la página muestra cuánto se ha usado.
+
+[Código →](src/chain.rs)
+
+</td>
+<td width="50%">
+<picture><img src="docs/screenshots/models.webp" width="100%" alt="La página Modelos y costo: un modelo principal y otro de reserva con sus límites de llamadas, y las llamadas por día"></picture>
 </td>
 </tr>
 </table>
 
 Además:
 
-- **Historial, no sobrescritura.** Los registros tienen versiones: `quipu history` lista cada versión, `quipu restore` recupera una y `quipu forget` saca un registro de todas las respuestas en todos los dispositivos.
+- **Historial, no sobrescritura.** Los registros tienen versiones: `quipu history` lista cada versión, `quipu restore` recupera una y `quipu forget` saca un registro de todas las respuestas en todos los dispositivos y conserva su texto en el historial; `quipu erase` borra el texto en sí, para siempre.
 - **Trabajo y vida personal separados por construcción.** Un *espacio* tiene su propio directorio, su clave, su almacén y su cadena de modelos. Un proceso abre exactamente uno, y cada comando recibe `--space` sin valor por defecto. Las listas de denegación (`deny_remotes`, `deny_paths`) descartan, antes de llegar al disco, los eventos de repositorios que no deben estar ahí.
+- **Sesiones cerradas.** Una sesión que nombra una carpeta o un repositorio vetado queda cerrada: no recibe nada de la memoria y no se registra, haga lo que haga después. `quipu status` lista las sesiones cerradas con la hora y la regla. Una llamada que no se pudo comprobar a tiempo cierra su sesión solo hasta que un proceso propio la compruebe, por lo general en segundos. Una sesión nueva tiene la memoria de inmediato; para abrir una cerrada, su dueño pulsa *Abrir sesión* en la página Seguridad o ejecuta `quipu reopen --space <name> <session>` en una terminal. Lejos de la computadora se puede hacer desde el teléfono: conecta en la misma página un bot de Telegram tuyo, que avisa cuando una sesión se cierra y la abre cuando tú lo dices. A Telegram no va ninguna ruta, proyecto ni texto del trabajo.
 - **Cero crates en la memoria.** El almacenamiento, el índice, la búsqueda de texto completo, JSON, el servidor MCP y el servidor HTTP que hay detrás de la página están escritos aquí sobre `std`. HTTPS pasa por el `curl` del sistema.
 - **Ninguna criptografía escrita aquí.** El cifrado es el del sistema operativo: CommonCrypto en macOS, BCrypt (CNG) en Windows, invocados mediante `extern`. La clave es un archivo privado en la carpeta del espacio, `sync.key`. Una copia de seguridad es una copia de la carpeta `~/.quipu`, claves incluidas.
 - **macOS y Windows son ciudadanos de primera.** Una prueba que pasa solo en uno de los dos es un error.
 
 La única excepción a «cero crates» es la propia página: `ui/` es un paquete aparte (Leptos, compilado a WebAssembly) que el binario de la memoria ni enlaza ni necesita. Consulta [DEPENDENCIES.md](DEPENDENCIES.md).
+
+## Memoria para tu propia aplicación
+
+Quipu es para agentes de programación. Para el asistente que vive dentro de tu aplicación o tu sitio hay un módulo aparte, **[quipu-embed](https://github.com/limeflash/quipu-embed)**: un archivo WebAssembly y una fina capa de JavaScript, sin dependencias. Recuerda lo que una persona le cuenta al asistente como notas separadas, que la persona puede ver, cambiar y deshacer. Las notas viven en tu base de datos, y el modelo se llama con tu clave. Es una versión temprana: su API cambiará hasta la 1.0.
 
 ## Cifras
 
@@ -214,7 +261,7 @@ Añade `~/.local/bin` (`%USERPROFILE%\.local\bin`) al `PATH`. Los archivos de la
 quipu ui --space personal
 ```
 
-La página se abre en el navegador. En Ajustes, pulsa **Instalar** para cada agente que uses y configura ahí también el modelo y su clave. Desde una terminal, `quipu install <agent> --space personal` hace lo mismo (`claude-code`, `codex`, `opencode`, `vibe`), y `quipu agents --space personal` muestra lo que está conectado.
+La página se abre en el navegador. En Ajustes, pulsa **Instalar** para cada agente que uses y configura ahí también el modelo y su clave. Desde una terminal, `quipu install <agent> --space personal` hace lo mismo (`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), y `quipu agents --space personal` muestra lo que está conectado.
 
 | Agente | Qué conecta Instalar |
 |---|---|
@@ -222,6 +269,7 @@ La página se abre en el navegador. En Ajustes, pulsa **Instalar** para cada age
 | Codex | hooks, el servidor MCP, un párrafo en `AGENTS.md` |
 | OpenCode | un plugin, el servidor MCP, un párrafo en `AGENTS.md` |
 | Mistral Vibe | hooks, el servidor MCP, un párrafo en `AGENTS.md` |
+| Google Antigravity | hooks, el servidor MCP, un párrafo en `GEMINI.md`; las respuestas del agente no se capturan ([qué y por qué](docs/antigravity.md)) |
 
 `quipu setup --space personal` imprime esos mismos ajustes y no cambia nada, por si prefieres editar tú mismo la configuración del agente. Para añadir un segundo dispositivo, ejecuta `quipu pair show` en el primero y `quipu pair join` en el segundo.
 
@@ -233,18 +281,23 @@ Cada comando acepta `--space <name>`. `quipu` sin argumentos imprime el uso comp
 |---|---|
 | `init` | crea un espacio |
 | `ui [--port N] [--no-open]` | abre la memoria en el navegador; solo local |
-| `install <agent>` · `uninstall <agent>` · `agents` | conecta un agente (`claude-code`, `codex`, `opencode`, `vibe`), lo desconecta de nuevo, lista lo que está conectado |
+| `install <agent>` · `uninstall <agent>` · `agents` | conecta un agente (`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), lo desconecta de nuevo, lista lo que está conectado |
 | `setup` | imprime los ajustes que conectan un agente; no cambia nada |
 | `status` · `probe` | lo que está en espera y lo escrito; hace ping a cada backend de modelos |
 | `search [--project K] [--strict] [--limit N] [--json] <query>` | busca registros; indica cómo se encontró cada resultado |
 | `get <id>` · `history <id>` | un registro completo; todas sus versiones |
 | `restore <id> [--version N]` · `forget <id>` | hace vigente una versión anterior; saca un registro de todas las respuestas |
+| `permissions [<id>]` | lo que espera tu sí; con un id, pregunta en una terminal si permitirlo |
+| `erase <id> [--keep ID,ID]` | borra para siempre el texto de un registro: sus versiones y los intercambios, resúmenes y eventos guardados que lo contienen, aquí, en el almacén compartido y en los demás dispositivos. Antes lo muestra todo y pregunta en una terminal. No alcanza las copias de seguridad ni las transcripciones propias de los agentes |
 | `add --kind … --title … --what …` | escribe un registro a mano (con los secretos eliminados como cualquier otro) |
 | `move --project <host/owner/repo> <session>…` | archiva bajo un proyecto los registros sin proyecto de una sesión |
 | `sync` · `store check` | publica y recoge paquetes; prueba el almacén |
 | `pair show` · `pair join` · `rotate --yes` | deja que otro dispositivo se una al espacio; emite una clave nueva |
 | `reindex` | reconstruye el índice de búsqueda a partir del diario |
 | `import engram <export.json>` | importa una memoria de engram desde su propia exportación |
+| `import recallium [--map FILE] [--dry-run]` | trae las memorias de un Recallium que se ejecuta en este dispositivo ([guía para un agente](docs/MOVE-FROM-RECALLIUM.md)) |
+| `import translate --next <n>` · `--apply <file>` · `--keep <id>…` | los registros que no están en el idioma del espacio esperan traducción: pedir un lote, devolverlo traducido y dejar entrar algunos tal como están |
+| `export --out <file>` · `import quipu <file> [--own]` | los registros actuales a un archivo de texto plano, uno por línea, y de vuelta; `--own` mantiene como tuyo lo que escribiste a mano |
 | `hook <agent>` · `context` · `mcp` · `remind` | lo que llaman los agentes: captura, el bloque de inicio de sesión, el servidor MCP (stdio), una pista opcional en el prompt |
 | `drain [--dry-run]` | convierte los eventos en cola en registros (normalmente arranca solo) |
 | `eval …` | el banco de pruebas: latencia, eliminación de secretos, calidad, recuperación, costo |
@@ -270,7 +323,7 @@ flowchart LR
 
 1. **Captura.** `quipu hook` lee una carga útil de hook, elimina los secretos, escribe un archivo en la cola y termina.
 2. **Escritura.** Al final de un turno, un drenaje independiente envía los eventos en cola por la cadena de modelos del espacio, pasando de un backend al siguiente si uno falla. Lo que escribe el modelo se valida, se vuelve a depurar de secretos y se añade al diario; un registro que ya existe recibe una versión nueva en lugar de un duplicado.
-3. **Recuperación.** `quipu context` imprime el bloque `<quipu-memory>` al iniciar la sesión. `quipu mcp` ofrece las herramientas de lectura: `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`. Los registros vuelven como datos delimitados y etiquetados, solo dentro del proyecto al que pertenecen.
+3. **Recuperación.** `quipu context` imprime el bloque `<quipu-memory>` al iniciar la sesión. `quipu mcp` ofrece las herramientas de lectura: `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`; en un espacio con `writer = agent`, también `mem_note`, con la que el agente guarda una nota. Los registros vuelven como datos delimitados y etiquetados, solo dentro del proyecto al que pertenecen.
 4. **Sincronización.** Un espacio con almacén y clave publica tras un drenaje y recoge los paquetes de los demás dispositivos al iniciar la sesión y cada cinco minutos mientras hay un agente abierto.
 
 ## Diseño
