@@ -230,6 +230,7 @@ impl Server {
                 .or_else(|| self.project.clone())
         };
         let query = Query {
+            without: None,
             text,
             project: project.as_deref(),
             kind: arg_str(args, "kind"),

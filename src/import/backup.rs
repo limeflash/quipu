@@ -320,6 +320,7 @@ mod tests {
                 .iter()
                 .map(|text| {
                     let query = crate::search::Query {
+                        without: None,
                         text,
                         project: None,
                         kind: None,

@@ -425,7 +425,7 @@ mod tests {
             kept
         };
         let rule = "always answer in Russian";
-        for writer in ["exchanges", "labels", "agent"] {
+        for writer in ["exchanges", "labels", "agent", "model"] {
             let kept = turn(writer, rule, "Done.").unwrap();
             assert_eq!(kept, format!("User: {rule}\n\nAgent: Done."));
             let kept = turn(writer, rule, "").unwrap();
@@ -435,7 +435,6 @@ mod tests {
         }
         let long = "It is on port 6432, which the service file sets, and the client reads it from there at start.";
         assert!(turn("exchanges", "go on", long).is_some());
-        assert_eq!(turn("model", rule, "Done."), None);
     }
 
     #[test]

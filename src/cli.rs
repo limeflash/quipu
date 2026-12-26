@@ -180,6 +180,7 @@ pub fn search(args: &[String]) -> i32 {
     let _ = store.maintain();
     let project = args.get("project").map(str::to_lowercase);
     let query = Query {
+        without: None,
         text: &text,
         project: project.as_deref(),
         kind: args.get("kind"),

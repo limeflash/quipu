@@ -17,7 +17,7 @@
 //!    After three failures that may be its own fault (see [`Cause`]) it is
 //!    parked and reported.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -58,7 +58,7 @@ const MAX_SUPERSEDES: usize = 3;
 /// A turn with no change, a final message shorter than this and nothing
 /// recorded yet for the user's words to correct costs no call.
 const MIN_FINAL_FOR_SUMMARY: usize = 500;
-/// A final message shorter than this ("Done.") is not kept as an exchange.
+/// A final message shorter than this ("Done.") alone does not make an exchange.
 pub const MIN_EXCHANGE: usize = 80;
 /// Final messages shown to the model when several turns of a session are
 /// taken at once: the latest ones, up to this many characters in all.
@@ -505,12 +505,39 @@ fn captured_at(stem: &str) -> Option<u64> {
     stem.get(..20)?.parse().ok()
 }
 
-/// The id of the exchange that ends with `end`, if that says enough to keep
-/// one. It is named by the end of its turn alone: a round that is run again
-/// after a failure may no longer see where the work was.
-fn exchange_id(session: &str, end: &Event) -> Option<u128> {
-    (end.kind == Kind::TurnEnd && end.output.trim().chars().count() >= MIN_EXCHANGE)
-        .then(|| turn_id(session, end))
+/// The id of the exchange of a turn whose work a model reads, if its words
+/// say enough to keep one: a model leaves out much of what the user wrote,
+/// also when the answer is "Done." What a program wrote does not count, and a
+/// turn that goes on has none yet. It is named by the end of its turn alone:
+/// a round that is run again after a failure may no longer see where the work
+/// was.
+fn exchange_id(session: &str, turn: &[Event]) -> Option<u128> {
+    let end = turn.last()?;
+    let ended = end.kind == Kind::TurnEnd;
+    if !ended && turn.iter().any(|e| e.kind == Kind::Change) {
+        return None;
+    }
+    let answer = if ended { end.output.trim() } else { "" };
+    let by_user = |e: &&Event| e.kind == Kind::Prompt && !e.program;
+    let asked = turn
+        .iter()
+        .filter(by_user)
+        .map(|e| e.input.trim().chars().count())
+        .sum();
+    let keep = if asked == 0 {
+        answer.chars().count() >= MIN_EXCHANGE
+    } else {
+        writer::worth_keeping(asked, answer)
+    };
+    keep.then(|| turn_id(session, end))
+}
+
+/// Whether an exchange was kept for the user's words alone. The model that
+/// writes records is not shown it: it holds nothing that was found out, and
+/// would stand in front of the records that do.
+fn words_alone(record: &Version) -> bool {
+    let answer = record.what.split_once("\n\nAgent: ").map_or("", |a| a.1);
+    record.kind == EXCHANGE && answer.chars().count() < MIN_EXCHANGE
 }
 
 fn turn_id(session: &str, end: &Event) -> u128 {
@@ -993,8 +1020,10 @@ impl Session<'_> {
             });
         }
         let mut index = Index::open(self.opts.space_dir)?;
-        let mine: Vec<Version> = index
-            .ask(|index| index.by_session(&self.id))?
+        let mut mine = index.ask(|index| index.by_session(&self.id))?;
+        let mut without: HashSet<u128> = mine.iter().map(|r| r.id).collect();
+        mine.retain(|r| !words_alone(r));
+        let mine: Vec<Version> = mine
             .into_iter()
             .filter(|r| r.origin == CAPTURED && (r.project == project || r.project == USER_SCOPE))
             .collect();
@@ -1035,18 +1064,33 @@ impl Session<'_> {
         let related: Vec<Version> = if subject.trim().is_empty() {
             Vec::new()
         } else {
-            let query = Query {
-                text: &subject,
-                project: Some(project),
-                limit: MAX_RELATED,
-                ..Query::default()
-            };
-            index
-                .ask(|index| index.search(&query))?
-                .into_iter()
+            let mut hits = Vec::new();
+            // Whoever asked the same in the same words comes first: looked
+            // for again without them, a few times at most.
+            for _ in 0..3 {
+                let query = Query {
+                    text: &subject,
+                    project: Some(project),
+                    without: Some(&without),
+                    limit: MAX_RELATED,
+                    ..Query::default()
+                };
+                hits = index.ask(|index| index.search(&query))?;
+                let known = without.len();
+                without.extend(
+                    hits.iter()
+                        .map(|h| &h.record)
+                        .filter(|r| words_alone(r))
+                        .map(|r| r.id),
+                );
+                if without.len() == known {
+                    break;
+                }
+            }
+            hits.into_iter()
                 .filter(|hit| hit.superseded_by.is_none())
                 .map(|hit| hit.record)
-                .filter(|r| r.session != self.id && r.kind != SUMMARY)
+                .filter(|r| r.session != self.id && r.kind != SUMMARY && !words_alone(r))
                 // Without a model the exchanges of later sessions are there
                 // already.
                 .filter(|r| r.kind != EXCHANGE || !self.came_later(r, &[]))
@@ -1467,15 +1511,6 @@ impl Session<'_> {
     ) -> io::Result<Option<Version>> {
         let ended = end.kind == Kind::TurnEnd;
         let final_message = if ended { end.output.trim() } else { "" };
-        let keep = if self.opts.writer.needs_model() {
-            exchange_id(&self.id, end).is_some()
-        } else {
-            let asked = prompts.iter().map(|p| p.input.trim().chars().count()).sum();
-            !facts.is_empty() || writer::worth_keeping(asked, final_message)
-        };
-        if !keep {
-            return Ok(None);
-        }
         let id = turn_id(&self.id, end);
         self.answers.push(id);
         if let Some(old) = index.ask(|index| index.by_prefix(&id_hex(id)))? {
@@ -1715,6 +1750,7 @@ impl Session<'_> {
         let may_correct = recorded.iter().any(|r| {
             r.origin == CAPTURED
                 && r.kind != SUMMARY
+                && !words_alone(r)
                 && r.project == about
                 && (!prompts.is_empty()
                     || !(tasks.is_empty() && reports.is_empty()) && r.kind != EXCHANGE)
@@ -1799,9 +1835,8 @@ impl Session<'_> {
     ) -> io::Result<String> {
         let mut written = Vec::new();
         for turn in events.split_inclusive(|e| e.kind == Kind::TurnEnd) {
-            // Without a model a turn that never ended is kept as it is.
             let by_model = self.opts.writer.needs_model();
-            let Some(end) = turn.last().filter(|e| !by_model || e.kind == Kind::TurnEnd) else {
+            let Some(end) = turn.last() else {
                 break;
             };
             let did = turn.iter().filter(|_| !by_model).map(|e| &e.event);
@@ -1823,7 +1858,20 @@ impl Session<'_> {
             {
                 worked_in = project;
             }
-            written.extend(self.exchange(&worked_in, &prompts, end, &facts, index)?);
+            let keep = if by_model {
+                exchange_id(&self.id, turn).is_some()
+            } else {
+                let answer = if end.kind == Kind::TurnEnd {
+                    end.output.trim()
+                } else {
+                    ""
+                };
+                let asked = prompts.iter().map(|p| p.input.trim().chars().count()).sum();
+                !facts.is_empty() || writer::worth_keeping(asked, answer)
+            };
+            if keep {
+                written.extend(self.exchange(&worked_in, &prompts, end, &facts, index)?);
+            }
         }
         if !self.opts.writer.needs_model() {
             self.report.records += written.len();
@@ -1869,7 +1917,8 @@ fn prune_archive(space_dir: &Path, now: u64) {
 
 /// Whether every exchange these events hold is in the index.
 fn exchanges_written(index: &mut Index, session: &str, events: &[Event]) -> io::Result<bool> {
-    for id in events.iter().filter_map(|e| exchange_id(session, e)) {
+    let turns = events.split_inclusive(|e| e.kind == Kind::TurnEnd);
+    for id in turns.filter_map(|turn| exchange_id(session, turn)) {
         if index.ask(|index| index.by_prefix(&id_hex(id)))?.is_none() {
             return Ok(false);
         }
@@ -2899,7 +2948,7 @@ pub(crate) mod tests {
             .by_session("s1")
             .unwrap()
             .into_iter()
-            .filter(|r| !r.deleted)
+            .filter(|r| !r.deleted && !words_alone(r))
             .map(|r| r.title)
             .collect();
         out.sort();
@@ -3006,9 +3055,9 @@ pub(crate) mod tests {
 
         turn(&space, "s1", 2);
         let report = drain(&opts(&space, true), &chain(&space, vec![Ok(REPLY)])).unwrap();
-        assert_eq!((report.records, report.preview.len()), (3, 3));
+        assert_eq!((report.records, report.preview.len()), (3, 4));
         assert!(
-            titles(&space).is_empty(),
+            titles(&space).is_empty() && exchanges(&space, "s1") == 0,
             "a dry run must not write records"
         );
         assert_eq!(
@@ -3099,9 +3148,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_words_of_the_user_are_kept_when_the_answer_is_short_or_none() {
+        let space = temp_space();
+        let asked = "Answer in Russian from now on, and keep the port at 8443";
+        for (n, session, answer) in [(1, "s1", "Done."), (10, "s2", "")] {
+            spool(&space, n, session, "prompt", "", "", asked, "");
+            spool(&space, n + 1, session, "turn_end", "", "", "", answer);
+        }
+        // Never ended, and a day old.
+        spool(&space, 20, "s3", "prompt", "", "", asked, "");
+        let late = Options {
+            now: NOW + 2 * ABANDONED_SECS,
+            ..opts(&space, false)
+        };
+        drain(&late, &chain(&space, vec![])).unwrap();
+        for session in ["s1", "s2", "s3"] {
+            assert_eq!(exchanges(&space, session), 1, "{session}");
+        }
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
     fn a_turn_keeps_its_exchange_and_a_bare_done_does_not() {
         let space = temp_space();
-        turn(&space, "s1", 1);
+        spool(&space, 1, "s1", "prompt", "", "", "go on", "");
+        spool(
+            &space,
+            2,
+            "s1",
+            "event",
+            "Edit",
+            "/nowhere/a.rs",
+            "- a\n+ b",
+            "",
+        );
+        spool(&space, 3, "s1", "turn_end", "", "", "", "Done.");
         drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
         let index = Index::open(&space).unwrap();
         assert!(
@@ -4569,7 +4650,11 @@ pub(crate) mod tests {
         assert!(report.no_model.is_none());
         assert_eq!((report.calls, report.failed), (2, 1));
         assert_eq!(Failures::of(&space, "s1").tries, 1);
-        let kept = |session| Index::open(&space).unwrap().by_session(session).unwrap();
+        let kept = |session| {
+            let mut all = Index::open(&space).unwrap().by_session(session).unwrap();
+            all.retain(|r| r.kind != EXCHANGE);
+            all
+        };
         assert!(kept("s1").is_empty(), "it waits whole");
         assert_eq!(kept("s2").len(), 3);
         fs::remove_dir_all(&space).unwrap();
@@ -5830,9 +5915,10 @@ pub(crate) mod tests {
             .into_iter()
             .filter(|r| r.kind == EXCHANGE)
             .collect();
-        assert_eq!(exchanges.len(), 1);
-        assert_eq!(exchanges[0].title, "the sketch");
-        assert!(exchanges[0].project.starts_with(project::LOCAL));
+        assert_eq!(exchanges.len(), 2);
+        let of = |title: &str| exchanges.iter().find(|r| r.title == title).unwrap();
+        assert!(of("the sketch").project.starts_with(project::LOCAL));
+        assert!(of("the app").project.starts_with("github.com/acme/"));
         fs::remove_dir_all(&space).unwrap();
     }
 

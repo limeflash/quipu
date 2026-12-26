@@ -1192,6 +1192,7 @@ impl Server {
         }
         let project = request.param("project").map(str::to_lowercase);
         let query = Query {
+            without: None,
             text,
             project: project.as_deref(),
             kind: request.param("kind").filter(|k| !k.is_empty()),

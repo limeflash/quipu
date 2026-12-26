@@ -71,6 +71,8 @@ pub struct Query<'a> {
     /// Only this project key; `None` searches every project.
     pub project: Option<&'a str>,
     pub kind: Option<&'a str>,
+    /// Records that are not looked for: they take no place and raise no bar.
+    pub without: Option<&'a HashSet<u128>>,
     pub strict: bool,
     pub limit: usize,
     /// For the recency boost; 0 disables it.
@@ -453,6 +455,7 @@ impl Searcher<'_> {
                 .project
                 .is_none_or(|p| m.project == p || m.project == self.user)
             && self.kind.is_none_or(|k| m.kind == k)
+            && self.query.without.is_none_or(|ids| !ids.contains(&m.id))
     }
 
     /// Where the current version of record `id` is, if it is live and
