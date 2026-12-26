@@ -2,8 +2,9 @@
 //!
 //! `log/<machine>/<hlc>-<pid>-<rand>.seg`. A writer puts all of its versions
 //! into one new file, flushes it, and renames it into place. A segment never
-//! changes after that. Nothing is shared between writers, so there is no
-//! lock, and a reader sees a segment whole or not at all.
+//! changes after that, unless a record is erased from it ([`Alone`]).
+//! Nothing is shared between writers, so they do not wait for each other,
+//! and a reader sees a segment whole or not at all.
 //!
 //! Inside a segment every version is framed as `<length> <checksum>\n<json>\n`.
 //! A frame that does not check out ends the reading of that segment and is
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use crate::json;
 use crate::newfile;
-use crate::record::{Version, fnv64};
+use crate::record::{Version, fnv64, parse_id};
 
 const LOG_DIR: &str = "log";
 const MAGIC: &str = "quipu-log 1\n";
@@ -185,10 +186,11 @@ fn refused_for_now(e: &io::Error) -> bool {
     cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied
 }
 
-/// Changes each time a compactor is about to remove segments.
+/// Changes each time a compactor is about to remove segments, and when
+/// records have been erased.
 const GENERATION: &str = "generation";
 
-fn generation(space_dir: &Path) -> String {
+pub fn generation(space_dir: &Path) -> String {
     fs::read_to_string(space_dir.join(LOG_DIR).join(GENERATION)).unwrap_or_default()
 }
 
@@ -436,6 +438,201 @@ fn compact_dir(dir: &Path, policy: &Policy, done: &mut Compacted) -> io::Result<
     Ok(())
 }
 
+/// The ids of the erased records, one per line.
+const ERASED_LIST: &str = "erased";
+/// Held shared by everyone who writes to the log or the index, and alone by
+/// who erases (docs/DESIGN.md §4.1, "Erasing").
+const LOCK_FILE: &str = "state/log.lock";
+
+fn lock_file(space_dir: &Path) -> io::Result<File> {
+    let path = space_dir.join(LOCK_FILE);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+/// A share in the log's lock: nothing is erased while it is held.
+pub struct Shared(File);
+
+impl Shared {
+    fn wait(space_dir: &Path) -> io::Result<Shared> {
+        let file = lock_file(space_dir)?;
+        file.lock_shared()?;
+        Ok(Shared(file))
+    }
+
+    /// `None` while records are being erased.
+    pub fn take(space_dir: &Path) -> io::Result<Option<Shared>> {
+        let file = lock_file(space_dir)?;
+        match file.try_lock_shared() {
+            Ok(()) => Ok(Some(Shared(file))),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// The ids of the records that were erased. No version of them is ever
+/// written again.
+pub fn erased(space_dir: &Path) -> io::Result<HashSet<u128>> {
+    match fs::read_to_string(space_dir.join(LOG_DIR).join(ERASED_LIST)) {
+        Ok(text) => text
+            .lines()
+            .map(|line| {
+                parse_id(line).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "the list of erased records is damaged",
+                    )
+                })
+            })
+            .collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `bytes` name one of `ids`, as a run of 32 hex digits.
+pub fn names_any(bytes: &[u8], ids: &HashSet<u128>) -> bool {
+    bytes.split(|b| !b.is_ascii_hexdigit()).any(|word| {
+        word.len() == 32
+            && std::str::from_utf8(word)
+                .ok()
+                .and_then(parse_id)
+                .is_some_and(|id| ids.contains(&id))
+    })
+}
+
+/// The log with nobody else writing to it or to the index: the only way to
+/// take something out of a segment.
+pub struct Alone<'a> {
+    space_dir: &'a Path,
+    lock: File,
+}
+
+impl Drop for Alone<'_> {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
+}
+
+impl<'a> Alone<'a> {
+    /// Waits for those who write at this moment: each takes a moment only.
+    pub fn wait(space_dir: &'a Path) -> io::Result<Alone<'a>> {
+        let lock = lock_file(space_dir)?;
+        lock.lock()?;
+        Ok(Alone { space_dir, lock })
+    }
+
+    /// Appends the marks of erased records.
+    pub fn mark(&self, machine: u64, marks: &[Version]) -> io::Result<()> {
+        write_segment(self.space_dir, machine, marks, true).map(|_| ())
+    }
+
+    /// Closes `ids` for every later version.
+    pub fn close(&self, ids: &HashSet<u128>) -> io::Result<()> {
+        let mut all = erased(self.space_dir)?;
+        all.extend(ids);
+        let mut lines: Vec<String> = all.into_iter().map(crate::record::id_hex).collect();
+        lines.sort();
+        let root = self.space_dir.join(LOG_DIR);
+        fs::create_dir_all(&root)?;
+        newfile::replace_private(&root.join(ERASED_LIST), &(lines.join("\n") + "\n"))?;
+        sync_dir(&root)
+    }
+
+    /// The segments that hold a version of `ids` other than a mark. Those
+    /// that name one only in a part that cannot be read are left out.
+    pub fn holding(&self, ids: &HashSet<u128>) -> io::Result<Vec<PathBuf>> {
+        let mut out = Vec::new();
+        for segment in listing(self.space_dir)? {
+            if without(&fs::read(&segment.path)?, ids).0.is_some() {
+                out.push(segment.path);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Replaces a segment by one without the versions of `ids`, under the
+    /// same name. Everything else in it stays byte for byte.
+    pub fn erase(&self, segment: &Path, ids: &HashSet<u128>) -> io::Result<()> {
+        if let Some(rest) = without(&fs::read(segment)?, ids).0 {
+            newfile::replace_private(segment, &rest)?;
+            sync_dir(segment.parent().unwrap_or(self.space_dir))?;
+        }
+        Ok(())
+    }
+
+    /// The folders in which only the log's and the index's writers make files.
+    pub fn folders(&self) -> io::Result<Vec<PathBuf>> {
+        let root = self.space_dir.join(LOG_DIR);
+        let mut out = vec![self.space_dir.join(crate::index::RUNS_DIR)];
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                out.push(entry.path());
+            }
+        }
+        out.push(root);
+        Ok(out)
+    }
+
+    /// Tells every open index that what it holds is out of date.
+    pub fn changed(&self) -> io::Result<()> {
+        let root = self.space_dir.join(LOG_DIR);
+        fs::create_dir_all(&root)?;
+        next_generation(&root)
+    }
+}
+
+/// Segments that name one of `ids` in a part that cannot be read.
+pub fn unreadable_with(space_dir: &Path, ids: &HashSet<u128>) -> io::Result<usize> {
+    let mut count = 0;
+    visit(space_dir, &|_| false, &mut |_, read| {
+        count += usize::from(without(&read?, ids).1);
+        Ok(())
+    })?;
+    Ok(count)
+}
+
+/// The bytes of a segment without the versions of `ids`, marks excepted, if
+/// it holds any; and whether its unreadable rest names one of them.
+fn without(bytes: &[u8], ids: &HashSet<u128>) -> (Option<Vec<u8>>, bool) {
+    if !names_any(bytes, ids) {
+        return (None, false);
+    }
+    let Some(mut rest) = bytes.strip_prefix(MAGIC.as_bytes()) else {
+        return (None, true);
+    };
+    let mut out = MAGIC.as_bytes().to_vec();
+    let mut found = false;
+    while !rest.is_empty() {
+        let before = rest;
+        let Some(version) = frame(&mut rest) else {
+            break;
+        };
+        if ids.contains(&version.id) && !version.is_mark() {
+            found = true;
+        } else {
+            out.extend_from_slice(&before[..before.len() - rest.len()]);
+        }
+    }
+    // Empty for a whole segment.
+    out.extend_from_slice(rest);
+    (found.then_some(out), names_any(rest, ids))
+}
+
 pub fn append(space_dir: &Path, machine: u64, versions: &[Version]) -> io::Result<PathBuf> {
     append_with(space_dir, machine, versions, true)
 }
@@ -443,6 +640,26 @@ pub fn append(space_dir: &Path, machine: u64, versions: &[Version]) -> io::Resul
 /// Like [`append`]; `durable: false` skips the flush. Only for throwaway
 /// data such as the synthetic stores of the eval harness.
 pub fn append_with(
+    space_dir: &Path,
+    machine: u64,
+    versions: &[Version],
+    durable: bool,
+) -> io::Result<PathBuf> {
+    let _shared = Shared::wait(space_dir)?;
+    let erased = erased(space_dir)?;
+    if let Some(v) = versions
+        .iter()
+        .find(|v| erased.contains(&v.id) && !v.is_mark())
+    {
+        return Err(io::Error::other(format!(
+            "record #{} was erased and cannot be written again",
+            crate::record::short_id(v.id)
+        )));
+    }
+    write_segment(space_dir, machine, versions, durable)
+}
+
+fn write_segment(
     space_dir: &Path,
     machine: u64,
     versions: &[Version],
@@ -558,12 +775,12 @@ pub fn bases(space_dir: &Path, ids: &HashSet<u128>) -> io::Result<Bases> {
 /// Makes the rename itself durable. Not needed, and not possible this way,
 /// on Windows.
 #[cfg(unix)]
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
 #[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> io::Result<()> {
+pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 

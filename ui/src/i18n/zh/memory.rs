@@ -119,8 +119,8 @@ pub const TABLE: &[(&str, &str)] = &[
     ("waiting", "等待中"),
     ("turn not ended", "回合未结束"),
     (
-        "The agent stopped before its turn ended and changed no file. It is recorded as it is a day after its last event.",
-        "代理在回合结束前停止，且没有改动任何文件。最后一个事件一天后会按原样记录。",
+        "The last turn has not ended. What still waits is recorded as it is, a day after its last event.",
+        "最后一个回合尚未结束。仍在等待的内容会在最后一个事件一天后按原样记录。",
     ),
     ("done", "已完成"),
     ("parked", "已搁置"),

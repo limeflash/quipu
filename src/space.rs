@@ -7,15 +7,14 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+
+use crate::newfile::ChangeLock;
 
 pub const CONFIG_FILE: &str = "config";
 pub const SPOOL_DIR: &str = "spool";
 /// Held while the config is read, changed and written. A file of its own:
 /// the config itself is replaced by each write.
 const CONFIG_LOCK: &str = "config.lock";
-/// How long a writer waits for another one.
-const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// Overrides the root of all spaces.
 pub const HOME_ENV: &str = "QUIPU_HOME";
@@ -46,17 +45,31 @@ pub fn home() -> Option<PathBuf> {
         let dir = PathBuf::from(dir);
         return dir.is_absolute().then_some(dir);
     }
-    // On Windows the profile comes first: a shell such as Git Bash sets its
-    // own HOME, and the hook and the server must agree on the place.
+    Some(user_home()?.join(".quipu"))
+}
+
+/// The person's home directory.
+pub fn user_home() -> Option<PathBuf> {
+    homes().into_iter().next()
+}
+
+/// Every folder that may be the person's home, the surest first. On Windows
+/// that is the profile: a shell such as Git Bash sets its own HOME, and the
+/// hook and the server must agree on the place.
+pub fn homes() -> Vec<PathBuf> {
     let names: [&str; 2] = if cfg!(windows) {
         ["USERPROFILE", "HOME"]
     } else {
         ["HOME", "USERPROFILE"]
     };
-    let user = names
+    let mut homes: Vec<PathBuf> = names
         .iter()
-        .find_map(|name| std::env::var_os(name).filter(|v| !v.is_empty()))?;
-    Some(PathBuf::from(user).join(".quipu"))
+        .filter_map(std::env::var_os)
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    homes.dedup();
+    homes
 }
 
 /// Lowercase letters, digits and `-`, at most 32 bytes. Keeps the name safe
@@ -114,6 +127,20 @@ pub struct Config {
     /// `remind = on`: the prompt reminder may speak (see `remind`). Off by
     /// default; an experiment.
     pub remind: bool,
+    /// Who writes the records, as `writer::Writer::from_config` reads it;
+    /// empty for the default, a model of the chain.
+    pub writer: String,
+    /// `pace = <minutes>`: how often the program starts a round by itself, as
+    /// `pace::minutes` reads it; empty for off, which is the default.
+    pub pace: String,
+    /// `arrival = on`: a session that moves into another project is given
+    /// its memory (see `arrival`). Off by default.
+    pub arrival: bool,
+    /// `start_chars`, as the config has it; read it through
+    /// [`Config::start_chars`].
+    start_chars: String,
+    /// `helper_commands`, as the config has it (see `helper_commands`).
+    pub helper_commands: String,
     /// The language records are written in, as the config has it; read it
     /// through [`Config::language`], which supplies the default.
     language: String,
@@ -123,6 +150,16 @@ pub struct Config {
 const DEFAULT_LANGUAGE: &str = "English";
 
 impl Config {
+    /// Characters of the session-start block.
+    pub fn start_chars(&self) -> usize {
+        crate::start_block::chars(&self.start_chars)
+    }
+
+    /// See [`crate::start_block::note`].
+    pub fn start_chars_note(&self) -> Option<String> {
+        crate::start_block::note(&self.start_chars)
+    }
+
     pub fn language(&self) -> &str {
         if self.language.is_empty() {
             DEFAULT_LANGUAGE
@@ -160,6 +197,21 @@ fn parse_config(text: &str) -> Config {
         }
         if key.trim() == "remind" {
             config.remind = value.trim() == "on";
+        }
+        if key.trim() == "writer" {
+            config.writer = value.trim().to_string();
+        }
+        if key.trim() == "pace" {
+            config.pace = value.trim().to_string();
+        }
+        if key.trim() == "arrival" {
+            config.arrival = value.trim() == "on";
+        }
+        if key.trim() == "start_chars" {
+            config.start_chars = value.trim().to_string();
+        }
+        if key.trim() == "helper_commands" {
+            config.helper_commands = value.trim().to_string();
         }
         if key.trim() == "language" {
             config.language = value.trim().to_string();
@@ -213,34 +265,10 @@ pub fn set_line(dir: &std::path::Path, key: &str, value: Option<&str>) -> io::Re
     crate::newfile::replace_private(&path, &text)
 }
 
-/// One change of a space's config at a time, between processes as well as
-/// threads. The system releases the lock of a process that ended, however it
-/// ended; one that holds it and does not finish is an error, not a hang.
-fn lock_config(dir: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(dir.join(CONFIG_LOCK))?;
-    let deadline = Instant::now() + LOCK_WAIT;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "another program is changing this space's settings",
-                ));
-            }
-            Err(fs::TryLockError::Error(e)) => return Err(e),
-        }
-    }
+/// One change of a space's config at a time.
+fn lock_config(dir: &Path) -> io::Result<ChangeLock> {
+    let busy = "another program is changing this space's settings";
+    ChangeLock::take(&dir.join(CONFIG_LOCK), busy)
 }
 
 /// Sets or removes the `sync` line.

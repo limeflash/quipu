@@ -53,6 +53,12 @@ fn history(r: &api::Record) -> impl IntoView + use<> {
             tr("Written by hand with quipu add").into(),
             None,
         ));
+    } else if r.origin == "agent-note" {
+        rows.push((
+            fmt::date(&r.written_at),
+            tr("Noted by the agent while it worked").into(),
+            (!r.session.is_empty()).then(|| (true, r.session.clone())),
+        ));
     } else if !r.session.is_empty() {
         rows.push((
             fmt::date(&r.written_at),
@@ -248,6 +254,8 @@ pub fn RecordModal(id: String) -> impl IntoView {
     let request_id = id.clone();
     let map = LocalResource::new(move || async move { api::get::<api::Map>("/api/map").await });
     let moved_to = RwSignal::new(None::<(String, String)>);
+    // The record the dialog that erases for good is open for.
+    let erasing = RwSignal::new(None::<String>);
     let record = LocalResource::new(move || {
         let id = request_id.clone();
         async move { api::get::<api::Record>(&format!("/api/records/{}", api::enc(&id))).await }
@@ -271,6 +279,7 @@ pub fn RecordModal(id: String) -> impl IntoView {
             let title_style = format!("margin:0;font-size:18px;line-height:26px;font-weight:600;letter-spacing:-0.01em;{}", if r.replaced_by.is_some() { "text-decoration:line-through;text-decoration-color:#5C5D63;color:#9A9BA1" } else { "" });
             let copy_id = r.id.clone();
             let delete_id = r.id.clone();
+            let erase_id = r.id.clone();
             let movable = r.project != "@user" && !r.project.is_empty();
             let (move_id, move_project) = (r.id.clone(), r.project.clone());
             let hist = history(&r); let start = start_line(&r); let strip_record = r.clone();
@@ -281,10 +290,11 @@ pub fn RecordModal(id: String) -> impl IntoView {
               <dl style="margin: 0; display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 10px 16px">{field("Why", r.why)}{field("Where", r.place)}{field("Learned", r.learned)}{(!r.keywords.is_empty()).then(|| view! { <dt class="t3">{tr("words")}</dt><dd style="margin: 0; display: flex; flex-wrap: wrap; gap: 4px">{r.keywords.into_iter().map(|w| view! { <span style="height: 22px; line-height: 22px; padding: 0 8px; border-radius: 6px; background: #232428; font-size: 12px; color: #C9CACE">{w}</span> }).collect_view()}</dd> })}</dl>
               <div class="t2" style="display:flex; flex-wrap:wrap; gap:8px">{(r.recorded_again > 0).then(|| tf("seen ×{n}", &[("n", r.recorded_again.to_string())]))}{(!r.sources.is_empty()).then(|| tn("rests on {n} event|rests on {n} events", r.sources.len() as u64))}{(!r.topic_key.is_empty()).then(|| view! { <span>{r.topic_key}</span> })}{r.replaces.into_iter().map(|id| { let label = short(&id); view! { <button type="button" style="color: #4C8DFF" on:click=move |_| shared.record.set(Some(id.clone()))>{tf("replaces #{id}", &[("id", label.clone())])}</button> } }).collect_view()}</div>
               {hist}{move || { let r = strip_record.clone(); map.get().map(|result| match result { Ok(m) => memory_strip(m, r).into_any(), Err(failure) => view! { <Failed failure=failure/> }.into_any() }) }}{start}
-              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid #232428"><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Edit")}</button><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Mark replaced")}</button><button type="button" class="btn" on:click=move |_| { let _ = window().navigator().clipboard().write_text(&copy_id); }>{tr("Copy id")}</button>{movable.then(|| view! { <MoveButton id=move_id project=move_project moved=Callback::new({ let id = r.id.clone(); move |to| moved_to.set(Some((id.clone(), to))) })/> })}<DeleteButton id=delete_id/></div>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid #232428"><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Edit")}</button><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Mark replaced")}</button><button type="button" class="btn" on:click=move |_| { let _ = window().navigator().clipboard().write_text(&copy_id); }>{tr("Copy id")}</button>{movable.then(|| view! { <MoveButton id=move_id project=move_project moved=Callback::new({ let id = r.id.clone(); move |to| moved_to.set(Some((id.clone(), to))) })/> })}<DeleteButton id=delete_id/><span class="t3" style="flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 12px"><span style="flex: 1 1 280px">{tr("Delete takes the record out of every answer and can be undone; its text stays in the history. Erase removes the text itself.")}</span><button type="button" aria-haspopup="dialog" on:click=move |_| erasing.set(Some(erase_id.clone())) style="text-decoration: underline; text-decoration-color: #5C5D63; text-underline-offset: 3px">{tr("Erase for good…")}</button></span></div>
             }.into_any()
           } })}
         </aside>
+        <crate::screens::erase::Erasing open=erasing/>
       </div>
     }
 }

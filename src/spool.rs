@@ -15,7 +15,12 @@ const EXT: &str = "json";
 /// No fsync: this runs on every tool call, and a flush would cost more than
 /// one event lost to a power cut is worth (DESIGN.md §2.2).
 pub fn write(dir: &Path, body: &str) -> io::Result<()> {
-    newfile::create(dir, &newfile::stem(time::now_nanos()), EXT, |tmp| {
+    write_named(dir, &newfile::stem(time::now_nanos()), body)
+}
+
+/// [`write`] under a name of the caller's choice (see [`newfile::stem`]).
+pub fn write_named(dir: &Path, stem: &str, body: &str) -> io::Result<()> {
+    newfile::create(dir, stem, EXT, |tmp| {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]

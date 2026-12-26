@@ -25,15 +25,17 @@
 //! footer        section offsets, counts, statistics, "QUIPURUN"
 //! ```
 //!
-//! A run is derived data: it is written without fsync and can always be
-//! rebuilt from the log. The footer is written last and records the file's
-//! length, so a run cut short is recognised and ignored.
+//! A run is derived data and can always be rebuilt from the log. It is on the
+//! disk before it gets its name. The footer is written last and records the
+//! file's length, so a run cut short is recognised and ignored; damage inside
+//! the sections is found when they are read ([`Run::failed`]).
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::json;
 use crate::record::Version;
@@ -247,7 +249,8 @@ fn write_to(path: &Path, versions: &[Version], covered: &[u64]) -> io::Result<()
     w.put(&sum_len.to_le_bytes())?;
     w.put(&max_hlc.to_le_bytes())?;
     w.put(MAGIC)?;
-    w.out.flush()
+    w.out.flush()?;
+    w.out.get_ref().sync_all()
 }
 
 /// The fixed-size part of the docs table that is not in [`Meta`]: where the
@@ -268,6 +271,7 @@ pub struct Run {
     /// Hashes of the names of the log segments this run was built from.
     pub covered: Vec<u64>,
     table: OnceLock<(Vec<Meta>, Vec<Location>)>,
+    failed: AtomicBool,
 }
 
 #[cfg(unix)]
@@ -383,7 +387,22 @@ impl Run {
             max_hlc: u64_at(&foot, stats + 8),
             covered,
             table: OnceLock::new(),
+            failed: AtomicBool::new(false),
         })
+    }
+
+    /// True once something in the file could not be read or made no sense.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
+    fn damaged(&self, what: &'static str) -> io::Error {
+        self.failed.store(true, Ordering::Relaxed);
+        bad(what)
+    }
+
+    fn read(&self, at: u64, len: usize) -> io::Result<Vec<u8>> {
+        read_at(&self.file, at, len).inspect_err(|_| self.failed.store(true, Ordering::Relaxed))
     }
 
     pub fn records(&self) -> u32 {
@@ -402,11 +421,7 @@ impl Run {
         if let Some(table) = self.table.get() {
             return Ok(table);
         }
-        let raw = read_at(
-            &self.file,
-            self.section(Section::Docs),
-            self.records as usize * DOC_LEN,
-        )?;
+        let raw = self.read(self.section(Section::Docs), self.records as usize * DOC_LEN)?;
         let records_end = self.section(Section::Docs);
         let mut metas = Vec::with_capacity(self.records as usize);
         let mut locations = Vec::with_capacity(self.records as usize);
@@ -417,7 +432,7 @@ impl Run {
                     .checked_add(u64::from(len))
                     .is_none_or(|end| end > records_end)
             {
-                return Err(bad("record outside the records section"));
+                return Err(self.damaged("record outside the records section"));
             }
             metas.push(Meta {
                 id: u128_at(d, 0),
@@ -434,7 +449,7 @@ impl Run {
             locations.push((at, len));
         }
         if metas.windows(2).any(|w| w[0].id >= w[1].id) {
-            return Err(bad("docs table is not sorted"));
+            return Err(self.damaged("docs table is not sorted"));
         }
         Ok(self.table.get_or_init(|| (metas, locations)))
     }
@@ -445,12 +460,12 @@ impl Run {
             .1
             .get(doc as usize)
             .ok_or_else(|| bad("no such record"))?;
-        let raw = read_at(&self.file, at, len as usize)?;
-        let text = std::str::from_utf8(&raw).map_err(|_| bad("record is not UTF-8"))?;
+        let raw = self.read(at, len as usize)?;
+        let text = std::str::from_utf8(&raw).map_err(|_| self.damaged("record is not UTF-8"))?;
         json::parse(text)
             .ok()
             .and_then(|v| Version::from_json(&v))
-            .ok_or_else(|| bad("record does not parse"))
+            .ok_or_else(|| self.damaged("record does not parse"))
     }
 
     pub fn versions(&self) -> io::Result<Vec<Version>> {
@@ -458,20 +473,15 @@ impl Run {
     }
 
     fn word(&self, n: u64) -> io::Result<Vec<u8>> {
-        let entry = read_at(
-            &self.file,
+        let entry = self.read(
             self.section(Section::TermIndex) + n * TERM_LEN as u64,
             TERM_LEN,
         )?;
         let (at, len) = (u64::from(u32_at(&entry, 0)), u64::from(u32_at(&entry, 4)));
         if at + len > self.section_len(Section::TermText) {
-            return Err(bad("word outside the dictionary"));
+            return Err(self.damaged("word outside the dictionary"));
         }
-        read_at(
-            &self.file,
-            self.section(Section::TermText) + at,
-            len as usize,
-        )
+        self.read(self.section(Section::TermText) + at, len as usize)
     }
 
     /// Finds `term` in the sorted dictionary: `(postings offset, count)`.
@@ -480,20 +490,15 @@ impl Run {
         let (mut low, mut high) = (0u64, u64::from(self.terms));
         while low < high {
             let mid = low + (high - low) / 2;
-            let entry = read_at(
-                &self.file,
+            let entry = self.read(
                 self.section(Section::TermIndex) + mid * TERM_LEN as u64,
                 TERM_LEN,
             )?;
             let (at, len) = (u64::from(u32_at(&entry, 0)), u64::from(u32_at(&entry, 4)));
             if at + len > text_len {
-                return Err(bad("word outside the dictionary"));
+                return Err(self.damaged("word outside the dictionary"));
             }
-            let word = read_at(
-                &self.file,
-                self.section(Section::TermText) + at,
-                len as usize,
-            )?;
+            let word = self.read(self.section(Section::TermText) + at, len as usize)?;
             match word.as_slice().cmp(term) {
                 std::cmp::Ordering::Less => low = mid + 1,
                 std::cmp::Ordering::Greater => high = mid,
@@ -528,18 +533,14 @@ impl Part for Run {
             .checked_add(bytes)
             .is_none_or(|end| end > self.section_len(Section::Postings))
         {
-            return Err(bad("postings outside their section"));
+            return Err(self.damaged("postings outside their section"));
         }
-        let raw = read_at(
-            &self.file,
-            self.section(Section::Postings) + at,
-            bytes as usize,
-        )?;
+        let raw = self.read(self.section(Section::Postings) + at, bytes as usize)?;
         let mut out = Vec::with_capacity(count as usize);
         for p in raw.as_chunks::<POSTING_LEN>().0 {
             let doc = u32_at(p, 0);
             if doc >= self.records {
-                return Err(bad("posting names a record that does not exist"));
+                return Err(self.damaged("posting names a record that does not exist"));
             }
             out.push((
                 doc,
@@ -553,8 +554,7 @@ impl Part for Run {
         let (mut low, mut high) = (0u64, u64::from(self.grams));
         while low < high {
             let mid = low + (high - low) / 2;
-            let entry = read_at(
-                &self.file,
+            let entry = self.read(
                 self.section(Section::GramIndex) + mid * GRAM_LEN as u64,
                 GRAM_LEN,
             )?;
@@ -567,13 +567,10 @@ impl Part for Run {
                         .checked_add(count * 4)
                         .is_none_or(|end| end > self.section_len(Section::GramPostings))
                     {
-                        return Err(bad("trigram postings outside their section"));
+                        return Err(self.damaged("trigram postings outside their section"));
                     }
-                    let raw = read_at(
-                        &self.file,
-                        self.section(Section::GramPostings) + at,
-                        count as usize * 4,
-                    )?;
+                    let raw =
+                        self.read(self.section(Section::GramPostings) + at, count as usize * 4)?;
                     let docs: Vec<u32> = raw
                         .as_chunks::<4>()
                         .0
@@ -581,7 +578,9 @@ impl Part for Run {
                         .map(|c| u32_at(c, 0))
                         .collect();
                     if docs.iter().any(|&doc| doc >= self.records) {
-                        return Err(bad("trigram posting names a record that does not exist"));
+                        return Err(
+                            self.damaged("trigram posting names a record that does not exist")
+                        );
                     }
                     return Ok(docs);
                 }
@@ -600,8 +599,7 @@ impl Part for Run {
     }
 
     fn supers(&self) -> io::Result<Vec<(u128, u128)>> {
-        let raw = read_at(
-            &self.file,
+        let raw = self.read(
             self.section(Section::Supers),
             self.supers_count as usize * 32,
         )?;
@@ -635,6 +633,17 @@ impl Part for Run {
         }
         Ok(out)
     }
+}
+
+/// Damages what a power cut could: the records and the docs table are zeroed,
+/// the footer stays good.
+#[cfg(test)]
+pub fn damage(path: &Path) {
+    let mut bytes = fs::read(path).unwrap();
+    let footer = bytes.len() - FOOTER_LEN;
+    let end = u64_at(&bytes, footer + Section::Covered as usize * 8) as usize;
+    bytes[HEADER_LEN as usize..end].fill(0);
+    fs::write(path, bytes).unwrap();
 }
 
 #[cfg(test)]

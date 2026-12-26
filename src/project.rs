@@ -8,13 +8,14 @@
 //! can afford it.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Key {
     /// `host/owner/repo`, lowercase.
     Remote(String),
-    /// A repository without a usable remote: its root on this machine.
+    /// A repository without a usable remote: its root on this machine, the
+    /// same one for every worktree of it.
     Local(PathBuf),
     /// Not inside a repository.
     None,
@@ -46,7 +47,7 @@ impl Key {
 const MAX_DEPTH: usize = 40;
 
 pub fn key_for(dir: &Path) -> Key {
-    let Some((root, _, common)) = repository(dir) else {
+    let Some((root, git, common)) = repository(dir) else {
         return Key::None;
     };
     let url = fs::read_to_string(common.join("config"))
@@ -54,8 +55,42 @@ pub fn key_for(dir: &Path) -> Key {
         .and_then(|c| origin_url(&c));
     match url.as_deref().and_then(normalize_remote) {
         Some(key) => Key::Remote(key),
-        None => Key::Local(root),
+        None if git == common => Key::Local(normalised(&root)),
+        None => Key::Local(main_root(&common)),
     }
+}
+
+/// The root of the repository whose common git directory a worktree names:
+/// the folder that has this directory as its `.git`, else the one a
+/// submodule's config names, else, for a bare repository, the directory
+/// itself. Never the parent unasked: the git directories of two submodules
+/// lie side by side.
+fn main_root(common: &Path) -> PathBuf {
+    let common = normalised(common);
+    let holds = |root: &&Path| git_dir(root).is_some_and(|git| normalised(&git) == common);
+    if let Some(root) = common.parent().filter(holds) {
+        return root.to_path_buf();
+    }
+    let config = fs::read_to_string(common.join("config")).unwrap_or_default();
+    match config_value(&config, "[core]", "worktree") {
+        Some(root) => normalised(&common.join(root)),
+        None => common,
+    }
+}
+
+/// `path` without `.` and `..`, by its text alone: links stay as written.
+fn normalised(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
 }
 
 /// The repository `dir` is in: its root, its git directory (a worktree's
@@ -265,15 +300,21 @@ fn git_common_dir(root: &Path) -> Option<PathBuf> {
 
 /// The `url` of `[remote "origin"]` in a git config file.
 fn origin_url(config: &str) -> Option<String> {
-    let mut in_origin = false;
+    config_value(config, "[remote\"origin\"]", "url")
+}
+
+/// The first `name` of `section` in a git config file. The section is
+/// written without spaces.
+fn config_value(config: &str, section: &str, name: &str) -> Option<String> {
+    let mut inside = false;
     for line in config.lines() {
         let line = line.trim();
         if line.starts_with('[') {
-            let section: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-            in_origin = section.eq_ignore_ascii_case("[remote\"origin\"]");
-        } else if in_origin
-            && let Some((name, value)) = line.split_once('=')
-            && name.trim().eq_ignore_ascii_case("url")
+            let header: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            inside = header.eq_ignore_ascii_case(section);
+        } else if inside
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case(name)
         {
             return Some(value.trim().trim_matches('"').to_string());
         }
@@ -332,6 +373,14 @@ pub fn fenced(dir: &Path, remotes: &[String], paths: &[String]) -> bool {
     path_refused(dir, paths) || refused(dir, remotes)
 }
 
+/// Whether the space refuses the remote in this key, for a record kept before
+/// the rule was. A key without a remote counts as refused: its repository may
+/// have got one since. Of several remotes the key holds only `origin`.
+pub fn key_refused(key: &str, remotes: &[String]) -> bool {
+    !remotes.is_empty() && key.starts_with(LOCAL)
+        || remotes.iter().any(|pattern| matches(pattern, key))
+}
+
 /// A path as the fence compares it: symlinks resolved as far as the path
 /// exists, `\\?\` dropped, `/` between parts, lower case (over-refusing on a
 /// case-sensitive disk is the safe side), and split into its parts.
@@ -368,19 +417,25 @@ fn path_parts(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// A pattern of `deny_paths` as a path, `~/` written out. `None` for a
-/// relative one: it would be read against wherever the hook runs.
-fn rule_path(pattern: &str) -> Option<PathBuf> {
+/// The folders a pattern of `deny_paths` names: `~/` is written out for every
+/// home the person may mean by it.
+pub fn written(pattern: &str) -> Vec<PathBuf> {
     let pattern = pattern.trim();
-    let home = pattern
-        .strip_prefix("~/")
-        .or(pattern.strip_prefix("~\\"))
-        .zip(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")));
-    let written = match home {
-        Some((rest, home)) => PathBuf::from(home).join(rest),
-        None => PathBuf::from(pattern),
-    };
-    written.is_absolute().then_some(written)
+    match pattern.strip_prefix("~/").or(pattern.strip_prefix("~\\")) {
+        Some(rest) => crate::space::homes()
+            .iter()
+            .map(|home| home.join(rest))
+            .collect(),
+        None => vec![PathBuf::from(pattern)],
+    }
+}
+
+/// The same without a relative one: it would be read against wherever the
+/// hook runs.
+fn rule_paths(pattern: &str) -> impl Iterator<Item = PathBuf> {
+    written(pattern)
+        .into_iter()
+        .filter(|path| path.is_absolute())
 }
 
 /// Whether `path` is on another machine (`\\\\host\\share`). Only Windows
@@ -395,7 +450,7 @@ pub fn on_network(path: &Path) -> bool {
 /// disks. A drive letter may stand for a network folder, so each is resolved;
 /// one that cannot be (its drive is away) is not known.
 pub fn rules_are_local(deny: &[String]) -> bool {
-    deny.iter().filter_map(|p| rule_path(p)).all(|rule| {
+    deny.iter().flat_map(|p| rule_paths(p)).all(|rule| {
         let mut fixed = PathBuf::new();
         for part in rule.components() {
             if part.as_os_str().to_string_lossy().contains('*') {
@@ -416,26 +471,31 @@ pub fn path_refused(dir: &Path, deny: &[String]) -> bool {
     path_rule(dir, deny).is_some()
 }
 
-/// The pattern of `deny` that names a folder `dir` is inside. A pattern is a
+/// The pattern of `deny` that names a folder `dir` is inside, or the
+/// repository that `dir` is a worktree of. A pattern is a
 /// folder (`~/` for the home folder), and any of its parts may hold `*`:
 /// `C:\Users\me\code\acme*` refuses every folder starting so there.
 pub fn path_rule<'a>(dir: &Path, deny: &'a [String]) -> Option<&'a str> {
     if deny.is_empty() {
         return None;
     }
-    let here = path_parts(dir);
+    // A worktree is its repository, wherever it lies.
+    let elsewhere = repository(dir)
+        .filter(|(_, git, common)| git != common)
+        .map(|(_, _, common)| path_parts(&normalised(&common)));
+    let places: Vec<Vec<String>> = std::iter::once(path_parts(dir)).chain(elsewhere).collect();
     let hit = deny.iter().find(|pattern| {
-        let Some(written) = rule_path(pattern) else {
-            return false;
-        };
-        let want = if pattern.contains('*') {
-            path_parts_plain(&written)
-        } else {
-            path_parts(&written)
-        };
-        !want.is_empty()
-            && want.len() <= here.len()
-            && want.iter().zip(&here).all(|(w, h)| matches(w, h))
+        rule_paths(pattern).any(|written| {
+            let want = if pattern.contains('*') {
+                path_parts_plain(&written)
+            } else {
+                path_parts(&written)
+            };
+            !want.is_empty()
+                && places.iter().any(|here| {
+                    want.len() <= here.len() && want.iter().zip(here).all(|(w, h)| matches(w, h))
+                })
+        })
     });
     hit.map(|pattern| pattern.trim())
 }
@@ -606,6 +666,9 @@ mod tests {
             key_for(&worktree),
             Key::Remote("github.com/owner/repo".into())
         );
+        let folder = [repo.to_string_lossy().into_owned()];
+        assert!(path_refused(&worktree.join("src"), &folder));
+        assert!(!path_refused(&base.join("other"), &folder));
 
         // The branch: none on the default one, the worktree's own otherwise.
         fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -665,6 +728,69 @@ mod tests {
         assert_eq!(key_for(&parent), mist);
         assert_eq!(key_for(&parent.join("notes")), mist);
         assert_eq!(key_for(&base.join("other")), Key::None);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn every_worktree_of_a_repository_without_a_remote_has_one_key() {
+        let base = crate::newfile::scratch("one-key");
+        let write = |path: PathBuf, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        // As git lays them out. It writes `/` in these files on Windows too.
+        let linked = |folder: &str, common: &Path| {
+            let git = common.join("worktrees").join(folder.replace('/', "-"));
+            write(git.join("commondir"), "../..\n");
+            let git = git.to_string_lossy().replace('\\', "/");
+            write(base.join(folder).join(".git"), &format!("gitdir: {git}\n"));
+            base.join(folder)
+        };
+        let local = |root: &Path| Key::Local(root.to_path_buf());
+
+        let app = base.join("app");
+        write(app.join(".git/config"), "[core]\n\tbare = false\n");
+        assert_eq!(key_for(&app), local(&app));
+        assert_eq!(key_for(&base.join("app/../app/./src")), local(&app));
+        let app_wt = linked("app-wt", &app.join(".git"));
+        assert_eq!(key_for(&app_wt.join("src")), local(&app));
+        assert_eq!(
+            key_for(&app_wt).project(7),
+            key_for(&app).project(7),
+            "the same text, whatever separator the path had"
+        );
+        assert!(!key_for(&app_wt).project(7).contains(".."));
+
+        // A bare repository is its own folder, not the one it lies in.
+        let bare = base.join("store.git");
+        write(bare.join("config"), "[core]\n\tbare = true\n");
+        assert_eq!(key_for(&linked("store-a", &bare)), local(&bare));
+        assert_eq!(key_for(&linked("store-b", &bare)), local(&bare));
+        // Kept beside its worktrees, it is the folder that points to it.
+        let hub = base.join("hub");
+        write(hub.join(".bare/config"), "[core]\n\tbare = true\n");
+        write(hub.join(".git"), "gitdir: ./.bare\n");
+        assert_eq!(key_for(&hub), local(&hub));
+        assert_eq!(
+            key_for(&linked("hub/main", &hub.join(".bare"))),
+            local(&hub)
+        );
+
+        // Two submodules, and a worktree of each, are two projects.
+        for name in ["one", "two"] {
+            let sub = app.join(name);
+            let git = app.join(".git/modules").join(name);
+            write(
+                sub.join(".git"),
+                &format!("gitdir: ../.git/modules/{name}\n"),
+            );
+            write(
+                git.join("config"),
+                &format!("[core]\n\tworktree = ../../../{name}\n"),
+            );
+            assert_eq!(key_for(&sub), local(&sub));
+            assert_eq!(key_for(&linked(&format!("{name}-wt"), &git)), local(&sub));
+        }
         fs::remove_dir_all(&base).unwrap();
     }
 }

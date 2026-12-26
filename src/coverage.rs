@@ -145,6 +145,15 @@ pub fn lines(space_dir: &Path, space_name: &str) -> Vec<String> {
     )
 }
 
+/// Where Claude Code keeps the transcripts that belong to this space.
+pub(crate) fn claude_roots(home: &Path, space_name: &str) -> Vec<PathBuf> {
+    sources(home, space_name)
+        .into_iter()
+        .filter(|s| s.format == Format::Claude)
+        .map(|s| s.root)
+        .collect()
+}
+
 /// The places whose sessions this space should hold: every Claude config
 /// directory and Codex, unless installed into another space (then its
 /// sessions are that space's). One installed nowhere is kept: that is the
@@ -405,7 +414,7 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
                     "{}: {}{}",
                     s.label,
                     c.1,
-                    if s.hooked { "" } else { " (no hooks)" }
+                    if s.hooked { "" } else { " (hooks incomplete)" }
                 )
             })
             .collect();
@@ -658,8 +667,9 @@ fn hooked_tool(name: &str) -> bool {
         && !name.starts_with("mcp__quipu__")
 }
 
-/// Text Claude Code writes as the user's but that is no prompt: a local
-/// command and its output, a reminder, a notice. Such turns run no hook.
+/// Text that may be Claude Code's own and not a typed prompt: a local command
+/// and its output, a reminder, a notice. Most of it runs no hook, so none of
+/// it counts as a prompt that should have been captured.
 fn markup(text: &str) -> bool {
     text.trim_start().starts_with('<')
 }
@@ -892,11 +902,14 @@ impl Events {
                 // It may lie before the window: too many names there stop
                 // nothing.
                 let files = named(d, MAX_ARCHIVED, &Cell::new(false));
-                files.iter().map(|f| f.0).min()
+                // An imported session's events are older than the capture.
+                let live = |f: &&(u64, PathBuf)| !crate::old_sessions::is_old(&f.1);
+                files.iter().filter(live).map(|f| f.0).min()
             })
             .or_else(|| {
                 let files = named(&spool, MAX_LISTED, &waiting_over);
-                files.iter().map(|f| f.0).min()
+                let live = |f: &&(u64, PathBuf)| !crate::old_sessions::is_old(&f.1);
+                files.iter().filter(live).map(|f| f.0).min()
             });
         let from = time::iso_utc(since.saturating_sub(86_400))[..10].to_string();
         let mut dirs = subdirs(&spool, &waiting_over);
@@ -1006,6 +1019,12 @@ mod tests {
 
     fn quoted(text: &str) -> String {
         json::to_string(&Value::Str(text.to_string()))
+    }
+
+    /// Where Codex keeps a session of that day. A fixed day would leave the
+    /// window that is looked at, and the test would check nothing.
+    fn day_folder(at: u64) -> String {
+        time::iso_utc(at)[..10].replace('-', "/")
     }
 
     fn iso(at: u64) -> String {
@@ -1144,6 +1163,24 @@ mod tests {
             &[r#"{"type":"mode","mode":"normal"}"#.into()],
         );
         assert_eq!(claude_seen(&path, 0), None);
+    }
+
+    #[test]
+    fn an_imported_session_does_not_move_the_start_of_capture_back() {
+        let space = crate::newfile::scratch("coverage-began");
+        let day = space.join(EVENTS_DIR).join("2026-12-20");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(
+            day.join(format!("{:020}-1-0000-old.json", 1_000_000_000u128)),
+            "",
+        )
+        .unwrap();
+        fs::write(
+            day.join(format!("{:020}-1-0000.json", 9_000_000_000u128)),
+            "",
+        )
+        .unwrap();
+        assert_eq!(Events::list(&space, 0).began, Some(9));
     }
 
     #[test]
@@ -1351,7 +1388,7 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(
             lines[0].starts_with(
-                "capture: 2 of 3 recent session(s) have no events (claude: 1, claude account 356dac96: 1 (no hooks)) — run quipu install?"
+                "capture: 2 of 3 recent session(s) have no events (claude: 1, claude account 356dac96: 1 (hooks incomplete)) — run quipu install?"
             ),
             "{lines:?}"
         );
@@ -1423,7 +1460,7 @@ mod tests {
             r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"task_complete"}}}}"#,
             iso(end)
         ));
-        let dir = w.sources[2].root.join("2026/12/16");
+        let dir = w.sources[2].root.join(day_folder(w.now));
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join(format!("rollout-2026-12-16T18-39-56-{id}.jsonl")),
@@ -1536,7 +1573,7 @@ mod tests {
             root: w.root.join("home/.codex/sessions"),
             hooked: true,
         });
-        let dir = w.sources[2].root.join("2026/12/16");
+        let dir = w.sources[2].root.join(day_folder(w.now));
         fs::create_dir_all(&dir).unwrap();
         let start = w.now - 7200;
         let failed =
@@ -1768,7 +1805,7 @@ mod tests {
         let root = crate::newfile::scratch("coverage-sources");
         let home = root.join("home");
         fs::create_dir_all(home.join(".claude")).unwrap();
-        // The default directory, installed here (all five hooks).
+        // The default directory, installed here (all six hooks).
         let hook = |event: &str| {
             let command = if event == "SessionStart" {
                 "quipu context --space personal"
@@ -1779,6 +1816,7 @@ mod tests {
         };
         let events = [
             "PostToolUse",
+            "PostToolUseFailure",
             "UserPromptSubmit",
             "Stop",
             "SessionEnd",

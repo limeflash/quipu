@@ -29,7 +29,10 @@ use crate::bucket::{self, Bucket, BucketKeys};
 use crate::project::LOCAL;
 use crate::record::{Version, fnv64};
 use crate::seal::{self, KEY_LEN, NONCE_LEN};
-use crate::{drain, log, newfile, space, time};
+use crate::{drain, erase, log, newfile, space, time};
+
+/// Takes erased records out of this machine's packs.
+mod scrub;
 
 const KEY_FILE: &str = "sync.key";
 /// The key a rotation has made and not yet put in place.
@@ -61,7 +64,7 @@ pub const MAX_OBJECT: u64 = 64 << 20;
 /// single version larger than this makes a larger pack.
 const PACK_BYTES: usize = 4 * 1024 * 1024;
 /// A version dated further ahead than this is not applied (§6.3).
-const FUTURE_SECS: u64 = 24 * 3600;
+pub(crate) const FUTURE_SECS: u64 = 24 * 3600;
 const PAIR_PREFIX: &str = "quipu-pair-1-";
 /// A pairing string that also carries the bucket and its keys.
 const PAIR_STORE_PREFIX: &str = "quipu-pair-2-";
@@ -410,9 +413,7 @@ impl Keys {
             self.epoch,
             hex(&self.key)
         );
-        let tmp = space_dir.join(format!(".{file}.{:x}.tmp", time::random_u64()));
-        newfile::write_private(&tmp, &body)?;
-        fs::rename(&tmp, space_dir.join(file))
+        newfile::replace_private(&space_dir.join(file), &body)
     }
 
     /// The one string that lets another machine join: the space id, the
@@ -915,6 +916,33 @@ impl Packer<'_> {
     }
 }
 
+/// A packer for this machine's own packs, of which `listed` are in the store.
+fn own_packer<'a>(
+    space_dir: &Path,
+    store: &'a dyn Remote,
+    keys: &'a Keys,
+    machine: u64,
+    listed: &BTreeSet<u64>,
+) -> Result<Packer<'a>, String> {
+    let number_file = state_file(space_dir, NUMBER);
+    let used: u64 = read_lines(&number_file)
+        .map_err(io_text)?
+        .first()
+        .and_then(|line| line.trim().parse().ok())
+        .unwrap_or(0);
+    Ok(Packer {
+        store,
+        keys,
+        machine,
+        last: used.max(last_counted(listed)),
+        number_file: Some(number_file),
+        batch: Vec::new(),
+        bytes: 0,
+        packs: 0,
+        versions: 0,
+    })
+}
+
 /// Publishes the segments this machine wrote that are not in the store.
 /// `names` is a listing of the store.
 fn push(
@@ -963,23 +991,7 @@ fn push(
         return Ok(());
     }
 
-    let number_file = state_file(space_dir, NUMBER);
-    let used: u64 = read_lines(&number_file)
-        .map_err(io_text)?
-        .first()
-        .and_then(|line| line.trim().parse().ok())
-        .unwrap_or(0);
-    let mut packer = Packer {
-        store,
-        keys,
-        machine,
-        last: used.max(last_counted(&listed)),
-        number_file: Some(number_file),
-        batch: Vec::new(),
-        bytes: 0,
-        packs: 0,
-        versions: 0,
-    };
+    let mut packer = own_packer(space_dir, store, keys, machine, &listed)?;
     // Segments with versions not stored yet, each with the packs that hold
     // the rest of it.
     let mut open: Vec<(Vec<String>, Vec<u64>)> = Vec::new();
@@ -1128,6 +1140,7 @@ fn pull(
         );
     }
 
+    let erased = log::erased(space_dir).map_err(io_text)?;
     let mut done = 0usize;
     let mut trouble = None;
     let mut noted: HashSet<u128> = HashSet::new();
@@ -1183,6 +1196,7 @@ fn pull(
             let (kept, ahead): (Vec<Version>, Vec<Version>) = versions
                 .into_iter()
                 .filter(|v| !known.contains(&(v.id, v.identity())))
+                .filter(|v| v.is_mark() || !erased.contains(&v.id))
                 .partition(|v| v.hlc <= limit);
             if !kept.is_empty() {
                 // Before they enter the log: an edit made over there without
@@ -1192,6 +1206,8 @@ fn pull(
                         crate::heads::note(space_dir, &index, &kept, now).map_err(io_text)?,
                     );
                 }
+                let marks: Vec<Version> = kept.iter().filter(|v| v.is_mark()).cloned().collect();
+                erase::received(space_dir, &marks).map_err(io_text)?;
                 log::append(space_dir, from.machine, &kept).map_err(io_text)?;
                 known.extend(kept.iter().map(|v| (v.id, v.identity())));
                 report.versions_received += kept.len();
@@ -1262,6 +1278,10 @@ fn cycle_once(space_dir: &Path) -> Result<Option<Report>, String> {
     let Some(_lock) = drain::Lock::take(&space_dir.join(LOCK_FILE)).map_err(io_text)? else {
         return Ok(None);
     };
+    // Nothing leaves this machine that an erasure has still to remove.
+    if !erase::caught_up(space_dir, drain::exclusive).map_err(io_text)? {
+        return Ok(None);
+    }
     let config = space::read_config(space_dir)
         .map_err(|e| format!("the space's config cannot be read: {e}"))?;
     let store = remote(space_dir, &config.sync)?
@@ -1288,7 +1308,7 @@ fn cycle_once(space_dir: &Path) -> Result<Option<Report>, String> {
     )?;
     delete_replaced(space_dir, &*store, &names, &keys, config.machine_id);
     announce_platform(space_dir, &*store, &keys, config.machine_id);
-    pull(
+    let pulled = pull(
         space_dir,
         &*store,
         &names,
@@ -1296,7 +1316,13 @@ fn cycle_once(space_dir: &Path) -> Result<Option<Report>, String> {
         config.machine_id,
         time::now_secs(),
         &mut report,
-    )?;
+    );
+    // What the marks just taken ask for; the next drain does it if one is
+    // running now.
+    if erase::caught_up(space_dir, drain::exclusive).map_err(io_text)? {
+        scrub::own_packs(space_dir, &*store, &keys, config.machine_id, &mut report)?;
+    }
+    pulled?;
     // When the store was last reached, for whoever asks how sync is doing.
     write_state(&state_file(space_dir, LAST_CYCLE), &format!("{started}\n")).map_err(io_text)?;
     Ok(Some(report))
@@ -1455,6 +1481,10 @@ pub fn rotate(space_dir: &Path) -> Result<Rotation, String> {
     // What the others published goes in first.
     cycle(space_dir)?.ok_or(BUSY)?;
     let _lock = exclusive(space_dir).map_err(io_text)?.ok_or(BUSY)?;
+    if !erase::caught_up(space_dir, drain::exclusive).map_err(io_text)? {
+        return Err(BUSY.into());
+    }
+    let erased = log::erased(space_dir).map_err(io_text)?;
     let config = space::read_config(space_dir)
         .map_err(|e| format!("the space's config cannot be read: {e}"))?;
     let me = config.machine_id;
@@ -1540,6 +1570,7 @@ pub fn rotate(space_dir: &Path) -> Result<Rotation, String> {
                 };
                 let fresh: Vec<Version> = versions
                     .into_iter()
+                    .filter(|v| v.is_mark() || !erased.contains(&v.id))
                     .filter(|v| seen.insert((v.id, v.identity())))
                     .collect();
                 if author != me {
@@ -1660,7 +1691,7 @@ pub fn start_detached(space_dir: &Path, space_name: &str) {
     let syncs = space::read_config(space_dir).is_ok_and(|c| !c.sync.is_empty())
         && space_dir.join(KEY_FILE).exists();
     if syncs {
-        drain::start_own_command("sync", space_name);
+        drain::process::start_own_command("sync", space_name);
     }
 }
 
@@ -1873,7 +1904,7 @@ mod tests {
     }
 
     /// Two machines of one space and the folder between them.
-    fn pair() -> (PathBuf, PathBuf, PathBuf) {
+    pub(super) fn pair() -> (PathBuf, PathBuf, PathBuf) {
         let store = temp("store");
         let a = space::init_in(&temp("a"), "personal").unwrap();
         let b = space::init_in(&temp("b"), "personal").unwrap();
@@ -1887,11 +1918,11 @@ mod tests {
         (a, b, store)
     }
 
-    fn machine(dir: &Path) -> u64 {
+    pub(super) fn machine(dir: &Path) -> u64 {
         space::read_config(dir).unwrap().machine_id
     }
 
-    fn write(dir: &Path, id: u128, hlc: u64, project: &str, title: &str) {
+    pub(super) fn write(dir: &Path, id: u128, hlc: u64, project: &str, title: &str) {
         let version = Version {
             id,
             hlc,

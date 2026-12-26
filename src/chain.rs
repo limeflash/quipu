@@ -10,9 +10,11 @@
 //! (docs/engram.md §3.4): a quota error backs off with doubling delays,
 //! a retired model is switched off until the configuration changes, an
 //! authentication error blocks the whole provider for this call, a network
-//! error is retried soon. State is kept in a small file so that every
+//! error and a refused request are retried soon, a model that replies with
+//! no text a little later. State is kept in a small file so that every
 //! process honours the same back-off.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -21,15 +23,19 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::json::{self, Value};
+use crate::pace::{DAY, HOUR, Limits};
+
+pub mod local;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
 /// An agent's own sign-in check is local and quick; a hung one tells nothing.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10);
-const HOUR: u64 = 3600;
 const QUOTA_FIRST_BLOCK: u64 = 900;
 const QUOTA_MAX_BLOCK: u64 = 7200;
 const AUTH_BLOCK: u64 = 3600;
 const TRANSIENT_BLOCK: u64 = 120;
+/// How long a model rests that gave nothing, also when asked again.
+const EMPTY_BLOCK: u64 = 600;
 /// A model its provider says is gone is left alone for a day, not for good:
 /// the verdict is read from an error message and can be wrong.
 const RETIRED_BLOCK: u64 = 86_400;
@@ -44,6 +50,12 @@ pub struct Reply {
     pub output_tokens: u64,
 }
 
+/// The small fixed request that tells whether a backend works.
+const PROBE: (&str, &str) = (
+    "Reply with one JSON object and nothing else: {\"records\": []}",
+    "This is a connection test. There is nothing to record.",
+);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     /// 429, "usage limit": back off, doubling.
@@ -52,10 +64,17 @@ pub enum Class {
     Retired,
     /// 401/403, not signed in: the provider is skipped.
     Auth,
+    /// 400/413/422: this one request is refused, it may be too long.
+    Refused,
     /// Network, 5xx, timeout: try again soon.
     Transient,
-    /// The backend answered, but with nothing usable.
+    /// The request is too much for a model on this machine: it did not end in
+    /// its time, or does not fit into its context.
+    TooMuch,
+    /// The backend answered, but not with a model's reply.
     Output,
+    /// The model replied with no text.
+    Empty,
 }
 
 #[derive(Debug)]
@@ -81,10 +100,6 @@ pub trait Backend {
     fn name(&self) -> &str;
     /// Backends of one provider share credentials.
     fn provider(&self) -> &str;
-    /// Calls allowed per hour; 0 for no limit.
-    fn hourly_limit(&self) -> usize {
-        0
-    }
     fn call(&self, system: &str, user: &str) -> Result<Reply, Failure>;
     /// Whether its command-line agent says it is signed in, asked without a
     /// request to the model. `None` for a backend with no such agent, or
@@ -106,10 +121,26 @@ pub trait Backend {
 #[derive(Debug, PartialEq)]
 pub struct NoAnswer {
     pub why: String,
-    /// True when at least one backend answered but the answer was unusable:
-    /// the request, not the chain, is the likely problem. False when no
-    /// backend could be reached at all.
-    pub replied: bool,
+    pub got: Got,
+}
+
+/// The most that any backend gave when none gave a usable answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Got {
+    /// Nothing was sent: there is no backend, or every one is waiting.
+    NotAsked,
+    /// No word of a model: none could be reached, or its limit is used up.
+    Silence,
+    /// The request is too much for a model on this machine, and no other
+    /// backend waits out a limit.
+    TooMuch,
+    /// A refusal, or no text also when asked again, from a backend that has
+    /// just answered another request, when no other backend waits out a
+    /// limit: the fault is this one's. Else it is [`Got::Silence`].
+    Empty,
+    /// Text that could not be used: the request, not the chain, is the
+    /// likely problem.
+    Unusable,
 }
 
 /// What one completed call cost.
@@ -126,6 +157,9 @@ pub struct Call {
     /// was sent back for repair (a repair costs the whole prompt again), or
     /// what the caller let pass.
     pub note: String,
+    /// Links to other records in the reply that led nowhere, as the caller
+    /// counted them.
+    pub lost_links: usize,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -134,27 +168,44 @@ struct BackendState {
     strikes: u32,
     disabled: bool,
     last_error: String,
-    /// Times of the calls of the last hour.
+    /// Times of the calls of the last day.
     calls: Vec<u64>,
 }
 
 pub struct Chain {
     backends: Vec<Box<dyn Backend>>,
+    /// Those of each backend, in the same order.
+    limits: Vec<Limits>,
     state_path: PathBuf,
     space_dir: PathBuf,
+    /// When each backend last answered.
+    answered: RefCell<HashMap<String, u64>>,
 }
 
 impl Chain {
     pub fn new(backends: Vec<Box<dyn Backend>>, space_dir: &Path) -> Chain {
         Chain {
+            limits: vec![Limits::default(); backends.len()],
             backends,
             state_path: space_dir.join(STATE_FILE),
             space_dir: space_dir.to_path_buf(),
+            answered: RefCell::default(),
         }
+    }
+
+    /// The same chain with the limits of its backends, in their order.
+    pub fn limited(mut self, limits: Vec<Limits>) -> Chain {
+        assert_eq!(limits.len(), self.backends.len());
+        self.limits = limits;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
         self.backends.is_empty()
+    }
+
+    pub fn has_provider(&self, provider: &str) -> bool {
+        self.backends.iter().any(|b| b.provider() == provider)
     }
 
     fn load(&self) -> HashMap<String, BackendState> {
@@ -248,13 +299,14 @@ impl Chain {
         let mut call = Call::default();
         let mut reasons = Vec::new();
         let mut no_auth: Vec<String> = Vec::new();
-        let mut replied = false;
+        let mut got = Got::NotAsked;
+        let mut one_is_limited = false;
         let started = Instant::now();
 
-        for backend in &self.backends {
+        for (backend, limits) in self.backends.iter().zip(&self.limits) {
             let name = backend.name();
             let st = state.entry(name.to_string()).or_default();
-            st.calls.retain(|&t| t + HOUR > now);
+            st.calls.retain(|&t| t + DAY > now);
             if st.disabled {
                 if st.blocked_until > now {
                     reasons.push(format!("{name}: switched off ({})", st.last_error));
@@ -267,27 +319,35 @@ impl Chain {
             if no_auth.iter().any(|p| p == backend.provider()) {
                 continue;
             }
-            let limit = backend.hourly_limit();
-            if limit > 0 && st.calls.len() >= limit {
-                st.blocked_until = st
-                    .blocked_until
-                    .max(st.calls.iter().min().copied().unwrap_or(now) + HOUR);
-            }
-            if st.blocked_until > now {
+            let limit = limits.rest(&st.calls, now);
+            let until = limit
+                .as_ref()
+                .map_or(0, |(until, _)| *until)
+                .max(st.blocked_until);
+            if until > now {
+                // Until its rests are at their longest: a limit that comes
+                // back four times in a row may be used up for days.
+                one_is_limited |= limit.is_some() || (1..4).contains(&st.strikes);
                 reasons.push(format!(
                     "{name}: waiting {} min",
-                    (st.blocked_until - now).div_ceil(60)
+                    (until - now).div_ceil(60)
                 ));
                 continue;
             }
 
+            let answered = self.answered.borrow().get(name).copied();
+            let works = answered.is_some_and(|at| now < at + EMPTY_BLOCK);
+            let mut mute = !works;
             let mut prompt = user.to_string();
             for round in 0..2 {
                 call.attempts += 1;
+                got = got.max(Got::Silence);
                 st.calls.push(now);
+                let mut empty = false;
                 let problem = match backend.call(system, &prompt) {
                     Ok(reply) => {
-                        replied = true;
+                        got = Got::Unusable;
+                        mute = false;
                         call.input_tokens += reply.input_tokens;
                         call.cached_tokens += reply.cached_tokens;
                         call.output_tokens += reply.output_tokens;
@@ -297,6 +357,7 @@ impl Chain {
                                 st.last_error.clear();
                                 crate::access::clear(&self.space_dir, name);
                                 crate::access::touch(&self.space_dir, name, now);
+                                self.answered.borrow_mut().insert(name.to_string(), now);
                                 call.backend = name.to_string();
                                 call.ms = started.elapsed().as_millis() as u64;
                                 self.save(&state);
@@ -305,7 +366,13 @@ impl Chain {
                             Err(reason) => reason,
                         }
                     }
-                    Err(failure) if failure.class == Class::Output => failure.message,
+                    Err(failure) if matches!(failure.class, Class::Output | Class::Empty) => {
+                        empty = failure.class == Class::Empty;
+                        if works && round > 0 && empty {
+                            got = got.max(Got::Empty);
+                        }
+                        failure.message
+                    }
                     Err(failure) => {
                         st.last_error.clone_from(&failure.message);
                         match failure.class {
@@ -320,6 +387,8 @@ impl Chain {
                                 st.blocked_until = now + RETIRED_BLOCK;
                             }
                             Class::Auth => {
+                                // Not waiting for its limit any more.
+                                st.strikes = 0;
                                 st.blocked_until = now + AUTH_BLOCK;
                                 no_auth.push(backend.provider().to_string());
                                 crate::access::record(
@@ -331,7 +400,12 @@ impl Chain {
                                     now,
                                 );
                             }
-                            Class::Transient | Class::Output => {
+                            Class::Refused if works => got = got.max(Got::Empty),
+                            Class::TooMuch => {
+                                got = got.max(Got::TooMuch);
+                                st.blocked_until = now + TRANSIENT_BLOCK;
+                            }
+                            Class::Refused | Class::Transient | Class::Output | Class::Empty => {
                                 st.blocked_until = now + TRANSIENT_BLOCK
                             }
                         }
@@ -340,24 +414,49 @@ impl Chain {
                     }
                 };
                 // An unusable reply is not the backend's fault: no penalty,
-                // one repair round, then the next backend.
+                // one repair round, then the next backend. One with no text
+                // in it may be: a model that gives nothing else rests.
                 if round == 0 {
                     call.note = problem.clone();
                     prompt = format!(
                         "{user}\n\n## Your previous reply was rejected\n{problem}\nReply again with one JSON object and nothing else."
                     );
                 } else {
+                    // A small request tells whether the model gives nothing
+                    // at all or only nothing for this one.
+                    let room = limits.rest(&st.calls, now).is_none();
+                    if mute && empty && room {
+                        call.attempts += 1;
+                        st.calls.push(now);
+                        if let Ok(reply) = backend.call(PROBE.0, PROBE.1) {
+                            call.input_tokens += reply.input_tokens;
+                            call.cached_tokens += reply.cached_tokens;
+                            call.output_tokens += reply.output_tokens;
+                            self.answered.borrow_mut().insert(name.to_string(), now);
+                            got = got.max(Got::Empty);
+                            mute = false;
+                        }
+                    }
+                    if mute {
+                        st.strikes = 0;
+                        st.last_error.clone_from(&problem);
+                        st.blocked_until = now + EMPTY_BLOCK;
+                    }
                     reasons.push(format!("{name}: unusable reply ({problem})"));
                 }
             }
         }
         self.save(&state);
+        // That one may still take what the others gave nothing for.
+        if one_is_limited && matches!(got, Got::Empty | Got::TooMuch) {
+            got = Got::Silence;
+        }
         let why = if reasons.is_empty() {
             "no model is configured for this space".to_string()
         } else {
             reasons.join("; ")
         };
-        Err(NoAnswer { why, replied })
+        Err(NoAnswer { why, got })
     }
 
     /// Sends one small fixed request to every backend, ignoring back-off
@@ -380,22 +479,26 @@ impl Chain {
         b: &dyn Backend,
         check: &dyn Fn(&str) -> Result<(), String>,
     ) -> Result<Call, String> {
-        let system = "Reply with one JSON object and nothing else: {\"records\": []}";
         let started = Instant::now();
         let now = crate::time::now_secs();
         crate::access::touch(&self.space_dir, b.name(), now);
-        match b.call(
-            system,
-            "This is a connection test. There is nothing to record.",
-        ) {
+        // It is not held back by a limit, but it counts.
+        let mut state = self.load();
+        let st = state.entry(b.name().to_string()).or_default();
+        st.calls.push(now);
+        self.save(&state);
+        match b.call(PROBE.0, PROBE.1) {
             Ok(reply) => check(&reply.text)
                 .map(|()| {
                     // It answered: whatever kept it out of the chain is
                     // over, and `status` should say so.
                     let mut state = self.load();
-                    if state.remove(b.name()).is_some() {
-                        self.save(&state);
-                    }
+                    let st = state.entry(b.name().to_string()).or_default();
+                    *st = BackendState {
+                        calls: std::mem::take(&mut st.calls),
+                        ..BackendState::default()
+                    };
+                    self.save(&state);
                     crate::access::clear(&self.space_dir, b.name());
                 })
                 .map(|()| Call {
@@ -405,7 +508,7 @@ impl Chain {
                     output_tokens: reply.output_tokens,
                     attempts: 1,
                     ms: started.elapsed().as_millis() as u64,
-                    note: String::new(),
+                    ..Call::default()
                 }),
             Err(failure) => {
                 if failure.class == Class::Auth {
@@ -430,9 +533,12 @@ impl Chain {
     pub fn check_idle(&self, now: u64, check: &dyn Fn(&str) -> Result<(), String>) -> Vec<String> {
         let state = self.load();
         let mut tried = Vec::new();
-        for b in &self.backends {
+        for (b, limits) in self.backends.iter().zip(&self.limits) {
             let st = state.get(b.name()).cloned().unwrap_or_default();
-            if st.blocked_until > now || !crate::access::due(&self.space_dir, b.name(), now) {
+            if st.blocked_until > now
+                || limits.rest(&st.calls, now).is_some()
+                || !crate::access::due(&self.space_dir, b.name(), now)
+            {
                 continue;
             }
             let _ = self.probe_one(b.as_ref(), check);
@@ -441,8 +547,55 @@ impl Chain {
         tried
     }
 
-    /// Whether some backend could be called right now. A chain with every
-    /// backend waiting or switched off writes nothing, like an empty one.
+    /// Counts a request to a service beside the chain (a second opinion, the
+    /// check of a record about the user) as one of the backend that would be
+    /// asked now, so that the limits hold for all that is sent. The error says
+    /// that a limit is used up: the request must not be sent.
+    pub fn count_beside(&self, now: u64) -> Result<(), String> {
+        let mut state = self.load();
+        let mut full = None;
+        for (b, limits) in self.backends.iter().zip(&self.limits) {
+            let st = state.entry(b.name().to_string()).or_default();
+            if st.blocked_until > now {
+                continue;
+            }
+            if *limits == Limits::default() {
+                return Ok(());
+            }
+            if let Some((_, why)) = limits.rest(&st.calls, now) {
+                full.get_or_insert(format!("{}: {why}", b.name()));
+                continue;
+            }
+            st.calls.push(now);
+            self.save(&state);
+            return Ok(());
+        }
+        full.map_or(Ok(()), Err)
+    }
+
+    /// When the queue goes on, while no backend is asked and at least one
+    /// rests only because its limit is used up. That is planned: nothing is
+    /// wrong, and nobody has to do anything.
+    pub fn rest(&self, now: u64) -> Option<u64> {
+        let state = self.load();
+        let mut limited = false;
+        let mut first = None;
+        for (b, limits) in self.backends.iter().zip(&self.limits) {
+            let st = state.get(b.name()).cloned().unwrap_or_default();
+            let limit = limits.rest(&st.calls, now).map(|(until, _)| until);
+            let blocked = Some(st.blocked_until).filter(|&until| until > now);
+            let until = limit.max(blocked)?;
+            if !(st.disabled && blocked.is_some()) {
+                limited |= limit.is_some() && blocked.is_none();
+                first = Some(first.map_or(until, |f: u64| f.min(until)));
+            }
+        }
+        first.filter(|_| limited)
+    }
+
+    /// Whether some backend is in order. One that waits for its own limit
+    /// is (see [`Chain::rest`]). A chain with every backend failing or
+    /// switched off writes nothing, like an empty one.
     pub fn any_ready(&self, now: u64) -> bool {
         let state = self.load();
         self.backends
@@ -475,10 +628,15 @@ impl Chain {
         let state = self.load();
         self.backends
             .iter()
+            .zip(&self.limits)
             .enumerate()
-            .map(|(i, b)| {
+            .map(|(i, (b, limits))| {
                 let st = state.get(b.name()).cloned().unwrap_or_default();
-                let blocked = st.blocked_until > now;
+                // Its own fault first: only that needs a person.
+                let failing = st.blocked_until > now;
+                let limit = limits.rest(&st.calls, now).filter(|_| !failing);
+                let blocked = failing || limit.is_some();
+                let calls_since = |span| st.calls.iter().filter(|&&t| t + span > now).count();
                 let ask = || b.signed_in();
                 let access = if st.disabled && st.blocked_until > now {
                     // Off by hand or gone: its access does not matter now.
@@ -501,19 +659,25 @@ impl Chain {
                     } else {
                         format!("backup {i}")
                     },
+                    calls_this_hour: calls_since(HOUR),
+                    calls_today: calls_since(DAY),
+                    limits: *limits,
+                    resting: limit.is_some(),
                     condition: match (blocked, st.disabled) {
-                        (true, true) => Condition::SwitchedOff,
-                        (true, false) => Condition::Waiting,
+                        (true, true) if failing => Condition::SwitchedOff,
+                        (true, _) => Condition::Waiting,
                         (false, _) => Condition::Ready,
                     },
-                    until: if blocked { st.blocked_until } else { 0 },
-                    detail: if blocked {
-                        st.last_error
-                    } else {
-                        String::new()
+                    until: match &limit {
+                        Some((until, _)) => *until,
+                        None if failing => st.blocked_until,
+                        None => 0,
                     },
-                    calls_this_hour: st.calls.iter().filter(|&&t| t + HOUR > now).count(),
-                    hourly_limit: b.hourly_limit(),
+                    detail: match limit {
+                        Some((_, why)) => why,
+                        None if failing => st.last_error,
+                        None => String::new(),
+                    },
                 }
             })
             .collect()
@@ -556,14 +720,24 @@ impl Chain {
                     ),
                     None => "ready".to_string(),
                 };
-                let limit = if s.hourly_limit > 0 {
-                    format!("/{}", s.hourly_limit)
+                let of = |most| {
+                    if most > 0 {
+                        format!("/{most}")
+                    } else {
+                        String::new()
+                    }
+                };
+                let today = if s.limits.daily > 0 {
+                    format!(", {}{} in 24 h", s.calls_today, of(s.limits.daily))
                 } else {
                     String::new()
                 };
                 format!(
-                    "{}: {} — {condition}; {}{limit} calls this hour",
-                    s.role, s.name, s.calls_this_hour
+                    "{}: {} — {condition}; {}{} calls this hour{today}",
+                    s.role,
+                    s.name,
+                    s.calls_this_hour,
+                    of(s.limits.hourly)
                 )
             })
             .collect()
@@ -595,8 +769,11 @@ pub struct Standing {
     pub until: u64,
     pub detail: String,
     pub calls_this_hour: usize,
-    /// 0 for no limit.
-    pub hourly_limit: usize,
+    /// In the last 24 hours.
+    pub calls_today: usize,
+    pub limits: Limits,
+    /// It waits for its own limit and nothing else: planned, no fault.
+    pub resting: bool,
 }
 
 /// Runs a program with `input` on its stdin and a time limit. Returns the
@@ -992,22 +1169,27 @@ impl Backend for Ollama {
             ),
         ]);
         let reply = post_json(&self.url, &self.key, &[], &body, &self.scratch)?;
-        let text = reply
-            .get("message")
-            .and_then(|m| m.str_at("content"))
-            .unwrap_or("")
-            .to_string();
-        if text.trim().is_empty() {
-            return Err(Failure::new(Class::Output, "empty reply"));
-        }
-        let num = |key: &str| reply.num_at(key).unwrap_or(0);
-        Ok(Reply {
-            text,
-            input_tokens: num("prompt_eval_count"),
-            cached_tokens: 0,
-            output_tokens: num("eval_count"),
-        })
+        ollama_reply(&reply)
     }
+}
+
+/// The text and the token counts of an answer in Ollama's own format.
+fn ollama_reply(reply: &Value) -> Result<Reply, Failure> {
+    let text = reply
+        .get("message")
+        .and_then(|m| m.str_at("content"))
+        .unwrap_or("")
+        .to_string();
+    if text.trim().is_empty() {
+        return Err(Failure::new(Class::Empty, "empty reply"));
+    }
+    let num = |key: &str| reply.num_at(key).unwrap_or(0);
+    Ok(Reply {
+        text,
+        input_tokens: num("prompt_eval_count"),
+        cached_tokens: 0,
+        output_tokens: num("eval_count"),
+    })
 }
 
 fn message(role: &str, content: &str) -> Value {
@@ -1017,14 +1199,49 @@ fn message(role: &str, content: &str) -> Value {
     ])
 }
 
-/// One JSON request to a provider through the system `curl`, answered in
-/// JSON. The body goes through a private file and the key through stdin, so
-/// neither is visible in the process list. `headers` are whole header lines
-/// of our own making.
+/// One JSON request to a provider, answered in JSON. The key goes through
+/// stdin, so it is not visible in the process list. `headers` are whole
+/// header lines of our own making.
 fn post_json(
     url: &str,
     key: &str,
     headers: &[String],
+    body: &Value,
+    scratch: &Path,
+) -> Result<Value, Failure> {
+    let mut config = format!(
+        "header = \"Authorization: Bearer {}\"\n",
+        key.replace(['"', '\\', '\n'], "")
+    );
+    for header in headers {
+        config.push_str(&format!(
+            "header = \"{}\"\n",
+            header.replace(['"', '\\', '\n'], "")
+        ));
+    }
+    let line = Line {
+        args: &["--proto", "=https"],
+        timeout: CALL_TIMEOUT,
+        late: Class::Transient,
+    };
+    send(&line, url, &config, body, scratch)
+}
+
+/// How a request travels.
+struct Line<'a> {
+    /// What `curl` is told of the way.
+    args: &'a [&'a str],
+    timeout: Duration,
+    /// What it means when the time is up.
+    late: Class,
+}
+
+/// Sends a request through the system `curl`: the body through a private
+/// file, `config` through stdin.
+fn send(
+    line: &Line,
+    url: &str,
+    config: &str,
     body: &Value,
     scratch: &Path,
 ) -> Result<Value, Failure> {
@@ -1037,56 +1254,46 @@ fn post_json(
     crate::newfile::write_private(&file, &json::to_string(body))
         .map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
     let mut curl = Command::new("curl");
-    curl.args([
-        "-q",
-        "-sS",
-        "--proto",
-        "=https",
-        "--max-time",
-        "180",
-        "-K",
-        "-",
-        "-H",
-        "Content-Type: application/json",
-        "--data-binary",
-    ])
-    .arg(format!("@{}", file.display()))
-    .args(["-w", "\n%{http_code}", url]);
-    let mut config = format!(
-        "header = \"Authorization: Bearer {}\"\n",
-        key.replace(['"', '\\', '\n'], "")
-    );
-    for header in headers {
-        config.push_str(&format!(
-            "header = \"{}\"\n",
-            header.replace(['"', '\\', '\n'], "")
-        ));
-    }
-    let result = run(curl, config.as_bytes(), CALL_TIMEOUT);
+    curl.args(["-q", "-sS"])
+        .args(line.args)
+        .arg("--max-time")
+        .arg(line.timeout.as_secs().to_string())
+        .args(["-K", "-", "-H", "Content-Type: application/json"])
+        .arg("--data-binary")
+        .arg(format!("@{}", file.display()))
+        .args(["-w", "\n%{http_code}", url]);
+    let result = run(curl, config.as_bytes(), line.timeout);
     let _ = fs::remove_file(&file);
     let (code, out, err) =
         result.map_err(|e| Failure::new(Class::Transient, format!("curl: {e}")))?;
     if code != Some(0) {
+        // Ended by us, or by `curl` itself with its code for a time-out.
+        let late = matches!(code, None | Some(28));
         return Err(Failure::new(
-            Class::Transient,
+            if late { line.late } else { Class::Transient },
             format!("curl failed: {}", err.trim()),
         ));
     }
     let (body, status) = out.rsplit_once('\n').unwrap_or((&out, ""));
-    let class = match status.trim() {
-        "200" => None,
-        "429" => Some(Class::Quota),
-        "404" | "410" => Some(Class::Retired),
-        "401" | "403" => Some(Class::Auth),
-        _ => Some(Class::Transient),
-    };
-    if let Some(class) = class {
+    if let Some(class) = http_failure(status.trim()) {
         return Err(Failure::new(
             class,
             format!("HTTP {}: {}", status.trim(), body.trim()),
         ));
     }
     json::parse(body).map_err(|_| Failure::new(Class::Output, "the provider's answer is not JSON"))
+}
+
+/// What an HTTP status says of the request it answers; `200` is no failure.
+fn http_failure(status: &str) -> Option<Class> {
+    match status {
+        "200" => None,
+        "429" => Some(Class::Quota),
+        "404" | "410" => Some(Class::Retired),
+        "401" | "403" => Some(Class::Auth),
+        "400" | "413" | "422" => Some(Class::Refused),
+        _ => Some(Class::Transient),
+    }
 }
 
 /// An OpenCode Go subscription: its models that speak OpenAI's
@@ -1182,7 +1389,7 @@ fn response(reply: &Value) -> Result<Reply, Failure> {
         .filter_map(|part| part.str_at("text").map(str::to_string))
         .collect();
     if text.trim().is_empty() {
-        return Err(Failure::new(Class::Output, "empty reply"));
+        return Err(Failure::new(Class::Empty, "empty reply"));
     }
     let usage = reply.get("usage");
     let num = |key: &str| usage.and_then(|u| u.num_at(key)).unwrap_or(0);
@@ -1208,7 +1415,7 @@ fn completion(reply: &Value) -> Result<Reply, Failure> {
         .unwrap_or("")
         .to_string();
     if text.trim().is_empty() {
-        return Err(Failure::new(Class::Output, "empty reply"));
+        return Err(Failure::new(Class::Empty, "empty reply"));
     }
     let usage = reply.get("usage");
     let num = |key: &str| usage.and_then(|u| u.num_at(key)).unwrap_or(0);
@@ -1229,7 +1436,6 @@ pub struct Claude {
     name: String,
     model: String,
     effort: String,
-    hourly: usize,
     config_dir: Option<String>,
     /// A long-lived token from `claude setup-token`, if one was provided.
     token: Option<String>,
@@ -1249,10 +1455,6 @@ impl Backend for Claude {
 
     fn provider(&self) -> &str {
         "claude"
-    }
-
-    fn hourly_limit(&self) -> usize {
-        self.hourly
     }
 
     fn has_sign_in(&self) -> bool {
@@ -1337,7 +1539,7 @@ impl Backend for Claude {
         };
         let text = reply.str_at("result").unwrap_or("").to_string();
         if text.trim().is_empty() {
-            return Err(Failure::new(Class::Output, "empty reply"));
+            return Err(Failure::new(Class::Empty, "empty reply"));
         }
         let usage = |key: &str| reply.get("usage").and_then(|u| u.num_at(key)).unwrap_or(0);
         Ok(Reply {
@@ -1418,7 +1620,6 @@ pub struct Codex {
     name: String,
     model: String,
     effort: String,
-    hourly: usize,
     work_dir: PathBuf,
     /// How to start it: see [`launch`].
     program: Launch,
@@ -1495,10 +1696,6 @@ impl Backend for Codex {
         "codex"
     }
 
-    fn hourly_limit(&self) -> usize {
-        self.hourly
-    }
-
     fn has_sign_in(&self) -> bool {
         true
     }
@@ -1573,7 +1770,7 @@ impl Backend for Codex {
                     output_tokens,
                 })
             }
-            Some(0) => Err(Failure::new(Class::Output, "empty reply")),
+            Some(0) => Err(Failure::new(Class::Empty, "empty reply")),
             Some(_) => {
                 let message = format!("{} {}", err.trim(), out.trim());
                 Err(Failure::new(classify(&message), message.trim()))
@@ -1640,7 +1837,7 @@ impl Backend for Program {
                 cached_tokens: 0,
                 output_tokens: 0,
             }),
-            Some(0) => Err(Failure::new(Class::Output, "empty reply")),
+            Some(0) => Err(Failure::new(Class::Empty, "empty reply")),
             Some(_) => Err(Failure::new(classify(&err), err.trim())),
         }
     }
@@ -1652,11 +1849,15 @@ impl Backend for Program {
 /// ```text
 /// backend = ollama deepseek-v4.1-flash
 /// backend = ollama glm-5.3-flash think
+/// backend = ollama-local <model> timeout=600
 /// backend = codex <model> low hourly=20
 /// backend = claude claude-sonnet-5-5 high hourly=20 config_dir=/path
 /// backend = codex <model> low program=C:\tools\codex.exe
 /// backend = command /path/to/program arg
 /// ```
+///
+/// Every kind takes `hourly=` and `daily=`, the most requests it gets in an
+/// hour and in 24 hours. A `command` is not given these two as arguments.
 pub fn from_config(lines: &[String], space_dir: &Path) -> (Chain, Vec<String>) {
     from_config_with(lines, space_dir, &|name| secret(space_dir, name))
 }
@@ -1669,6 +1870,7 @@ pub fn from_config_with(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> (Chain, Vec<String>) {
     let mut backends: Vec<Box<dyn Backend>> = Vec::new();
+    let mut limits = Vec::new();
     let mut problems = Vec::new();
     for line in lines {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -1687,8 +1889,9 @@ pub fn from_config_with(
             .find(|w| !w.contains('='))
             .copied()
             .unwrap_or("");
-        let hourly = option("hourly").and_then(|n| n.parse().ok()).unwrap_or(0);
         let name = format!("{kind}:{model}");
+        let (own, unread) = Limits::read(options);
+        problems.extend(unread.iter().map(|what| format!("{name}: {what}")));
         match kind {
             "ollama" => match lookup("OLLAMA_API_KEY") {
                 Some(key) => backends.push(Box::new(Ollama {
@@ -1702,6 +1905,10 @@ pub fn from_config_with(
                     scratch: space_dir.join("state/scratch"),
                 })),
                 None => problems.push(format!("{name}: no OLLAMA_API_KEY in the environment or in the space's credentials file, backend skipped")),
+            },
+            local::KIND => match local::Local::new(model, options, space_dir) {
+                Ok(local) => backends.push(Box::new(local)),
+                Err(problem) => problems.push(problem),
             },
             "opencode" => match lookup("OPENCODE_API_KEY") {
                 Some(key) => backends.push(Box::new(OpenCode {
@@ -1725,7 +1932,6 @@ pub fn from_config_with(
                 name,
                 model: model.to_string(),
                 effort: plain.to_string(),
-                hourly,
                 config_dir: option("config_dir").map(str::to_string),
                 token: lookup("QUIPU_CLAUDE_TOKEN"),
                 work_dir: space_dir.join("state/claude-work"),
@@ -1735,7 +1941,6 @@ pub fn from_config_with(
                 name,
                 model: model.to_string(),
                 effort: plain.to_string(),
-                hourly,
                 work_dir: space_dir.join("state/codex-work"),
                 program: launch("codex", option("program")),
                 off: std::sync::OnceLock::new(),
@@ -1743,12 +1948,18 @@ pub fn from_config_with(
             "command" => backends.push(Box::new(Program {
                 name,
                 program: model.to_string(),
-                args: options.iter().map(|s| (*s).to_string()).collect(),
+                args: options
+                    .iter()
+                    .filter(|word| !crate::pace::is_limit(word))
+                    .map(|s| (*s).to_string())
+                    .collect(),
             })),
             _ => problems.push(format!("unknown backend kind {kind:?}")),
         }
+        // Here and nowhere else, whatever kind it was; a skipped line has none.
+        limits.resize(backends.len(), own);
     }
-    (Chain::new(backends, space_dir), problems)
+    (Chain::new(backends, space_dir).limited(limits), problems)
 }
 
 #[cfg(test)]
@@ -1760,7 +1971,6 @@ pub mod tests {
     pub struct Scripted {
         pub name: String,
         pub provider: String,
-        pub limit: usize,
         /// The replies, in order. The reply `good: <prompt>` is filled in
         /// with the prompt it answers.
         pub script: RefCell<Vec<Result<String, Class>>>,
@@ -1776,10 +1986,13 @@ pub mod tests {
             Scripted {
                 name: name.into(),
                 provider: name.split(':').next().unwrap_or(name).into(),
-                limit: 0,
                 script: RefCell::new(script),
             }
         }
+    }
+
+    pub fn hourly(hourly: usize) -> Limits {
+        Limits { hourly, daily: 0 }
     }
 
     impl Backend for Scripted {
@@ -1788,9 +2001,6 @@ pub mod tests {
         }
         fn provider(&self) -> &str {
             &self.provider
-        }
-        fn hourly_limit(&self) -> usize {
-            self.limit
         }
         fn call(&self, _system: &str, user: &str) -> Result<Reply, Failure> {
             match self.script.borrow_mut().pop() {
@@ -1884,18 +2094,68 @@ pub mod tests {
             &space,
             vec![Scripted::new("n:1", vec![Ok("bad"), Ok("bad")])],
         );
-        assert!(useless.complete("s", "u", 1000, &ok).unwrap_err().replied);
-        let unreachable = chain(
-            &space,
-            vec![Scripted::new("q:1", vec![Err(Class::Transient)])],
-        );
-        assert!(
-            !unreachable
-                .complete("s", "u", 1000, &ok)
-                .unwrap_err()
-                .replied
-        );
+        let got = |c: &Chain| c.complete("s", "u", 1000, &ok).unwrap_err().got;
+        assert_eq!(got(&useless), Got::Unusable);
+        let gone = chain(&space, vec![Scripted::new("g:1", vec![Err(Class::Quota)])]);
+        assert_eq!((got(&gone), got(&gone)), (Got::Silence, Got::NotAsked));
+        for (n, (script, expected)) in [
+            (vec![Err(Class::Transient)], Got::Silence),
+            (vec![Err(Class::Empty), Err(Class::Empty)], Got::Silence),
+            (vec![Err(Class::Refused)], Got::Silence),
+            (vec![Err(Class::Output), Err(Class::Output)], Got::Silence),
+            (vec![Ok("bad"), Err(Class::Empty)], Got::Unusable),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let c = chain(&space, vec![Scripted::new(&format!("q:{n}"), script)]);
+            assert_eq!(got(&c), expected, "{n}");
+        }
         assert!(c.status(1000)[0].contains("ready"), "{:?}", c.status(1000));
+
+        // One that has just answered works: a request it gives nothing for is
+        // at fault itself, and the next one is sent.
+        let empty = || Err(Class::Empty);
+        for (n, script) in [vec![empty(), empty()], vec![Err(Class::Refused)]]
+            .into_iter()
+            .enumerate()
+        {
+            let script = [vec![Ok("good")], script].concat().repeat(2);
+            let c = chain(&space, vec![Scripted::new(&format!("w:{n}"), script)]);
+            let at = |now| {
+                c.complete("s", "u", now, &ok)
+                    .map(|_| ())
+                    .map_err(|e| e.got)
+            };
+            assert_eq!([at(1000), at(1000)], [Ok(()), Err(Got::Empty)]);
+            let later = 1000 + EMPTY_BLOCK;
+            assert_eq!([at(1000), at(later)], [Ok(()), Err(Got::Silence)]);
+        }
+        // Not while another waits out its limit: that one may take it.
+        let script = vec![Ok("good"), Err(Class::Refused)];
+        let rests = Scripted::new("w:rests", vec![Err(Class::Quota)]);
+        let c = chain(&space, vec![rests, Scripted::new("w:backup", script)]);
+        c.complete("s", "u", 1000, &ok).unwrap();
+        assert_eq!(got(&c), Got::Silence);
+        // One that is signed out, or limited again and again, may not.
+        for (n, (class, times)) in [(Class::Auth, 1), (Class::Quota, 4)]
+            .into_iter()
+            .enumerate()
+        {
+            let main = Scripted::new(&format!("m{n}:out"), vec![Err(class); times]);
+            let script = [vec![Ok("good"); times], vec![Err(Class::Refused)]].concat();
+            let c = chain(&space, vec![main, Scripted::new(&format!("b:{n}"), script)]);
+            let mut now = 1000;
+            for _ in 0..times {
+                now += QUOTA_MAX_BLOCK;
+                c.complete("s", "u", now, &ok).unwrap();
+            }
+            assert_eq!(c.complete("s", "u", now, &ok).unwrap_err().got, Got::Empty);
+        }
+        let script = vec![Ok("good"), empty(), Err(Class::Transient)];
+        let gone = chain(&space, vec![Scripted::new("w:gone", script)]);
+        gone.complete("s", "u", 1000, &ok).unwrap();
+        assert_eq!(got(&gone), Got::Silence);
 
         let repaired = chain(
             &space,
@@ -1909,6 +2169,70 @@ pub mod tests {
         );
         assert_eq!(call.note, "must start with good");
         fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_request_that_gets_nothing_from_a_working_model_is_told_by_a_small_one() {
+        let space = temp_space();
+        let script = || vec![Err(Class::Empty), Err(Class::Empty), Ok("anything")];
+        let c = chain(&space, vec![Scripted::new("a:1", script())]);
+        let gone = c.complete("s", "u", 1000, &ok).unwrap_err();
+        assert_eq!(gone.got, Got::Empty);
+        assert!(c.any_ready(1000), "it does not rest");
+        // Not past the hourly limit.
+        let last = vec![Scripted::new("b:1", script())];
+        let c = chain(&space, last).limited(vec![hourly(2)]);
+        let gone = c.complete("s", "u", 1000, &ok).unwrap_err();
+        assert_eq!(gone.got, Got::Silence);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_model_that_gives_nothing_rests_unless_it_has_just_answered() {
+        let space = temp_space();
+        let nothing = [Err(Class::Empty); 3];
+        let once_good = [Err(Class::Empty), Err(Class::Output)];
+        let script = [&nothing[..], &[Ok("good")], &once_good, &[Ok("good")]].concat();
+        let c = chain(&space, vec![Scripted::new("a:1", script)]);
+        let at = |now| {
+            c.complete("s", "u", now, &ok)
+                .map(|_| ())
+                .map_err(|e| e.got)
+        };
+        assert_eq!(
+            [at(1000), at(1060)],
+            [Err(Got::Silence), Err(Got::NotAsked)]
+        );
+        assert!(c.status(1000)[0].contains("waiting 10 min"));
+        // A limit is not taken for one that came back.
+        assert_eq!(c.load()["a:1"].strikes, 0);
+        let now = 1000 + EMPTY_BLOCK;
+        assert_eq!([at(now), at(now + 9)], [Ok(()), Err(Got::Silence)]);
+        assert_eq!(at(now + 18), Ok(()));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_limit_that_is_over_holds_no_count_back() {
+        // The first model was limited once; now it is signed out, or it gives
+        // nothing.
+        for after in [
+            &[Err(Class::Auth)][..],
+            &[Err(Class::Empty), Err(Class::Empty)],
+        ] {
+            let space = temp_space();
+            let script = [&[Err(Class::Quota)], after].concat();
+            let second = vec![Ok("good"), Ok("good"), Err(Class::Refused)];
+            let models = [("a:1", script), ("b:1", second)];
+            let models = models.map(|(name, script)| Scripted::new(name, script));
+            let c = chain(&space, models.into());
+            let now = 1000 + QUOTA_FIRST_BLOCK;
+            c.complete("s", "u", 1000, &ok).unwrap();
+            c.complete("s", "u", now, &ok).unwrap();
+            let refused = c.complete("s", "u", now + 1, &ok).unwrap_err();
+            assert_eq!(refused.got, Got::Empty, "{}", refused.why);
+            fs::remove_dir_all(&space).unwrap();
+        }
     }
 
     #[test]
@@ -1985,11 +2309,23 @@ pub mod tests {
     }
 
     #[test]
+    fn a_request_beside_the_chain_counts_and_waits_for_the_limit() {
+        let space = temp_space();
+        let one = || Box::new(Scripted::new("fake:1", vec![Ok("yes")])) as Box<dyn Backend>;
+        let c = chain(&space, vec![]);
+        assert_eq!(c.count_beside(100), Ok(()), "no backend, no limit");
+        let c = Chain::new(vec![one()], &space).limited(vec![hourly(2)]);
+        assert!(c.count_beside(100).is_ok() && c.count_beside(101).is_ok());
+        assert!(c.count_beside(102).unwrap_err().contains("used up"));
+        assert!(c.complete("s", "u", 102, &|_| Ok(())).is_err());
+        assert!(c.count_beside(100 + HOUR).is_ok());
+    }
+
+    #[test]
     fn the_hourly_limit_of_a_backup_is_respected() {
         let space = temp_space();
-        let mut limited = Scripted::new("paid:1", vec![Ok("good"), Ok("good"), Ok("good")]);
-        limited.limit = 2;
-        let c = chain(&space, vec![limited]);
+        let limited = Scripted::new("paid:1", vec![Ok("good"), Ok("good"), Ok("good")]);
+        let c = chain(&space, vec![limited]).limited(vec![hourly(2)]);
         assert!(c.complete("s", "u", 1000, &ok).is_ok());
         assert!(c.complete("s", "u", 1100, &ok).is_ok());
         assert!(
@@ -2003,6 +2339,16 @@ pub mod tests {
     }
 
     #[test]
+    fn a_reply_without_text_is_an_empty_one() {
+        let of = |body: &str| json::parse(body).unwrap();
+        let chat = completion(&of(r#"{"choices":[{"message":{"content":" "}}]}"#));
+        let responses = response(&of(r#"{"output":[]}"#));
+        for reply in [chat, responses] {
+            assert_eq!(reply.err().map(|f| f.class), Some(Class::Empty));
+        }
+    }
+
+    #[test]
     fn an_empty_chain_says_so() {
         let space = temp_space();
         let none = chain(&space, vec![])
@@ -2012,7 +2358,7 @@ pub mod tests {
             none,
             NoAnswer {
                 why: "no model is configured for this space".to_string(),
-                replied: false
+                got: Got::NotAsked
             }
         );
         fs::remove_dir_all(&space).unwrap();
@@ -2275,6 +2621,8 @@ pub mod tests {
             Class::Auth
         );
         assert_eq!(classify("connection reset by peer"), Class::Transient);
+        assert_eq!(http_failure("400"), Some(Class::Refused));
+        assert_eq!(http_failure("503"), Some(Class::Transient));
     }
 
     #[test]

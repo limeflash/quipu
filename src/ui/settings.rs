@@ -7,6 +7,8 @@
 
 use super::store::bad;
 use super::*;
+use crate::helper_commands::Mode;
+use crate::writer::Writer;
 use crate::{chain, worth};
 
 /// Code, the name the writing model is told, the language's own name.
@@ -64,6 +66,49 @@ const DECISION_MODELS: [(&str, &str, &str); 7] = [
 /// set (DESIGN.md §12.10), unless the space holds its own `quality.json`.
 const SNAPSHOT: &str = r#"{"taken":"2026-11-24","source":"the frozen set of 240 questions and 254 records, quipu eval","hook_ms":[{"what":"Edit, 4 KB","p50":3.0,"p95":3.6},{"what":"Shell, 200 KB","p50":4.4,"p95":4.8},{"what":"Read","p50":2.7,"p95":3.3},{"what":"Prompt","p50":2.7,"p95":3.3}],"recall":{"questions":240,"correct":150,"partial":35,"wrong":23,"not_found":32},"audit":{"records":254,"useful":72,"noise":24,"duplicate":4}}"#;
 
+fn writer_of(config: &space::Config) -> Value {
+    let (writer, problem) = match Writer::from_config(&config.writer) {
+        Ok(writer) => (writer, Value::Null),
+        Err(why) => (Writer::default(), s(&why)),
+    };
+    let names = Writer::ALL.map(|w| s(w.as_str()));
+    obj(vec![
+        ("name", s(writer.as_str())),
+        ("options", Value::Arr(names.to_vec())),
+        ("problem", problem),
+    ])
+}
+
+fn helper_commands_of(config: &space::Config) -> Value {
+    let mode = Mode::of(config);
+    let set = config.helper_commands.as_str();
+    let problem = if set.is_empty() || set == mode.as_str() {
+        Value::Null
+    } else {
+        crate::helper_commands::status_line(config).map_or(Value::Null, |why| s(&why))
+    };
+    obj(vec![
+        ("name", s(mode.as_str())),
+        (
+            "options",
+            Value::Arr(Mode::ALL.map(|m| s(m.as_str())).to_vec()),
+        ),
+        ("problem", problem),
+    ])
+}
+
+fn pace_of(config: &space::Config) -> Value {
+    let (minutes, problem) = match crate::pace::minutes(&config.pace) {
+        Ok(minutes) => (minutes, Value::Null),
+        Err(why) => (0, s(&why)),
+    };
+    obj(vec![
+        ("minutes", n(minutes as usize)),
+        ("max", n(crate::pace::MAX_MINUTES as usize)),
+        ("problem", problem),
+    ])
+}
+
 impl Server {
     /// `GET /api/settings`.
     pub(super) fn settings(&self) -> Answer {
@@ -86,6 +131,10 @@ impl Server {
             ("token", s(&self.token)),
             ("space", s(&self.space)),
             ("work", Value::Bool(is_work(&self.space))),
+            ("writer", writer_of(&config)),
+            ("pace", pace_of(&config)),
+            ("helper_commands", helper_commands_of(&config)),
+            ("arrival", Value::Bool(config.arrival)),
             (
                 "language",
                 obj(vec![
@@ -106,6 +155,14 @@ impl Server {
                                 .collect(),
                         ),
                     ),
+                ]),
+            ),
+            (
+                "start_chars",
+                obj(vec![
+                    ("value", n(config.start_chars())),
+                    ("min", n(crate::start_block::DEFAULT)),
+                    ("max", n(crate::start_block::MAX)),
                 ]),
             ),
             (
@@ -162,6 +219,87 @@ impl Server {
         let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
         space::set_line(&self.dir, "language", Some(name))?;
         Ok(obj(vec![("ok", Value::Bool(true)), ("name", s(name))]))
+    }
+
+    /// `POST /api/settings/writer`: `name`. The default removes the line.
+    pub(super) fn settings_writer(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let name = body.str_at("name").unwrap_or("");
+        let writer = Writer::ALL
+            .into_iter()
+            .find(|w| w.as_str() == name)
+            .ok_or_else(|| bad("that writer is not one of the list"))?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let line = (writer != Writer::default()).then_some(name);
+        space::set_line(&self.dir, "writer", line)?;
+        Ok(obj(vec![("ok", Value::Bool(true)), ("name", s(name))]))
+    }
+
+    /// `POST /api/settings/pace`: `minutes`, 0 for off.
+    pub(super) fn settings_pace(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let minutes = body
+            .num_at("minutes")
+            .ok_or_else(|| bad("the minutes are missing"))?;
+        let line = (minutes > 0).then(|| minutes.to_string());
+        crate::pace::minutes(line.as_deref().unwrap_or("")).map_err(bad)?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        space::set_line(&self.dir, "pace", line.as_deref())?;
+        Ok(obj(vec![("ok", Value::Bool(true))]))
+    }
+
+    /// `POST /api/settings/start-chars`: `chars`, the size of the block a
+    /// session starts with. The default takes the line out.
+    pub(super) fn settings_start_chars(&self, request: &Request) -> Answer {
+        use crate::start_block::{DEFAULT, MAX};
+        let body = self.changing(request)?;
+        let chars = body
+            .num_at("chars")
+            .map(|n| n as usize)
+            .filter(|n| (DEFAULT..=MAX).contains(n))
+            .ok_or_else(|| bad("chars is a number from 3200 to 9000"))?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let line = (chars != DEFAULT).then(|| chars.to_string());
+        space::set_line(&self.dir, "start_chars", line.as_deref())?;
+        Ok(obj(vec![("ok", Value::Bool(true))]))
+    }
+
+    /// `POST /api/settings/helper-commands`: `name`. The default removes the
+    /// line.
+    pub(super) fn settings_helper_commands(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let name = body.str_at("name").unwrap_or("");
+        let mode = Mode::ALL
+            .into_iter()
+            .find(|m| m.as_str() == name)
+            .ok_or_else(|| bad("the commands of helpers are kept full, short or off"))?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let line = (mode != Mode::Full).then_some(name);
+        space::set_line(&self.dir, "helper_commands", line)?;
+        Ok(obj(vec![("ok", Value::Bool(true)), ("name", s(name))]))
+    }
+
+    /// `POST /api/settings/arrival`: `on`. Off removes the line.
+    pub(super) fn settings_arrival(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let Some(&Value::Bool(on)) = body.get("on") else {
+            return Err(bad("on is true or false"));
+        };
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        space::set_line(&self.dir, "arrival", on.then_some("on"))?;
+        Ok(obj(vec![("ok", Value::Bool(true))]))
+    }
+
+    /// `GET /api/import/waiting`: the imported records that wait for a
+    /// translation, as a count, and the command that hands them out.
+    pub(super) fn import_waiting(&self) -> Answer {
+        use crate::import::translate;
+        let config = space::read_config(&self.dir)?;
+        Ok(obj(vec![
+            ("count", n(translate::load(&self.dir)?.len())),
+            ("language", s(config.language())),
+            ("command", s(&translate::command(&self.space))),
+        ]))
     }
 
     /// `POST /api/settings/second-opinion`: `on`, and when on `service`,
@@ -248,11 +386,15 @@ impl Server {
             .iter()
             .map(|(id, name, file)| {
                 let st = crate::agents::standing(id, &self.agents);
+                let outdated = crate::outdated::of(id, &self.agents);
                 obj(vec![
                     ("id", s(id)),
                     ("name", s(name)),
                     ("file", s(file)),
-                    ("installed", Value::Bool(st.installed())),
+                    (
+                        "installed",
+                        Value::Bool(st.installed() && outdated.is_none()),
+                    ),
                     ("any", Value::Bool(st.any())),
                     (
                         "hooks",
@@ -260,6 +402,17 @@ impl Server {
                     ),
                     ("mcp", Value::Bool(st.mcp)),
                     ("paragraph", Value::Bool(st.paragraph)),
+                    // What is behind in it, and the command that repairs it.
+                    (
+                        "outdated",
+                        outdated.as_ref().map_or(Value::Null, |o| s(&o.says())),
+                    ),
+                    (
+                        "repair",
+                        outdated
+                            .as_ref()
+                            .map_or(Value::Null, |o| s(&o.repair(&self.space))),
+                    ),
                 ])
             })
             .collect();
@@ -270,6 +423,7 @@ impl Server {
             .map(|account| {
                 let roots = crate::agents::Roots::claude_config(account.dir);
                 let st = crate::agents::standing("claude-code", &roots);
+                let outdated = crate::outdated::of("claude-code", &roots);
                 let spaces = crate::agents::claude_spaces(&roots);
                 let elsewhere = spaces.iter().find(|x| **x != self.space).cloned();
                 let space = spaces.into_iter().next();
@@ -279,7 +433,14 @@ impl Server {
                     ("email", s(&account.email)),
                     ("used", s(&crate::time::iso_utc(account.used))),
                     ("space", space.map_or(Value::Null, |x| s(&x))),
-                    ("installed", Value::Bool(st.installed())),
+                    (
+                        "outdated",
+                        outdated.as_ref().map_or(Value::Null, |o| s(&o.says())),
+                    ),
+                    (
+                        "installed",
+                        Value::Bool(st.installed() && outdated.is_none()),
+                    ),
                     ("any", Value::Bool(st.any())),
                     (
                         "hooks",
@@ -321,24 +482,22 @@ impl Server {
         }
         let account_roots = account.map(|a| crate::agents::Roots::claude_config(a.dir));
         let (agent, roots) = match &account_roots {
-            Some(roots) => {
-                // One account, one space: another space's install is changed
-                // only from that space's page.
-                if let Some(other) = crate::agents::claude_spaces(roots)
-                    .into_iter()
-                    .find(|x| *x != self.space)
-                {
-                    return Err(Problem(
-                        409,
-                        format!(
-                            "this account is installed for the space {other}; change it from that space's page"
-                        ),
-                    ));
-                }
-                ("claude-code", roots)
-            }
+            Some(roots) => ("claude-code", roots),
             None => (agent, &self.agents),
         };
+        // An agent works for one space: writing this one's install would end
+        // the capture into the other without a word.
+        if let Some(other) = crate::agents::spaces(agent, roots)
+            .into_iter()
+            .find(|x| *x != self.space)
+        {
+            return Err(Problem(
+                409,
+                format!(
+                    "this agent is installed for the space {other}; change it from that space's page"
+                ),
+            ));
+        }
         let done = if put_in {
             let binary = std::env::current_exe().map_err(|e| bad(e.to_string()))?;
             crate::agents::install(agent, roots, &binary, &self.space, &backups)
@@ -407,6 +566,76 @@ mod tests {
     }
 
     #[test]
+    fn the_writer_is_chosen_from_the_list_and_the_default_leaves_no_line() {
+        let server = server("ui-writer", "personal");
+        let named = || {
+            let (_, info) = ask(&server, "GET", "/api/settings", "");
+            let writer = info.get("writer").unwrap();
+            writer.str_at("name").unwrap().to_string()
+        };
+        assert_eq!(named(), "model");
+        let path = "/api/settings/writer";
+        assert_eq!(post(&server, path, ",\"name\":\"exchanges\"").0, 200);
+        assert_eq!(named(), "exchanges");
+        assert_eq!(post(&server, path, ",\"name\":\"nobody\"").0, 400);
+        assert_eq!(named(), "exchanges");
+        assert_eq!(post(&server, path, ",\"name\":\"model\"").0, 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().writer, "");
+    }
+
+    #[test]
+    fn the_commands_of_helpers_and_the_arrival_are_chosen_and_the_defaults_leave_no_line() {
+        let server = server("ui-helpers", "personal");
+        let now = || {
+            let (_, info) = ask(&server, "GET", "/api/settings", "");
+            let helpers = info.get("helper_commands").unwrap();
+            let name = helpers.str_at("name").unwrap().to_string();
+            (name, info.get("arrival") == Some(&Value::Bool(true)))
+        };
+        assert_eq!(now(), ("full".to_string(), false));
+        let (helpers, arrival) = ("/api/settings/helper-commands", "/api/settings/arrival");
+        assert_eq!(post(&server, helpers, ",\"name\":\"short\"").0, 200);
+        assert_eq!(post(&server, arrival, ",\"on\":true").0, 200);
+        assert_eq!(now(), ("short".to_string(), true));
+        assert_eq!(post(&server, helpers, ",\"name\":\"some\"").0, 400);
+        assert_eq!(post(&server, arrival, ",\"on\":\"yes\"").0, 400);
+        assert_eq!(ask(&server, "POST", arrival, "{\"on\":false}").0, 403);
+        assert_eq!(now(), ("short".to_string(), true));
+        assert_eq!(post(&server, helpers, ",\"name\":\"full\"").0, 200);
+        assert_eq!(post(&server, arrival, ",\"on\":false").0, 200);
+        let config = space::read_config(&server.dir).unwrap();
+        assert_eq!(
+            (config.helper_commands.as_str(), config.arrival),
+            ("", false)
+        );
+    }
+
+    #[test]
+    fn imported_records_that_wait_are_counted_and_a_damaged_file_is_said() {
+        let server = server("ui-waiting", "personal");
+        let count = |answer: &Value| answer.num_at("count");
+        let (status, answer) = ask(&server, "GET", "/api/import/waiting", "");
+        assert_eq!((status, count(&answer)), (200, Some(0)));
+        std::fs::create_dir_all(server.dir.join("state")).unwrap();
+        let mut waiting = crate::import::translate::load(&server.dir).unwrap();
+        let record = record::Version {
+            id: 7,
+            hlc: 9,
+            title: "un título".into(),
+            ..record::Version::default()
+        };
+        waiting.insert((record.hlc, record.id), record);
+        crate::import::translate::store(&server.dir, &waiting).unwrap();
+        let (_, answer) = ask(&server, "GET", "/api/import/waiting", "");
+        assert_eq!(count(&answer), Some(1));
+        let command = answer.str_at("command").unwrap();
+        assert!(command.starts_with("quipu import translate --space personal"));
+        let file = server.dir.join("state/import-waiting.jsonl");
+        std::fs::write(file, "no record\n").unwrap();
+        assert_eq!(ask(&server, "GET", "/api/import/waiting", "").0, 500);
+    }
+
+    #[test]
     fn the_language_the_second_opinion_and_the_kept_out_list_are_written_at_once_and_refused_when_wrong()
      {
         let server = server("ui-settings", "personal");
@@ -421,6 +650,31 @@ mod tests {
                 .map(<[Value]>::len),
             Some(0)
         );
+
+        // The pace: minutes, or off.
+        let pace = |fields: &str| post(&server, "/api/settings/pace", fields).0;
+        assert_eq!([pace(",\"minutes\":2000"), pace("")], [400, 400]);
+        assert_eq!(pace(",\"minutes\":60"), 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().pace, "60");
+        let (_, status) = ask(&server, "GET", "/api/status", "");
+        let queue = status.get("queue").unwrap();
+        assert_eq!(
+            (queue.num_at("pace"), queue.num_at("events")),
+            (Some(60), Some(0))
+        );
+        assert_eq!(queue.num_at("old_sessions"), Some(0));
+        let old = server.dir.join(crate::old_sessions::QUEUE_DIR);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("one"), "").unwrap();
+        let (_, status) = ask(&server, "GET", "/api/status", "");
+        let queue = status.get("queue").unwrap();
+        assert_eq!(queue.num_at("old_sessions"), Some(1));
+        assert_eq!(
+            queue.str_at("old_sessions_stop"),
+            Some("quipu import sessions claude --space personal --cancel")
+        );
+        assert_eq!(pace(",\"minutes\":0"), 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().pace, "");
 
         // Language: only one of the list.
         assert_eq!(
@@ -440,6 +694,17 @@ mod tests {
             info.get("language").and_then(|l| l.str_at("code")),
             Some("ru")
         );
+
+        // The start block: within its bounds, and the default is no line.
+        let size = |chars: &str| post(&server, "/api/settings/start-chars", chars).0;
+        assert_eq!(size(",\"chars\":9001"), 400);
+        assert_eq!(size(",\"chars\":5000"), 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().start_chars(), 5000);
+        let (_, block) = ask(&server, "GET", "/api/block", "");
+        assert_eq!(block.num_at("budget"), Some(5000));
+        assert_eq!(size(",\"chars\":3200"), 200);
+        let config = std::fs::read_to_string(server.dir.join(space::CONFIG_FILE)).unwrap();
+        assert!(!config.contains("start_chars"), "{config}");
 
         // Kept out: a clean list, whole.
         let (status, _) = post(
@@ -579,6 +844,29 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_installed_for_another_space_is_not_changed() {
+        let server = server("ui-agents-other", "personal");
+        let binary = std::env::current_exe().unwrap();
+        let backups = server.dir.join("backups");
+        for (agent, ..) in crate::agents::AGENTS {
+            let roots = &server.agents;
+            let named = |space: &str| crate::agents::spaces(agent, roots) == [space];
+            crate::agents::install(agent, roots, &binary, "work", &backups).unwrap();
+            for change in ["install", "uninstall"] {
+                let path = format!("/api/agents/{change}");
+                let (status, answer) = post(&server, &path, &format!(",\"agent\":\"{agent}\""));
+                assert_eq!(status, 409, "{agent} {change}");
+                assert!(json::to_string(&answer).contains("the space work"));
+                assert!(named("work"), "{agent} {change}");
+            }
+            crate::agents::uninstall(agent, roots, &backups).unwrap();
+            let install = format!(",\"agent\":\"{agent}\"");
+            assert_eq!(post(&server, "/api/agents/install", &install).0, 200);
+            assert!(named("personal"), "{agent}");
+        }
+    }
+
+    #[test]
     fn each_monocode_account_is_installed_on_its_own_and_into_one_space() {
         let server = server("ui-monocode", "personal");
         let app = if cfg!(windows) {
@@ -649,7 +937,7 @@ mod tests {
         assert_eq!(a.get("mcp"), Some(&Value::Bool(true)));
         assert_eq!(a.get("paragraph"), Some(&Value::Bool(true)));
         let settings = fs::read_to_string(mine.join("settings.json")).unwrap();
-        assert_eq!(settings.matches("hook claude --space personal").count(), 6);
+        assert_eq!(settings.matches("hook claude --space personal").count(), 7);
         assert!(settings.contains("context --space personal"));
         let claude_json = fs::read_to_string(mine.join(".claude.json")).unwrap();
         assert!(claude_json.contains("me@example.com") && claude_json.contains("\"quipu\""));

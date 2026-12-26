@@ -229,7 +229,7 @@ const WORTH: Question = Question {
 };
 
 /// Whether a statement about the user belongs in every project's memory,
-/// asked of the user's own words (`drain::said_message`).
+/// asked of the user's own words (`drain::checks::said_message`).
 pub const SAID: Question = Question {
     instructions: "Below is what a user wrote to a coding agent, then one statement about that user. Decide whether the statement belongs in a memory that every coding agent of theirs reads in every project. Judge by the user's words, not by how the statement generalizes them. Be strict; when unsure, choose not.",
     options: [

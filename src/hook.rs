@@ -18,7 +18,7 @@ use crate::{capture, json, project, space, spool};
 /// Hard limit on the hook's lifetime.
 const DEADLINE: Duration = Duration::from_secs(2);
 /// Larger payloads are not read; the event is skipped.
-const MAX_PAYLOAD: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_PAYLOAD: u64 = 32 * 1024 * 1024;
 
 /// How long the process a check is handed to may take: a disk that has not
 /// answered by then is not going to.
@@ -69,7 +69,7 @@ impl Unjudged {
             &mark,
             &at,
         ];
-        let child = crate::drain::own_command(&args)
+        let child = crate::drain::process::own_command(&args)
             .and_then(|mut command| command.stdin(std::process::Stdio::piped()).spawn().ok());
         if let Some(mut pipe) = child.and_then(|child| child.stdin) {
             let _ = pipe.write_all(&self.payload);
@@ -79,6 +79,12 @@ impl Unjudged {
 
 pub fn run(args: &[String]) {
     let again = args.get(3).is_some_and(|a| a == "--recheck");
+    // Printed first: it is owed whatever becomes of the capture.
+    if !again && args.first().is_some_and(|a| a == "antigravity") {
+        use std::io::Write;
+        let event = args.get(3).map_or("", String::as_str);
+        let _ = writeln!(std::io::stdout(), "{}", crate::antigravity::reply(event));
+    }
     std::thread::spawn(move || {
         std::thread::sleep(if again {
             RECHECK_TIME + HOLD_TIME
@@ -257,13 +263,27 @@ fn recheck(
             State::Unchecked { .. } => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    record(&mut event, &captured.raw, dir)
+    record(&mut event, &captured.raw, &payload, dir, &config)
 }
 
 /// Writes a judged event to the spool. Says whether it ends a turn.
-fn record(event: &mut capture::Event, raw: &capture::Raw, dir: &Path) -> Option<bool> {
+fn record(
+    event: &mut capture::Event,
+    raw: &capture::Raw,
+    payload: &json::Value,
+    dir: &Path,
+    config: &space::Config,
+) -> Option<bool> {
+    // Asked here, so that a second look (`--recheck`) does not double it.
+    if crate::antigravity::repeated(dir, payload, event) {
+        return Some(false);
+    }
     capture::mark_outside(event, raw);
+    if !crate::helper_commands::keep(crate::helper_commands::Mode::of(config), event, raw) {
+        return Some(false);
+    }
     spool::write(&dir.join(space::SPOOL_DIR), &event.to_json()).ok()?;
+    crate::antigravity::remember(dir, payload, event);
     Some(event.kind == capture::Kind::TurnEnd)
 }
 
@@ -271,9 +291,12 @@ fn capture_once(args: &[String]) -> Option<()> {
     if std::env::var_os(space::INTERNAL_ENV).is_some_and(|v| v == "1") {
         return None;
     }
-    let agent = args
-        .first()
-        .filter(|a| matches!(a.as_str(), "claude" | "codex" | "opencode" | "vibe"))?;
+    let agent = args.first().filter(|a| {
+        matches!(
+            a.as_str(),
+            "claude" | "codex" | "opencode" | "vibe" | "antigravity"
+        )
+    })?;
     let name = match args.get(1).map(String::as_str) {
         Some("--space") => args.get(2)?,
         _ => return None,
@@ -290,7 +313,13 @@ fn capture_once(args: &[String]) -> Option<()> {
     if raw.len() as u64 > MAX_PAYLOAD {
         return None;
     }
-    let payload = json::parse(json::text_of(&raw)?).ok()?;
+    let mut payload = json::parse(json::text_of(&raw)?).ok()?;
+    // Put into the shared envelope here, so that the session is known for the
+    // marks and a second look reads the same.
+    if agent == "antigravity" {
+        payload = crate::antigravity::envelope(&payload)?;
+        raw = json::to_string(&payload).into_bytes();
+    }
 
     let now = crate::time::now_secs();
     // A replayed session carries its own clock (see `freeze`).
@@ -304,6 +333,9 @@ fn capture_once(args: &[String]) -> Option<()> {
     // Closed for good: nothing in this event can change that.
     if session_state(&dir, &session, &config) == State::Refused {
         return None;
+    }
+    if payload.str_at("hook_event_name") == Some("SessionEnd") {
+        crate::pace::start_now(&dir, name);
     }
     if !session.is_empty() && !(config.deny_remotes.is_empty() && config.deny_paths.is_empty()) {
         *pending() = Some(Unjudged {
@@ -355,7 +387,9 @@ fn capture_once(args: &[String]) -> Option<()> {
         }
     }
     drop(judged);
-    if record(&mut event, &captured.raw, &dir)? {
+    let turn_ended = record(&mut event, &captured.raw, &payload, &dir, &config)?;
+    crate::arrival::after(agent, &dir, &config, &event, &payload);
+    if turn_ended {
         // The hook's job ends here (DESIGN.md §3.1): the drain is a process
         // of its own and is not waited for.
         crate::drain::start_detached(name);
@@ -363,9 +397,39 @@ fn capture_once(args: &[String]) -> Option<()> {
     Some(())
 }
 
+/// The fence for an event read from an old transcript, which no hook waits
+/// for. A refusal closes the session as it does live, if `mark` says so.
+pub(crate) fn admits(
+    event: &capture::Event,
+    raw: &capture::Raw,
+    config: &space::Config,
+    space_dir: &Path,
+    mark: bool,
+) -> bool {
+    let (deny, paths) = (&config.deny_remotes, &config.deny_paths);
+    if deny.is_empty() && paths.is_empty() {
+        return true;
+    }
+    let cwd = folder_of(event, raw);
+    // A folder that is gone cannot be asked for its remote.
+    let unknown = cwd.trim().is_empty() || (!deny.is_empty() && !Path::new(cwd).is_dir());
+    if unknown || marker(space_dir, &event.session).exists() {
+        return false;
+    }
+    match reaches(Path::new(cwd), event, raw, deny, paths, &Limits::RECHECK) {
+        Ok(verdict) => matches!(verdict, Verdict::Clean),
+        Err(rule) => {
+            if mark {
+                refuse(space_dir, &event.session, &rule);
+            }
+            false
+        }
+    }
+}
+
 /// Directories that are never captured: every space's data and the eval
 /// corpus beside it.
-fn private_roots() -> Vec<PathBuf> {
+pub(crate) fn private_roots() -> Vec<PathBuf> {
     space::eval_home()
         .into_iter()
         .chain(space::home())
@@ -712,6 +776,86 @@ fn check(
     }
 }
 
+/// The rule that refuses one of these waiting events now: it may be younger
+/// than they are. Judged by what was kept of them. The error is that it could
+/// not be told within the time.
+pub(crate) fn refused_since<'a>(
+    events: impl IntoIterator<Item = &'a capture::Event>,
+    config: &space::Config,
+) -> Result<Option<String>, ()> {
+    let (deny, paths) = (&config.deny_remotes, &config.deny_paths);
+    if deny.is_empty() && paths.is_empty() {
+        return Ok(None);
+    }
+    for event in events {
+        let shell = matches!(event.tool.as_str(), "Bash" | "PowerShell" | "shell");
+        let when = |is: bool| {
+            if is {
+                event.input.clone()
+            } else {
+                String::new()
+            }
+        };
+        let raw = capture::Raw {
+            cwd: event.cwd.clone(),
+            command: when(shell),
+            prompt: when(event.kind == capture::Kind::Prompt),
+            ..capture::Raw::default()
+        };
+        match reaches(
+            Path::new(&event.cwd),
+            event,
+            &raw,
+            deny,
+            paths,
+            &Limits::HOOK,
+        ) {
+            Ok(Verdict::Unchecked) => return Err(()),
+            Ok(_) => {}
+            Err(rule) => return Ok(Some(rule)),
+        }
+    }
+    Ok(None)
+}
+
+/// Judges a note the agent wrote as [`check`] judges an edit: by the files it
+/// names and by its text. One that names something refused closes the session.
+pub(crate) fn judge_note(
+    space_dir: &Path,
+    session: &str,
+    cwd: &Path,
+    files: &[String],
+    text: &str,
+    config: &space::Config,
+) -> State {
+    let event = capture::Event {
+        session: session.to_string(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        input: text.to_string(),
+        ..capture::Event::default()
+    };
+    let raw = capture::Raw {
+        cwd: event.cwd.clone(),
+        paths: files.to_vec(),
+        ..capture::Raw::default()
+    };
+    let (deny, paths) = (&config.deny_remotes, &config.deny_paths);
+    let (verdict, rule) = check(&event, &raw, deny, paths, space_dir, &Limits::HOOK);
+    match verdict {
+        // Clean, but another event of the session may still be being judged.
+        Verdict::Clean => session_state(space_dir, session, config),
+        Verdict::Refused => {
+            if let Some(rule) = rule {
+                tell(space_dir, session, &event.cwd, &rule, config);
+            }
+            State::Refused
+        }
+        Verdict::Unchecked => State::Unchecked {
+            at: crate::time::now_secs(),
+        },
+    }
+}
+
 /// Looks at every place the event names: where the session is, the file it
 /// touched, and each path in its command or arguments. The error is the rule
 /// that refuses one of them.
@@ -730,7 +874,9 @@ fn reaches(
     named.push(cwd.to_path_buf(), false);
     named.path(cwd, &event.target);
     named.call(cwd, raw);
-    // What is recorded is looked at too: a prompt, the text of an edit.
+    named.text(cwd, &raw.prompt, false);
+    named.handed(cwd, &raw.prompt);
+    // What is recorded is looked at too: the text of an edit.
     named.text(cwd, &event.input, false);
     named.text(cwd, &event.target, false);
     if named.overflow {
@@ -787,16 +933,7 @@ struct Fence<'a> {
 impl<'a> Fence<'a> {
     fn new(deny: &'a [String], paths: &'a [String], named: &Named) -> Self {
         let mut names = Vec::new();
-        for pattern in paths {
-            let pattern = pattern.trim();
-            let home = pattern
-                .strip_prefix("~/")
-                .or(pattern.strip_prefix("~\\"))
-                .zip(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")));
-            let written = match home {
-                Some((rest, home)) => PathBuf::from(home).join(rest),
-                None => PathBuf::from(pattern),
-            };
+        for written in paths.iter().flat_map(|p| project::written(p)) {
             let resolved = std::fs::canonicalize(&written).ok();
             for path in [Some(written), resolved].into_iter().flatten() {
                 // A drive or the root: every path is looked at whole.
@@ -827,9 +964,10 @@ impl<'a> Fence<'a> {
 
     /// Whether `path` is in a refused folder or repository.
     fn refuses(&mut self, path: &Path) -> bool {
+        let near = !self.paths.is_empty() && !self.elsewhere(path);
         self.late()
-            || (!self.paths.is_empty() && !self.elsewhere(path) && self.in_folder(path))
-            || (!self.deny.is_empty() && self.in_repository(path))
+            || (near && self.in_folder(path))
+            || ((near || !self.deny.is_empty()) && self.in_repository(path))
     }
 
     /// Whether `path` is on another machine while every refused folder is on
@@ -879,8 +1017,9 @@ impl<'a> Fence<'a> {
         verdict
     }
 
-    /// Whether `path` is in a repository `deny` names. Each folder is looked
-    /// at once, and each repository asked once.
+    /// Whether `path` is in a repository `deny` names, or in a worktree of
+    /// one in a refused folder. Each folder is looked at once, and each
+    /// repository asked once.
     fn in_repository(&mut self, path: &Path) -> bool {
         let kind = std::fs::symlink_metadata(path).map(|m| m.file_type()).ok();
         // A file cannot hold a repository: its folder is what counts.
@@ -924,6 +1063,16 @@ impl<'a> Fence<'a> {
                 .find_map(|dir| project::remote_rule(dir, self.deny))
             {
                 self.rule = Some(format!("deny_remotes = {rule}"));
+                return true;
+            }
+            // Only a worktree has a file there; its repository may lie in a
+            // refused folder.
+            let worktree = |dir: &&PathBuf| dir.join(".git").is_file();
+            if holds
+                .iter()
+                .filter(worktree)
+                .any(|dir| self.folder_refused(dir))
+            {
                 return true;
             }
             if !holds.is_empty() {
@@ -1056,7 +1205,7 @@ const HOME_SPELLINGS: &[&str] = &[
 
 /// The words after which a bare name is a folder, matched without regard to
 /// case (`cmd` and PowerShell have none).
-const ENTER: &[&str] = &[
+pub(crate) const ENTER: &[&str] = &[
     "cd",
     "chdir",
     "sl",
@@ -1068,33 +1217,42 @@ const ENTER: &[&str] = &[
 /// The same for flags, where case tells them apart (`-c` is not `-C`).
 const ENTER_FLAGS: &[&str] = &["-C", "--cwd", "--directory", "--git-dir", "--work-tree"];
 
-/// A word with a home folder or `$PWD` in front, or a drive as Git Bash
-/// writes it, written out; several when there is more than one reading.
-fn spelled_out(word: &str) -> Vec<PathBuf> {
-    let rest_of = |prefix: &str| -> Option<String> {
-        let rest = word.get(prefix.len()..)?;
-        (word.get(..prefix.len())?.eq_ignore_ascii_case(prefix)
-            && (rest.is_empty() || rest.starts_with(['/', '\\'])))
-        .then(|| rest.trim_start_matches(['/', '\\']).replace('\\', "/"))
-    };
-    if let Some(rest) = HOME_SPELLINGS.iter().find_map(|p| rest_of(p)) {
-        // Git Bash sets a `HOME` of its own beside the Windows profile.
-        return ["HOME", "USERPROFILE"]
-            .iter()
-            .filter_map(std::env::var_os)
+/// What follows `prefix`, a folder, in `word`.
+fn rest_of(word: &str, prefix: &str) -> Option<String> {
+    let rest = word.get(prefix.len()..)?;
+    (word.get(..prefix.len())?.eq_ignore_ascii_case(prefix)
+        && (rest.is_empty() || rest.starts_with(['/', '\\'])))
+    .then(|| rest.trim_start_matches(['/', '\\']).replace('\\', "/"))
+}
+
+/// A word with the home folder in front, written out: every folder a shell
+/// may mean by it, since Git Bash sets a `HOME` of its own beside the Windows
+/// profile. `None` for any other word, `~name/` included.
+pub(crate) fn from_home(word: &str) -> Option<Vec<PathBuf>> {
+    let rest = HOME_SPELLINGS.iter().find_map(|p| rest_of(word, p))?;
+    Some(
+        crate::space::homes()
+            .into_iter()
             .map(|home| {
-                let home = PathBuf::from(home);
                 if rest.is_empty() {
                     home
                 } else {
                     home.join(&rest)
                 }
             })
-            .collect();
+            .collect(),
+    )
+}
+
+/// A word with a home folder or `$PWD` in front, or a drive as Git Bash
+/// writes it, written out; several when there is more than one reading.
+fn spelled_out(word: &str) -> Vec<PathBuf> {
+    if let Some(paths) = from_home(word) {
+        return paths;
     }
     if let Some(rest) = ["$pwd", "${pwd}", "$env:pwd"]
         .iter()
-        .find_map(|p| rest_of(p))
+        .find_map(|p| rest_of(word, p))
     {
         return vec![PathBuf::from(if rest.is_empty() { "." } else { &rest })];
     }
@@ -1123,14 +1281,55 @@ fn starts_comment(before: Option<char>) -> bool {
     before.is_none_or(|c| c.is_whitespace() || ";&|(){}".contains(c))
 }
 
-/// After these, a quoted text is a script of its own.
-const SCRIPT_FLAGS: &[&str] = &["-c", "-lc", "-ic", "-command", "/c", "/k"];
+/// Places where a name handed over in a prompt may end that are tried.
+const MAX_NAME_ENDS: usize = 8;
 
-/// The bodies of the here-documents of a command that are text to it, not a
-/// script: `cat > notes.md <<'EOF'`, but not `bash <<EOF`. Found by their
-/// marks alone, inside quotes too: `-m "$(cat <<'EOF'`.
-fn heredocs(text: &str) -> Vec<std::ops::Range<usize>> {
-    let mut found: Vec<std::ops::Range<usize>> = Vec::new();
+/// The names that an `@` may hand over, of the line behind it. Where one ends
+/// is not told (`@plan.md, please`, `@plan.mdを`), so every place is tried.
+/// None ends inside its quotes, in a pattern (`@acme/*`, `@acme/{ui,api}`) or
+/// in a setting (`@acme:registry=`).
+fn handed_names(line: &str) -> Vec<String> {
+    if let Some(quoted) = line.strip_prefix('"') {
+        return quoted.split('"').take(1).map(str::to_string).collect();
+    }
+    let ends = |&(at, c): &(usize, char)| {
+        let before = line[..at].chars().next_back();
+        match c {
+            '/' | '\\' | '.' | '_' | '-' => false,
+            '*' | '{' | '[' | '(' | '<' | '$' => before != Some('/'),
+            ':' => !line[at + 1..].starts_with(char::is_alphabetic),
+            _ if c.is_whitespace() => before != Some('\\'),
+            _ if c.is_alphanumeric() => {
+                !c.is_ascii() && before.is_some_and(|b| b.is_ascii_alphanumeric())
+            }
+            _ => true,
+        }
+    };
+    line.char_indices()
+        .filter(ends)
+        .map(|(at, _)| at)
+        .take(MAX_NAME_ENDS)
+        .chain([line.len()])
+        .map(|end| line[..end].trim_end_matches(['.', '/', '\\']))
+        .filter(|name| name.starts_with(|c: char| !c.is_whitespace()))
+        .map(|name| name.replace("\\ ", " "))
+        .collect()
+}
+
+/// Whether a quoted text after this word is a script of its own: `-c`, also
+/// as `-lc` or `-euxc`, `-Command`, `/c`.
+fn takes_script(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    let flags = word.strip_prefix('-').and_then(|w| w.strip_suffix('c'));
+    flags.is_some_and(|flags| flags.chars().all(|c| "eilux".contains(c)))
+        || ["-command", "/c", "/k"].contains(&word.as_str())
+}
+
+/// The bodies of the here-documents of a command, each with whether a shell
+/// may read it as a script: `bash <<EOF`, but not `cat > notes.md <<'EOF'`.
+/// Found by their marks alone, inside quotes too: `-m "$(cat <<'EOF'`.
+pub(crate) fn heredocs(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
+    let mut found: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
     if !text.contains("<<") {
         return found;
     }
@@ -1173,13 +1372,11 @@ fn heredocs(text: &str) -> Vec<std::ops::Range<usize>> {
             runs = split_words(&text[start..line_end]).any(crate::trust::is_shell);
         }
         // A second one of the same line starts where the first ends.
-        let body = line_end.max(found.last().map_or(0, |last| last.end));
+        let body = line_end.max(found.last().map_or(0, |(last, _)| last.end));
         let Some(&end) = lines.get(lines.partition_point(|&end| end < body)) else {
             continue;
         };
-        if !runs {
-            found.push(body..end);
-        }
+        found.push((body..end, runs));
         // Past the body, unless the line has another mark.
         if !text[from..line_end.max(from)].contains("<<") {
             from = end;
@@ -1188,21 +1385,111 @@ fn heredocs(text: &str) -> Vec<std::ops::Range<usize>> {
     found
 }
 
+/// A text without the bodies of its here-documents, those that a shell may
+/// read only with `scripts`: an apostrophe in one opens no quote that would
+/// hide what comes after it.
+pub(crate) fn without_heredocs(text: &str, scripts: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (body, runs) in heredocs(text) {
+        if scripts || !runs {
+            out.push_str(&text[from..body.start]);
+            from = body.end;
+        }
+    }
+    out + &text[from..]
+}
+
+/// A command with its escaped quotes written as what opens and ends nothing
+/// where they stand: in single quotes `'\''` as `"`, in double ones `\"` as
+/// `'`, and left out elsewhere. Two backslashes become one. A command whose
+/// quotes do not come out so is given back as it is: nothing is escaped in
+/// `cd "C:\my dir\"`.
+pub(crate) fn without_escaped_quotes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // The quote that is open: `$` stands for `$'`, the single one with escapes.
+    let mut open = None;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match (open, c, rest.chars().next()) {
+            // An apostrophe in a comment opens nothing; `${#x}` is none.
+            (None, '#', _) if starts_comment(out.chars().next_back()) && !out.ends_with("${") => {
+                let end = rest.find('\n').unwrap_or(rest.len());
+                out.push(c);
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+            }
+            (Some('\''), '\'', _) if rest.starts_with("\\''") => {
+                out.push('"');
+                rest = &rest[3..];
+            }
+            (Some('\''), '\\', _) => out.push(c),
+            (_, '\\', Some('\\')) => {
+                out.push(c);
+                rest = &rest[1..];
+            }
+            (Some('"'), '\\', Some('"')) => {
+                out.push('\'');
+                rest = &rest[1..];
+            }
+            (_, '\\', Some('"' | '\'')) => rest = &rest[1..],
+            (_, '"' | '\'', _) => {
+                open = match open {
+                    None if c == '\'' && out.ends_with('$') => Some('$'),
+                    None => Some(c),
+                    Some(quote) if quote == c || (quote == '$' && c == '\'') => None,
+                    other => other,
+                };
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    if open.is_some() {
+        return text.to_string();
+    }
+    out
+}
+
+/// What a here-string of PowerShell holds (`@'`, lines, `'@`) and what comes
+/// after it. `rest` begins behind the `@`. `endless` keeps, for each of the two
+/// quotes, that no end follows any more: it is looked for once.
+fn here_string<'a>(rest: &'a str, endless: &mut [bool; 2]) -> Option<(&'a str, &'a str)> {
+    let quote = rest.chars().next().filter(|c| "'\"".contains(*c))?;
+    let lines = rest[1..].trim_start_matches('\r').strip_prefix('\n')?;
+    let endless = &mut endless[usize::from(quote == '"')];
+    if *endless {
+        return None;
+    }
+    let found = lines.split_once(&format!("\n{quote}@"));
+    *endless = found.is_none();
+    found
+}
+
 /// The words as a shell reads them: a quoted text or an escaped space stays
 /// in its word. Gives each word to `emit`, with whether any of it was quoted,
 /// and returns what was quoted, which may be a command itself, with whether
 /// it follows a flag that makes it one. With `comments`, what follows a `#`
 /// is left out, so that an apostrophe there opens no quote. The words of a
-/// here-document count as quoted. A parenthesis is given too, unquoted: what
-/// is in it may `cd` for itself alone.
-fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> Vec<(&str, bool)> {
+/// here-document that no shell reads count as quoted. What ends a command is
+/// given too, unquoted: a verb is one only at the start, and what is in a
+/// parenthesis may `cd` for itself alone.
+pub(crate) fn shell_words(
+    text: &str,
+    comments: bool,
+    mut emit: impl FnMut(&str, bool),
+) -> Vec<(&str, bool)> {
     let mut quoted = Vec::new();
     let mut word = String::new();
     let (mut marked, mut script) = (false, false);
-    let mut texts = heredocs(text).into_iter().peekable();
+    let mut texts = heredocs(text)
+        .into_iter()
+        .filter_map(|(body, runs)| (!runs).then_some(body))
+        .peekable();
     let mut end_word = |word: &mut String, marked: &mut bool, script: &mut bool| {
         if !word.is_empty() {
-            *script = SCRIPT_FLAGS.iter().any(|f| word.eq_ignore_ascii_case(f));
+            *script = takes_script(word);
             if word.len() < 1024 {
                 emit(word, *marked);
             }
@@ -1212,6 +1499,7 @@ fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> 
     };
     // A quote with no partner (an apostrophe in prose) is an ordinary mark.
     let mut unpaired = [false; 2];
+    let mut endless = [false; 2];
     let mut before = None;
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
@@ -1227,6 +1515,12 @@ fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> 
                 word.push(' ');
                 marked = true;
                 rest = &rest[1..];
+            }
+            '@' if let Some((inner, after)) = here_string(rest, &mut endless) => {
+                word.push_str(inner);
+                marked = true;
+                quoted.push((inner, script));
+                rest = after;
             }
             '"' | '\'' => {
                 let kind = usize::from(c == '"');
@@ -1245,9 +1539,12 @@ fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> 
             }
             c if c.is_whitespace() || "`=;&|()<>,".contains(c) => {
                 end_word(&mut word, &mut marked, &mut script);
-                if matches!(c, '(' | ')') {
+                if matches!(c, '(' | ')' | ';' | '&' | '|' | '\n') {
+                    // A flag still waits for its script in the next line.
+                    let waits = script;
                     word.push(c);
                     end_word(&mut word, &mut false, &mut script);
+                    script = waits;
                 }
             }
             c => word.push(c),
@@ -1256,6 +1553,11 @@ fn shell_words(text: &str, comments: bool, mut emit: impl FnMut(&str, bool)) -> 
     }
     end_word(&mut word, &mut marked, &mut script);
     quoted
+}
+
+/// Whether an unquoted word of [`shell_words`] ends a command.
+pub(crate) fn ends_command(word: &str) -> bool {
+    matches!(word, "(" | ")" | ";" | "&" | "|" | "\n")
 }
 
 /// `cd..`, `cd\x`: `cmd` and PowerShell need no space there.
@@ -1381,6 +1683,9 @@ impl<'a> Walk<'a> {
                     track.place = back;
                 }
             }
+        } else if ends_command(word) {
+            // A verb still waits for its folder: `cd \` goes on in the next
+            // line.
         } else if word.eq_ignore_ascii_case("popd") || word.eq_ignore_ascii_case("pop-location") {
             self.enter = false;
             for Track { place, .. } in &mut self.tracks {
@@ -1616,7 +1921,44 @@ impl Named {
             self.path(cwd, path);
         }
         self.text(cwd, &raw.command, true);
+        let mut read = vec![raw.command.clone()];
+        for scripts in [false, true] {
+            let bare = without_heredocs(&raw.command, scripts);
+            // PowerShell escapes a quote with a backtick.
+            let powershell = bare.replace("`\"", "'");
+            for reading in [without_escaped_quotes(&bare), powershell, bare] {
+                if !read.contains(&reading) {
+                    self.text(cwd, &reading, true);
+                    read.push(reading);
+                }
+            }
+        }
         self.text(cwd, &raw.text, false);
+    }
+
+    /// What a prompt hands to the agent, which no call tells of: `@file`,
+    /// `@"a file"`, `@a\ file`, `[@file#L1-3]`. A name that is not there hands
+    /// over nothing: a package (`@acme/ui`), a person. Nor does an address
+    /// (`me@corp`, `https://a.test/@corp`).
+    fn handed(&mut self, cwd: &Path, prompt: &str) {
+        for (n, (at, _)) in prompt.match_indices('@').enumerate() {
+            self.overflow |= n % 256 == 255 && self.started.elapsed() > self.limits.time;
+            let in_address = |c: char| c.is_ascii_alphanumeric() || c == '/';
+            if self.overflow || prompt[..at].ends_with(in_address) {
+                continue;
+            }
+            // Cut first: a prompt may be one long line full of them.
+            let rest = &prompt[at + 1..];
+            let rest = &rest[..rest.floor_char_boundary(1024)];
+            let names = handed_names(rest.lines().next().unwrap_or(""));
+            for path in names.iter().flat_map(|name| spelled_out(name)) {
+                let path = cwd.join(path);
+                // Another machine is not asked here: see `Fence::elsewhere`.
+                if project::on_network(&path) || path.exists() {
+                    self.push(path, false);
+                }
+            }
+        }
     }
 
     /// The paths in a command or a text. `shell` also reads it as a shell
@@ -1636,8 +1978,12 @@ impl Named {
             let quoted = shell_words(text, comments, |w, q| walk.word(w, q, self));
             // `bash -c "cd 'a folder' && make"`: one level further in.
             for (inner, script) in quoted {
-                let mut walk = Walk::new(cwd, shell);
-                shell_words(inner, comments, |w, q| walk.word(w, q || !script, self));
+                let bare = without_escaped_quotes(inner);
+                let again = (shell && bare != inner).then_some(&*bare);
+                for inner in [inner].into_iter().chain(again) {
+                    let mut walk = Walk::new(cwd, shell);
+                    shell_words(inner, comments, |w, q| walk.word(w, q || !script, self));
+                }
             }
         }
     }
@@ -1723,6 +2069,91 @@ mod tests {
         ]);
         let got = capture::read_payload("claude", &payload, &[], 0).unwrap();
         is_denied(&got.event, &got.raw, deny, paths, space)
+    }
+
+    #[test]
+    fn a_prompt_is_judged_whole_with_the_notes_in_front_of_it() {
+        let base = crate::newfile::scratch("fence-prompt");
+        let refused = [
+            "corp",
+            "old work",
+            "Документы/Корп",
+            "株式会社アクメ資料集",
+            "Old Work (2024), plans and notes",
+        ]
+        .map(|name| base.join(name));
+        for folder in refused.iter().chain([&base.join("corp notes")]) {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("plan.md"), "").unwrap();
+        }
+        let plan = refused[0].join("plan.md");
+        let paths = refused.map(|p| p.to_string_lossy().into_owned());
+        let denied = |prompt: String| {
+            let payload = [
+                ("session_id", format!("s{:x}", crate::time::random_u64())),
+                ("cwd", base.to_string_lossy().into_owned()),
+                ("hook_event_name", "UserPromptSubmit".to_string()),
+                ("prompt", prompt),
+            ]
+            .map(|(k, v)| (k.to_string(), json::Value::Str(v)))
+            .to_vec();
+            let payload = json::Value::Obj(payload);
+            let got = capture::read_payload("claude", &payload, &[], 0).unwrap();
+            is_denied(&got.event, &got.raw, &[], &paths, &base.join("space"))
+        };
+        let note = |file: &Path| {
+            let file = file.display();
+            format!("<system-reminder>\nThe user attached {file}\n</system-reminder>\n")
+        };
+        assert!(denied(note(&plan) + "sum it up"));
+        assert!(denied(note(&plan)), "without a word of the person");
+        let story = "and then it rained ".repeat(300);
+        assert!(denied(format!("{story}{} {story}", plan.display())));
+        assert!(!denied(note(&base.join("notes.md")) + "sum it up"));
+        for named in [
+            format!("sum up @{}", plan.display()),
+            "sum up @corp/plan.md#L1-3".to_string(),
+            "don't sum up @\"old work/plan.md\"".to_string(),
+            "it's old: what is in @corp? It isn't mine".to_string(),
+            "what @\"old work/plan.md\" says isn't mine".to_string(),
+            "sum up @old\\ work/plan.md".to_string(),
+            "- [@corp/plan.md], (@notes.md)".to_string(),
+            "**@corp/plan.md:12**, @corp/ and @corp: old".to_string(),
+            "сверь @Документы/Корп/plan.md с этим".to_string(),
+            "@株式会社アクメ資料集/plan.mdを要約して".to_string(),
+            "read @\"Old Work (2024), plans and notes/plan.md\", please".to_string(),
+            "read @Old\\ Work\\ (2024),\\ plans\\ and\\ notes/plan.md now".to_string(),
+            "要約して@corp/plan.mdを、@notes.mdも".to_string(),
+        ] {
+            assert!(denied(named.clone()), "{named}");
+        }
+        for other in [
+            "mail me@corp about @notes.md",
+            "bump @corp/ui to 2.0",
+            "bump all @corp/* and @corp/{ui,api}, not @corp/<name>",
+            "add @corp:registry=https://npm.example.net to .npmrc",
+            "what does https://example.net/@corp say?",
+            "sum up @\"corp notes/plan.md\"",
+            "is me@corp/plan.md an address?",
+            "@@ -1,3 +1,3 @@ @",
+        ] {
+            assert!(!denied(other.to_string()), "{other}");
+        }
+        let mut named = Named::default();
+        named.limits.time = Duration::ZERO;
+        named.handed(&base, &"@a ".repeat(256));
+        assert!(named.overflow, "more than there is time for");
+        // Windows would look for that machine for seconds.
+        let started = Instant::now();
+        let host = format!("q{:x}", crate::time::random_u64() >> 24);
+        assert!(!denied(format!("see @//{host}/share/a.txt")));
+        assert!(started.elapsed().as_secs() < 1, "{:?}", started.elapsed());
+        // One long line is not read again for each of them.
+        let started = Instant::now();
+        let line = "{\"a\":\"@x/y\"},".repeat(255) + &"x".repeat(32_000_000);
+        Named::default().handed(&base, &line);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -1837,6 +2268,29 @@ mod tests {
         assert!(one("shell", "command", argv));
         let input = vec![("command", str("make")), ("workdir", str("acme work"))];
         assert!(denied_call(&space, &code, "shell", input, &[], &paths));
+    }
+
+    #[test]
+    fn a_worktree_outside_a_refused_folder_is_refused_with_its_repository() {
+        let base = crate::newfile::scratch("fence-worktree");
+        let own = base.join("work/api/.git/worktrees/fix");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("commondir"), "../..\n").unwrap();
+        for (name, git) in [
+            ("fix", own),
+            ("mine", base.join("private/.git/worktrees/m")),
+        ] {
+            std::fs::create_dir_all(base.join(name).join("src")).unwrap();
+            let link = format!("gitdir: {}\n", git.display());
+            std::fs::write(base.join(name).join(".git"), link).unwrap();
+        }
+        let paths = [base.join("work").to_string_lossy().into_owned()];
+        let denied = |command: &str| {
+            let input = vec![("command", json::Value::Str(command.into()))];
+            denied_call(&base.join("space"), &base, "Bash", input, &[], &paths)
+        };
+        assert!(!denied("cd mine/src && make"));
+        assert!(denied("cd fix/src && make"));
     }
 
     #[test]
@@ -2078,6 +2532,7 @@ mod tests {
             "x <<b ".repeat(50_000),
             "b\n".repeat(50_000)
         ));
+        shell_words(&"@'\n".repeat(70_000), false, |_, _| {});
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
@@ -2106,6 +2561,22 @@ mod tests {
             "Set-Location -Path:acmework".to_string(),
             "cd -LiteralPath:'acme work'".to_string(),
             "cd..\\code\\acmework".to_string(),
+            "cat > n.md <<'EOF'\nit's done\nEOF\ncat 'acme work/a.md'".to_string(),
+            "sh -c x; cat > n.md <<'EOF'\nit's done\nEOF\ncat 'acme work/a.md'".to_string(),
+            "cat > n.md <<A\nit's done\nA\nbash <<B\ncat 'acme work/a.md'\nB".to_string(),
+            "git commit -m 'Don'\\''t flush' && cat 'acme work/a.md'".to_string(),
+            "echo don\\'t && cat 'acme work/a.md'".to_string(),
+            "sed 's/\\\"//g' b && cat \"acme work/a.md\"".to_string(),
+            "bash -c \"cat \\\"acme work/a.md\\\"\"".to_string(),
+            "bash -c \"cat acme\\\\ work/a.md\"".to_string(),
+            "# don't stop\nmake; sed 's/\\\"//g' b; cat \"acme work/a.md\"".to_string(),
+            "bash -c 'sed -i \"s/\\\"//g\" \"acme work/a.md\"'".to_string(),
+            "bash <<'EOF'\n# it's\ncat 'acme work/a.md'\nEOF".to_string(),
+            "cat > n.md <<'EOF'\nit's done\nEOF\ntr '\\\\' '/' < a && cat 'acme work/a.md'"
+                .to_string(),
+            "git commit -m @'\nit's done\n'@; cat 'acme work/a.md'".to_string(),
+            "pwsh -Command `\n  \"cat acmew*\"".to_string(),
+            "git commit -m @\"\na 5\" disk\n\"@\n$x = \"a`\"b\"\ncd \"acme work\"".to_string(),
         ] {
             assert!(denied(&code, &command), "{command}");
         }
@@ -2121,6 +2592,28 @@ mod tests {
         ] {
             assert!(!denied(&code, command), "{command}");
         }
+    }
+
+    /// A prompt that was kept is not kept again by a second look at another
+    /// of its turn's model calls.
+    #[test]
+    fn a_second_look_does_not_double_a_prompt_of_antigravity() {
+        let space = crate::newfile::scratch("antigravity-recheck");
+        std::fs::create_dir_all(space.join(space::SPOOL_DIR)).unwrap();
+        std::fs::write(space.join(space::CONFIG_FILE), "").unwrap();
+        let call = json::parse(
+            r#"{"conversationId":"c1","cwd":"/Users/me/acme","hookEventName":"PreInvocation",
+                "lastUserInput":"fix the parser","invocationNum":1}"#,
+        )
+        .unwrap();
+        let shared = json::to_string(&crate::antigravity::envelope(&call).unwrap());
+        let now = crate::time::now_secs();
+        for _ in 0..2 {
+            let limits = &Limits::HOOK;
+            recheck("antigravity", &space, "-", now, shared.as_bytes(), limits);
+        }
+        let kept = std::fs::read_dir(space.join(space::SPOOL_DIR)).unwrap();
+        assert_eq!(kept.count(), 1);
     }
 
     /// The owner's bot is told of a closing, but not of a session that was

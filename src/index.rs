@@ -18,6 +18,8 @@
 //! - A run is removed only when a kept run covers everything it covers. A
 //!   reader that listed it and then cannot open it treats its segments as
 //!   unindexed and reads them from the log.
+//! - A run that turns out damaged when it is read is removed, and its
+//!   segments are read from the log again ([`Index::ask`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -25,14 +27,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::log;
-use crate::record::Version;
 #[cfg(test)]
 use crate::record::fnv64;
+use crate::record::{Version, id_hex, keyed_id};
 use crate::run::{self, Run};
 use crate::search::{self, Found, Meta, Part, Query, Stage, id_range};
 use crate::store::Store;
 
-const RUNS_DIR: &str = "index/runs";
+pub const RUNS_DIR: &str = "index/runs";
 /// The tail is written out as a run once it spans this many segments.
 const TAIL_SEGMENTS: usize = 4;
 /// Runs of similar size are merged when there are this many of them.
@@ -65,8 +67,24 @@ pub struct Index {
     tail_segments: Vec<u64>,
     /// Runs whose coverage is entirely inside the kept runs.
     redundant: Vec<PathBuf>,
+    /// Runs that could not be read. They are left out also while they cannot
+    /// be removed.
+    unreadable: Vec<PathBuf>,
     /// Log segments that were cut short or damaged.
     pub damaged: usize,
+    /// The log's generation from before anything was read.
+    generation: String,
+}
+
+/// Removes the runs that name one of `ids` and those that do not open: they
+/// may hold the text of an erased record. Readers take the log instead.
+pub fn drop_runs(_alone: &log::Alone, space_dir: &Path, ids: &HashSet<u128>) -> io::Result<()> {
+    for path in list_runs(&space_dir.join(RUNS_DIR))? {
+        if Run::open(&path).is_err() || log::names_any(&fs::read(&path)?, ids) {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
 }
 
 /// The name a run uses for an original log segment: a hash of
@@ -102,9 +120,16 @@ fn list_runs(dir: &Path) -> io::Result<Vec<PathBuf>> {
 
 impl Index {
     pub fn open(space_dir: &Path) -> io::Result<Index> {
+        Index::open_without(space_dir, Vec::new())
+    }
+
+    fn open_without(space_dir: &Path, unreadable: Vec<PathBuf>) -> io::Result<Index> {
+        let generation = log::generation(space_dir);
         let mut found = Vec::new();
         let mut stale = Vec::new();
-        for path in list_runs(&space_dir.join(RUNS_DIR))? {
+        let mut paths = list_runs(&space_dir.join(RUNS_DIR))?;
+        paths.retain(|path| !unreadable.contains(path));
+        for path in paths {
             // A run that vanished or does not check out is simply not used;
             // its segments are then read from the log.
             match Run::open(&path) {
@@ -184,14 +209,61 @@ impl Index {
             tail: Store::from_versions(versions),
             tail_segments,
             redundant,
+            unreadable,
             damaged,
+            generation,
         })
+    }
+
+    /// Answers `question`. A run that cannot be read for it is removed, its
+    /// segments are read from the log, and the question is asked again.
+    pub fn ask<T>(
+        &mut self,
+        mut question: impl FnMut(&mut Index) -> io::Result<T>,
+    ) -> io::Result<T> {
+        loop {
+            match question(self) {
+                Err(_) if self.repair()? => {}
+                answer => return answer,
+            }
+        }
+    }
+
+    /// Removes the runs that could not be read and opens the index without
+    /// them. False when there is none.
+    fn repair(&mut self) -> io::Result<bool> {
+        let failed = self.runs.iter().filter(|run| run.failed());
+        let failed: Vec<PathBuf> = failed.map(|run| run.path.clone()).collect();
+        if failed.is_empty() {
+            return Ok(false);
+        }
+        let mut unreadable = std::mem::take(&mut self.unreadable);
+        for path in failed {
+            // Another program may hold it open: then a later process removes it.
+            let _ = fs::remove_file(&path);
+            unreadable.push(path);
+        }
+        *self = Index::open_without(&self.space_dir, unreadable)?;
+        Ok(true)
     }
 
     /// Housekeeping any process may do: turn a long tail into a run, merge
     /// runs of similar size, remove runs made redundant. Failing is fine —
     /// the index stays correct and another process will try again.
     pub fn maintain(&mut self) -> io::Result<()> {
+        self.ask(Index::tidy)
+    }
+
+    fn tidy(&mut self) -> io::Result<()> {
+        // What this index holds may have been erased since it was opened,
+        // and must not be written back.
+        let Some(_shared) = log::Shared::take(&self.space_dir)? else {
+            return Ok(());
+        };
+        if log::generation(&self.space_dir) != self.generation {
+            let unreadable = std::mem::take(&mut self.unreadable);
+            *self = Index::open_without(&self.space_dir, unreadable)?;
+        }
         let dir = self.space_dir.join(RUNS_DIR);
         if self.tail_segments.len() >= TAIL_SEGMENTS {
             let path = run::write(&dir, self.tail.records().to_vec(), &self.tail_segments)?;
@@ -337,8 +409,19 @@ impl Index {
     /// The live records of a project, most recently written first, at most
     /// `limit` of them. An empty key means "no project".
     pub fn by_project(&self, project: &str, limit: usize) -> io::Result<Vec<Version>> {
+        self.by_project_where(project, limit, |_| true)
+    }
+
+    /// The same of the records that `keep` takes, by what the index's own
+    /// entries tell of them: only the records returned are read.
+    pub fn by_project_where(
+        &self,
+        project: &str,
+        limit: usize,
+        keep: impl Fn(&Meta) -> bool,
+    ) -> io::Result<Vec<Version>> {
         let mut found = self.current_with(&search::project_term(project))?;
-        found.retain(|(m, ..)| !m.deleted);
+        found.retain(|(m, ..)| !m.deleted && keep(m));
         found.sort_by_key(|(m, ..)| (std::cmp::Reverse(m.hlc), m.id));
         found.truncate(limit);
         found
@@ -347,23 +430,12 @@ impl Index {
             .collect()
     }
 
-    /// A project's current records of one kind, newest first. The kind is
-    /// read from the index's own entries, so only the records kept are read.
-    pub fn by_project_kind(
-        &self,
-        project: &str,
-        kind: &str,
-        limit: usize,
-    ) -> io::Result<Vec<Version>> {
-        let hash = search::kind_hash(kind);
-        let mut found = self.current_with(&search::project_term(project))?;
-        found.retain(|(m, ..)| !m.deleted && m.kind == hash);
-        found.sort_by_key(|(m, ..)| (std::cmp::Reverse(m.hlc), m.id));
-        found.truncate(limit);
-        found
-            .into_iter()
-            .map(|(_, part, doc)| self.version(part, doc))
-            .collect()
+    /// How many live records have a version written at or after `since_ms`,
+    /// whoever wrote it: a model, a turn's end, a person or an import.
+    pub fn written_since(&self, since_ms: u64) -> io::Result<usize> {
+        let current = self.current()?;
+        let new = |e: &&Entry| !e.meta.deleted && e.meta.hlc >= since_ms;
+        Ok(current.iter().filter(new).count())
     }
 
     /// Every project key that has records, with how many index entries name
@@ -406,19 +478,76 @@ impl Index {
         Ok(newest.into_values().collect())
     }
 
+    /// The newest record of every project and how many live ones it has, the
+    /// project written to last first. No record is read: [`Index::read`] of
+    /// the entry tells which project it is.
+    pub fn latest_by_project(&self) -> io::Result<Vec<(Entry, usize)>> {
+        let mut latest: HashMap<u64, (Entry, usize)> = HashMap::new();
+        for entry in self.current()?.into_iter().filter(|e| !e.meta.deleted) {
+            let (newest, count) = latest.entry(entry.meta.project).or_insert((entry, 0));
+            *count += 1;
+            if (entry.meta.hlc, entry.meta.id) > (newest.meta.hlc, newest.meta.id) {
+                *newest = entry;
+            }
+        }
+        let mut out: Vec<_> = latest.into_values().collect();
+        out.sort_by_key(|(e, _)| std::cmp::Reverse((e.meta.hlc, e.meta.id)));
+        Ok(out)
+    }
+
     /// The record an [`Entry`] stands for.
     pub fn read(&self, entry: &Entry) -> io::Result<Version> {
         self.version(entry.part, entry.doc)
     }
 
-    /// Records that a live record has replaced: old id → the id that
-    /// replaced it.
+    /// See [`search::superseded`].
     pub fn superseded(&self) -> io::Result<HashMap<u128, u128>> {
-        let mut out = HashMap::new();
-        for part in self.parts() {
-            out.extend(part.supers()?);
+        search::superseded(&self.parts())
+    }
+
+    /// See [`search::successors`].
+    pub fn successors(&self, id: u128) -> io::Result<Vec<u128>> {
+        search::successors(&self.parts(), id)
+    }
+
+    /// The record that the next state of a topic is written to, which may not
+    /// be there yet, and the topic's records that were replaced: written to
+    /// one of them it would stay hidden. One moved to another project would be
+    /// moved back. In both cases the topic goes on in a new one.
+    pub fn topic(&self, project: &str, key: &str) -> io::Result<(u128, Vec<u128>)> {
+        let replaced = self.superseded()?;
+        let (mut closed, mut number) = (Vec::new(), 0);
+        let mut id = keyed_id(&[project, key]);
+        loop {
+            match self.by_prefix(&id_hex(id))? {
+                Some(moved) if moved.project != project || moved.is_mark() => {}
+                // One moved here from another project keeps its id. What has
+                // replaced the topic's own record is none.
+                None if closed.is_empty() => {
+                    let mut here = self.current_with(&search::topic_term(key))?;
+                    here.retain(|(m, ..)| {
+                        !m.deleted
+                            && m.project == search::project_hash(project)
+                            && !replaced.contains_key(&m.id)
+                    });
+                    let last = here.iter().max_by_key(|(m, ..)| (m.hlc, m.id));
+                    return Ok((last.map_or(id, |(m, ..)| m.id), closed));
+                }
+                _ if replaced.contains_key(&id) => closed.push(id),
+                _ => return Ok((id, closed)),
+            }
+            number += 1;
+            id = keyed_id(&[project, key, &number.to_string()]);
         }
-        Ok(out)
+    }
+
+    /// The id `parts` name, or where that record was erased the next one.
+    pub fn unerased(&self, parts: &[&str]) -> io::Result<u128> {
+        let mut id = keyed_id(parts);
+        while self.by_prefix(&id_hex(id))?.is_some_and(|v| v.is_mark()) {
+            id = keyed_id(&[&id_hex(id), crate::record::ERASED]);
+        }
+        Ok(id)
     }
 
     /// The current version of every record whose current version has
@@ -488,14 +617,34 @@ impl Index {
     }
 }
 
-/// Removes every run. The next open rebuilds the index from the log.
+/// Removes every run. The next open rebuilds the index from the log. Not
+/// while a part of the log cannot be read whole: the runs may hold the last
+/// good copy of it.
 pub fn clear(space_dir: &Path) -> io::Result<usize> {
+    let runs = list_runs(&space_dir.join(RUNS_DIR))?;
+    let damaged = Index::open_without(space_dir, runs.clone())?.damaged;
+    if damaged > 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{damaged} part(s) of the log cannot be read whole, and the index may hold the \
+                 last good copy of their records; it was left as it is"
+            ),
+        ));
+    }
     let mut removed = 0;
-    for path in list_runs(&space_dir.join(RUNS_DIR))? {
+    for path in runs {
         fs::remove_file(path)?;
         removed += 1;
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+pub fn damage_runs(space_dir: &Path) {
+    for path in list_runs(&space_dir.join(RUNS_DIR)).unwrap() {
+        run::damage(&path);
+    }
 }
 
 #[cfg(test)]
@@ -510,6 +659,22 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_records_of_a_day_are_counted_in_the_store() {
+        let space = temp_space();
+        let gone = Version {
+            deleted: true,
+            ..record(3, 200, "forgotten")
+        };
+        let rewritten = [record(4, 50, "first"), record(4, 200, "second")];
+        let all = [record(1, 99, "old"), record(2, 100, "new"), gone];
+        log::append(&space, 1, &all).unwrap();
+        log::append(&space, 1, &rewritten).unwrap();
+        // No call log is there: what no model wrote counts too.
+        assert_eq!(Index::open(&space).unwrap().written_since(100).unwrap(), 2);
+        fs::remove_dir_all(&space).unwrap();
     }
 
     fn record(id: u128, hlc: u64, title: &str) -> Version {
@@ -815,6 +980,212 @@ mod tests {
 
         assert_eq!(clear(&space).unwrap(), 1);
         assert_eq!(titles(&Index::open(&space).unwrap(), "alpha").len(), 6);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_run_is_removed_and_its_segments_are_indexed_again() {
+        let space = temp_space();
+        let maintained = || {
+            let mut index = Index::open(&space).unwrap();
+            index.maintain().unwrap();
+            index.shape()
+        };
+        append(&space, 1, 4);
+        assert_eq!(maintained(), (1, 0));
+        damage_runs(&space);
+        let mut index = Index::open(&space).unwrap();
+        assert_eq!(index.shape(), (1, 0), "opening does not see the damage");
+        let query = Query {
+            text: "alpha",
+            ..Query::default()
+        };
+        assert_eq!(index.ask(|i| i.search(&query)).unwrap().len(), 4);
+        assert_eq!(index.shape(), (0, 4), "read from the log");
+        drop(index);
+        assert_eq!(maintained(), (1, 0));
+
+        // Found by the housekeeping, when the fourth run is merged with it.
+        for round in 1..TIER as u128 {
+            damage_runs(&space);
+            append(&space, 1 + round * 4, 4);
+            maintained();
+        }
+        assert_eq!(titles(&Index::open(&space).unwrap(), "alpha").len(), 16);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_run_that_cannot_be_removed_is_left_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let space = temp_space();
+        append(&space, 1, 4);
+        Index::open(&space).unwrap().maintain().unwrap();
+        damage_runs(&space);
+        let dir = space.join(RUNS_DIR);
+        let mode = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o500);
+        let query = Query {
+            text: "alpha",
+            ..Query::default()
+        };
+        let found = Index::open(&space).unwrap().ask(|i| i.search(&query));
+        mode(0o700);
+        assert_eq!(found.unwrap().len(), 4);
+        assert_eq!(list_runs(&dir).unwrap().len(), 1, "it is still there");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    /// The records replaced, each with the one that replaced it, after every
+    /// step: all of them read from the log, or `tidied` into a run after four.
+    fn replaced_after(steps: &[Version], tidied: bool) -> Vec<Vec<(u128, u128)>> {
+        let space = temp_space();
+        let after = steps
+            .iter()
+            .map(|step| {
+                log::append(&space, 1, std::slice::from_ref(step)).unwrap();
+                let mut index = Index::open(&space).unwrap();
+                if tidied {
+                    index.maintain().unwrap();
+                }
+                let mut found: Vec<_> = index.superseded().unwrap().into_iter().collect();
+                found.sort_unstable();
+                found
+            })
+            .collect();
+        fs::remove_dir_all(&space).unwrap();
+        after
+    }
+
+    fn choice(id: u128, hlc: u64, title: &str, replaced: &[u128]) -> Version {
+        Version {
+            supersedes: replaced.to_vec(),
+            ..record(id, hlc, title)
+        }
+    }
+
+    #[test]
+    fn a_project_that_went_back_to_an_earlier_choice_has_that_one() {
+        let steps = [
+            choice(1, 10, "storage is postgres", &[]),
+            choice(2, 20, "storage is sqlite", &[1]),
+            choice(3, 30, "storage is files", &[2]),
+            choice(1, 40, "storage is postgres again", &[3]),
+            choice(2, 50, "storage is sqlite again", &[1]),
+        ];
+        for tidied in [false, true] {
+            assert_eq!(
+                replaced_after(&steps, tidied),
+                [
+                    vec![],
+                    vec![(1, 2)],
+                    vec![(1, 2), (2, 3)],
+                    vec![(2, 3), (3, 1)],
+                    vec![(1, 2), (3, 1)],
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_topic_goes_on_in_the_record_that_was_moved_with_it() {
+        let space = temp_space();
+        let id = keyed_id(&["acme", "decision/storage"]);
+        for (hlc, project) in [(1, "acme"), (2, "other")] {
+            let version = Version {
+                project: project.into(),
+                topic_key: "decision/storage".into(),
+                ..record(id, hlc, "storage is sqlite")
+            };
+            log::append(&space, 1, &[version]).unwrap();
+        }
+        let index = Index::open(&space).unwrap();
+        assert_eq!(index.topic("other", "decision/storage").unwrap().0, id);
+        assert_ne!(index.topic("acme", "decision/storage").unwrap().0, id);
+        assert_ne!(index.topic("third", "decision/storage").unwrap().0, id);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_topic_goes_on_in_a_new_record_when_its_own_is_closed() {
+        let space = temp_space();
+        let step = |id: u128, hlc: u64, project: &str, replaced: &[u128]| {
+            let version = Version {
+                project: project.into(),
+                ..choice(id, hlc, "storage", replaced)
+            };
+            log::append(&space, 1, &[version]).unwrap();
+            Index::open(&space).unwrap().topic("acme", "storage")
+        };
+        let (first, closed) = step(9, 1, "acme", &[]).unwrap();
+        assert_eq!((first, closed), (keyed_id(&["acme", "storage"]), vec![]));
+        assert_eq!(step(first, 2, "acme", &[]).unwrap(), (first, vec![]));
+        let (second, closed) = step(9, 3, "acme", &[first]).unwrap();
+        assert_eq!(closed, [first]);
+        // The second one is moved to another project.
+        let (third, closed) = step(second, 4, "other", &[]).unwrap();
+        assert_eq!(closed, [first]);
+        // It is replaced there: that is not this project's topic.
+        let (_, closed) = step(8, 5, "other", &[second]).unwrap();
+        assert_eq!(closed, [first]);
+        // What replaced the first one is forgotten: that one stands again.
+        assert_eq!(step(9, 6, "acme", &[]).unwrap(), (first, vec![]));
+        assert!(![9, first, second].contains(&third));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn what_replaced_a_record_does_not_depend_on_how_the_index_lies_on_disk() {
+        let forgotten = Version {
+            deleted: true,
+            ..record(2, 40, "storage is sqlite")
+        };
+        let steps = [
+            choice(9, 5, "retries are three", &[]),
+            choice(1, 10, "storage is postgres", &[]),
+            choice(3, 20, "storage is files", &[1]),
+            // The one written last is named. A run is made here.
+            choice(2, 30, "storage is sqlite", &[1]),
+            // The run still holds the version with the link.
+            forgotten,
+            choice(4, 50, "storage is a queue", &[1]),
+            // Back to the first choice, which record 3 had replaced as well.
+            choice(1, 60, "storage is postgres again", &[4]),
+            choice(1, 70, "storage is postgres again", &[3, 4]),
+        ];
+        for tidied in [false, true] {
+            assert_eq!(
+                replaced_after(&steps, tidied),
+                [
+                    vec![],
+                    vec![],
+                    vec![(1, 3)],
+                    vec![(1, 2)],
+                    vec![(1, 3)],
+                    vec![(1, 4)],
+                    vec![(1, 3), (4, 1)],
+                    vec![(3, 1), (4, 1)],
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn the_index_is_not_cleared_while_the_log_is_damaged() {
+        let space = temp_space();
+        append(&space, 1, TAIL_SEGMENTS as u128);
+        Index::open(&space).unwrap().maintain().unwrap();
+        let segment = log::segments(&space).unwrap().remove(0);
+        let whole = fs::read(&segment).unwrap();
+        fs::write(&segment, &whole[..whole.len() - 3]).unwrap();
+        let count = || Index::open(&space).unwrap().current().unwrap().len();
+        let before = count();
+        assert!(clear(&space).is_err());
+        assert_eq!(count(), before, "the run still has the record");
+        fs::write(&segment, &whole).unwrap();
+        assert_eq!(clear(&space).unwrap(), 1);
+        assert_eq!(count(), before);
         fs::remove_dir_all(&space).unwrap();
     }
 

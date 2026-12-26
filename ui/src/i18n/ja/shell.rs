@@ -124,14 +124,9 @@ pub const TABLE: &[(&str, &str)] = &[
         "セッションは取り込まれていますが、記録にはまとめられていません",
     ),
     (" · tried again at {time}", " · {time} に再試行"),
-    ("[ LAST 24 HOURS ]", "[ 直近24時間 ]"),
     (
         "{n} record|{n} records",
         "{n} 件の記録",
-    ),
-    (
-        "from {calls} calls, {input} tokens in, {output} out",
-        "呼び出し {calls} 回（入力 {input} トークン、出力 {output} トークン）",
     ),
     (
         "{n} failed round|{n} failed rounds",
