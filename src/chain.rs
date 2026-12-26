@@ -528,6 +528,32 @@ impl Chain {
         tried
     }
 
+    /// Counts a request to a service beside the chain (a second opinion, the
+    /// check of a record about the user) as one of the backend that would be
+    /// asked now, so that the limits hold for all that is sent. The error says
+    /// that a limit is used up: the request must not be sent.
+    pub fn count_beside(&self, now: u64) -> Result<(), String> {
+        let mut state = self.load();
+        let mut full = None;
+        for (b, limits) in self.backends.iter().zip(&self.limits) {
+            let st = state.entry(b.name().to_string()).or_default();
+            if st.blocked_until > now {
+                continue;
+            }
+            if *limits == Limits::default() {
+                return Ok(());
+            }
+            if let Some((_, why)) = limits.rest(&st.calls, now) {
+                full.get_or_insert(format!("{}: {why}", b.name()));
+                continue;
+            }
+            st.calls.push(now);
+            self.save(&state);
+            return Ok(());
+        }
+        full.map_or(Ok(()), Err)
+    }
+
     /// When the queue goes on, while no backend is asked and at least one
     /// rests only because its limit is used up. That is planned: nothing is
     /// wrong, and nobody has to do anything.
@@ -2244,6 +2270,19 @@ pub mod tests {
         assert_eq!(call.backend, "x:old");
         assert!(c.status(1000 + RETIRED_BLOCK + 2)[0].contains("ready"));
         fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_request_beside_the_chain_counts_and_waits_for_the_limit() {
+        let space = temp_space();
+        let one = || Box::new(Scripted::new("fake:1", vec![Ok("yes")])) as Box<dyn Backend>;
+        let c = chain(&space, vec![]);
+        assert_eq!(c.count_beside(100), Ok(()), "no backend, no limit");
+        let c = Chain::new(vec![one()], &space).limited(vec![hourly(2)]);
+        assert!(c.count_beside(100).is_ok() && c.count_beside(101).is_ok());
+        assert!(c.count_beside(102).unwrap_err().contains("used up"));
+        assert!(c.complete("s", "u", 102, &|_| Ok(())).is_err());
+        assert!(c.count_beside(100 + HOUR).is_ok());
     }
 
     #[test]

@@ -26,6 +26,7 @@ use crate::capture::{self, Kind};
 use crate::chain::{Call, Chain, Got, NoAnswer};
 use crate::index::Index;
 use crate::json::{self, Value};
+use crate::kept_answer::{self, KeptAnswer};
 use crate::pace::{self, Pace};
 use crate::project::{self, Key};
 use crate::prompt::{self, Batch, Draft, Parsed};
@@ -266,6 +267,7 @@ impl Failures {
     /// Ends the count: the session's events are records now, or parked.
     fn settle(space_dir: &Path, session: &str) {
         let _ = fs::remove_file(Failures::file(space_dir, session));
+        kept_answer::settle(space_dir, session);
     }
 }
 
@@ -595,11 +597,6 @@ enum Cause {
     Store,
     /// The model gave no usable answer.
     Model(Got),
-    /// The model had answered for this part before it could no longer be
-    /// asked. That call is made again next time, so it counts as a try all
-    /// the same: with a limit too low for the part's calls the session would
-    /// otherwise repeat its first one for ever.
-    CutOff,
 }
 
 impl Cause {
@@ -610,7 +607,7 @@ impl Cause {
 
     /// Whether the round was a failed try of the session.
     fn counts(self) -> bool {
-        self.model_works() || matches!(self, Cause::CutOff | Cause::Model(Got::TooMuch))
+        self.model_works() || matches!(self, Cause::Model(Got::TooMuch))
     }
 
     /// Whether less at once may help.
@@ -1135,11 +1132,20 @@ impl Session<'_> {
         let system = prompt::system(self.opts.language, want_summary);
         let user = prompt::user(&batch);
         let events = part.activity.len();
-        let outcome = self
-            .chain
-            .complete(&system, &user, self.opts.now, &|reply| {
-                prompt::parse(reply, want_summary, events)
-            });
+        let mut shown = vec![project, final_message];
+        shown.extend(prompts.iter().chain(&part.activity).map(String::as_str));
+        shown.extend(part.reports.iter().map(String::as_str));
+        let mut kept = KeptAnswer::of(self.opts.space_dir, &self.id, &self.last_event, &shown);
+        let before = prompt::parse(&kept.reply.borrow(), want_summary, events);
+        let outcome = match before {
+            Ok(parsed) => Ok((parsed, Call::default())),
+            Err(_) => self
+                .chain
+                .complete(&system, &user, self.opts.now, &|reply| {
+                    *kept.reply.borrow_mut() = reply.to_string();
+                    prompt::parse(reply, want_summary, events)
+                }),
+        };
         let (parsed, mut call): (Parsed, Call) = match outcome {
             Ok(done) => done,
             Err(NoAnswer { why, got }) => {
@@ -1211,27 +1217,33 @@ impl Session<'_> {
                     dropped += 1;
                     continue;
                 }
-                let said = match self.said_by_user(&draft, prompts) {
+                let said = match self.said_by_user(&draft, prompts, &mut kept) {
                     Ok(said) => said,
-                    // On the last try the rest is kept without the rule.
-                    Err(no) if self.tries() + 1 >= MAX_ATTEMPTS => {
+                    // On the last try that counts the rest is kept without
+                    // the rule. Waiting for a model does not count.
+                    Err(no)
+                        if Cause::Model(no.got).counts() && self.tries() + 1 >= MAX_ATTEMPTS =>
+                    {
                         call.note =
                             "a record about the user is lost: its check got no answer".into();
                         self.log_call(USER_SCOPE, &Call::default(), 0, 0, Some(&no.why));
                         None
                     }
                     // Nothing of this part is written yet: it waits whole,
-                    // or the rule would be lost with its events.
+                    // or the rule would be lost with its events. What was
+                    // answered is kept, and not asked for again.
                     Err(NoAnswer { why, got }) => {
                         call.note = "not used: a record about the user waits for its check".into();
                         self.count(&call);
                         self.log_call(project, &call, 0, 0, None);
                         self.log_call(USER_SCOPE, &Call::default(), 0, 0, Some(&why));
-                        let cause = match got {
-                            Got::Empty => Cause::Model(got),
-                            _ => Cause::CutOff,
-                        };
-                        return Err(Fail { why, cause });
+                        if !self.opts.dry_run {
+                            kept.save();
+                        }
+                        return Err(Fail {
+                            why,
+                            cause: Cause::Model(got),
+                        });
                     }
                 };
                 let Some(permits) = said else {
@@ -1343,6 +1355,9 @@ impl Session<'_> {
             }
             log::append(self.opts.space_dir, self.opts.machine, &versions)?;
         }
+        if !self.opts.dry_run {
+            kept_answer::settle(self.opts.space_dir, &self.id);
+        }
         Ok(())
     }
 
@@ -1359,14 +1374,26 @@ impl Session<'_> {
         &mut self,
         draft: &Draft,
         prompts: &[String],
+        kept: &mut KeptAnswer,
     ) -> Result<Option<bool>, NoAnswer> {
         if !draft.sources.is_empty() || prompts.iter().all(|p| p.trim().is_empty()) {
             return Ok(None);
         }
         let user = said_message(prompts, &format!("{}. {}", draft.title, draft.what));
+        let said = kept.check("said", &user, || self.stated_and_lasting(&user))?;
+        let Some(allows) = said else {
+            return Ok(None);
+        };
+        kept.check("user_check", &user, || {
+            Ok(self.user_check_agrees(&user)?.then_some(allows))
+        })
+    }
+
+    /// The writing model's answer to that second call.
+    fn stated_and_lasting(&mut self, user: &str) -> Result<Option<bool>, NoAnswer> {
         let outcome = self
             .chain
-            .complete(SAID_SYSTEM, &user, self.opts.now, &|reply| {
+            .complete(SAID_SYSTEM, user, self.opts.now, &|reply| {
                 said_answer(reply)
             });
         match outcome {
@@ -1375,15 +1402,19 @@ impl Session<'_> {
                 let said = said && lasting;
                 call.note = format!("checked a record about the user: {said}");
                 self.log_call(USER_SCOPE, &call, 0, 0, None);
-                Ok((said && self.user_check_agrees(&user)).then_some(allows))
+                Ok(said.then_some(allows))
             }
             Err(no) if no.got == Got::Unusable => Ok(None),
             Err(no) => Err(no),
         }
     }
 
-    /// Adds an answered call to the round's report.
+    /// Adds an answered call to the round's report. An answer kept from an
+    /// earlier round was counted then.
     fn count(&mut self, call: &Call) {
+        if call.attempts == 0 {
+            return;
+        }
         self.report.calls += 1;
         self.report.tokens.0 += call.input_tokens;
         self.report.tokens.1 += call.cached_tokens;
@@ -1392,11 +1423,16 @@ impl Session<'_> {
 
     /// The space's decision model on the same words and statement, if it
     /// has one: on 98 unseen cases the writing model alone let in one
-    /// one-task request in four. No answer counts as no.
-    fn user_check_agrees(&mut self, user: &str) -> bool {
+    /// one-task request in four. No answer counts as no, but a limit that is
+    /// used up is none: the question waits.
+    fn user_check_agrees(&mut self, user: &str) -> Result<bool, NoAnswer> {
         let Some(check) = self.opts.user_check else {
-            return true;
+            return Ok(true);
         };
+        let got = Got::NotAsked;
+        self.chain
+            .count_beside(self.opts.now)
+            .map_err(|why| NoAnswer { why, got })?;
         let (agrees, note) = match check.doubts_text(user) {
             Ok((doubted, opinion)) => (
                 !doubted,
@@ -1412,7 +1448,7 @@ impl Session<'_> {
             ("agrees".to_string(), Value::Bool(agrees)),
         ]);
         self.append_call_line(&line);
-        agrees
+        Ok(agrees)
     }
 
     /// Asks the space's judge, if it has one, about each new record and
@@ -1423,10 +1459,16 @@ impl Session<'_> {
             return;
         };
         let (mut judged, mut doubted, mut tokens) = (0u64, 0u64, 0u64);
+        let mut unasked = 0u64;
         for version in versions
             .iter_mut()
             .filter(|v| !USER_KINDS.contains(&v.kind.as_str()))
         {
+            // A mark is worth no wait: over the limit a record goes without.
+            if unasked > 0 || self.chain.count_beside(self.opts.now).is_err() {
+                unasked += 1;
+                continue;
+            }
             if let Some((weak, opinion)) = judge.doubts(version) {
                 version.weak = weak;
                 judged += 1;
@@ -1434,7 +1476,7 @@ impl Session<'_> {
                 tokens += opinion.input_tokens;
             }
         }
-        if judged == 0 {
+        if judged + unasked == 0 {
             return;
         }
         let line = Value::Obj(vec![
@@ -1444,6 +1486,7 @@ impl Session<'_> {
             ("second_opinion".to_string(), Value::Str(judge.name.clone())),
             ("judged".to_string(), Value::Num(judged as f64)),
             ("doubted".to_string(), Value::Num(doubted as f64)),
+            ("over_limit".to_string(), Value::Num(unasked as f64)),
             ("in".to_string(), Value::Num(tokens as f64)),
         ]);
         self.append_call_line(&line);
@@ -2011,6 +2054,8 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
         for dir in [OUTSIDE_DIR, ATTEMPTS_DIR] {
             crate::newfile::sweep(&opts.space_dir.join(dir), 7 * ABANDONED_SECS, waits);
         }
+        // Words of the work: not kept longer than the work itself waits.
+        crate::newfile::sweep(&opts.space_dir.join(kept_answer::DIR), 0, waits);
     }
 
     // One that failed waits from then on. Behind those that waited already:
@@ -2055,6 +2100,14 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
                 .position(|e| e.kind == Kind::Prompt || !opts.writer.needs_model())
         {
             events.truncate(end + 1 + next);
+        }
+
+        // A part whose answers are kept is finished before what came later.
+        if report.no_model.is_none()
+            && let Some(last) = kept_answer::last_event(opts.space_dir, &id)
+            && let Some(at) = events.iter().rposition(|e| stem(e) == last)
+        {
+            events.truncate(at + 1);
         }
 
         // Without a model only the exchanges can be written. A session that
@@ -2620,7 +2673,8 @@ pub fn calls_since(space_dir: &Path, since: &str) -> Calls {
         } else if v.get("error").is_some() {
             total.failed += 1;
         } else {
-            total.calls += 1;
+            // An answer kept from an earlier round was counted then.
+            total.calls += u64::from(v.num_at("attempts") != Some(0));
             total.records += num("records");
             total.input_tokens += num("in");
             total.cached_tokens += num("cached");
@@ -2660,6 +2714,7 @@ pub fn calls_by_day(space_dir: &Path, since: &str) -> Vec<DayCalls> {
             || at.len() < 10
             || v.get("dry_run") == Some(&Value::Bool(true))
             || v.get("error").is_some()
+            || v.num_at("attempts") == Some(0)
         {
             continue;
         }
@@ -4617,24 +4672,36 @@ pub(crate) mod tests {
         assert_eq!((rules(&space), Failures::of(&space, "s1").tries), (1, 0));
         fs::remove_dir_all(&space).unwrap();
 
-        // One call an hour never gets as far as the check. The third time
-        // the work is kept without the rule.
+        // One call an hour: each round gets one answer further, the second
+        // check included, and none counts as a failed try.
         let space = temp_space();
         turn(&space, "s1", 1);
-        let slow = Scripted::new("fake:1", vec![Ok(drafted); 9]);
+        let slow = Scripted::new("fake:1", vec![Ok(drafted), Ok(said)]);
         let slow = Chain::new(vec![Box::new(slow)], &space).limited(vec![hourly(1)]);
+        let check = worth::Judge::scripted(0.65, |_| Some(0.9));
         for hour in 0..3 {
             assert!(titles(&space).is_empty());
-            drain(&opts_after(&space, 61 * hour), &slow).unwrap();
+            if hour == 1 {
+                turn(&space, "s1", 10);
+            }
+            let late = Options {
+                user_check: Some(&check),
+                ..opts_after(&space, 61 * hour)
+            };
+            drain(&late, &slow).unwrap();
+            assert_eq!(Failures::of(&space, "s1").tries, 0);
         }
         assert_eq!(
             titles(&space),
-            ["Hook does not fsync", "Session summary: Pick a language"]
+            [
+                "Hook does not fsync",
+                "Session summary: Pick a language",
+                "User wants Rust for scripting"
+            ]
         );
-        assert_eq!((rules(&space), backlog(&space)), (0, (0, 0)));
-        assert_eq!(calls_since(&space, "1970").failed, 3, "each time is said");
-        let calls = fs::read_to_string(space.join(CALLS_FILE)).unwrap();
-        assert_eq!(calls.matches("a record about the user is lost").count(), 1);
+        assert_eq!((rules(&space), backlog(&space)), (1, (4, 0)));
+        assert_eq!(calls_since(&space, "1970").calls, 2, "none is paid twice");
+        assert!(!space.join(kept_answer::DIR).join("s1").exists());
         fs::remove_dir_all(&space).unwrap();
     }
 
