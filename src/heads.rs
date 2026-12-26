@@ -383,7 +383,9 @@ pub fn open(space_dir: &Path, index: &Index) -> io::Result<Vec<Pair>> {
 /// that content, written by this machine, that names the present version as
 /// its base. Nothing is removed; the versions it passes over stay in the
 /// history. `hlc` names the version to bring back; `None` is the one before
-/// the present one.
+/// the present one, or that one itself when it is the only one and another
+/// record has taken its place. A record that was replaced replaces what
+/// stands in its place, or it would stay hidden.
 pub fn restore(space_dir: &Path, id: u128, hlc: Option<u64>) -> Result<Version, String> {
     let io_text = |e: io::Error| e.to_string();
     let machine = crate::space::read_config(space_dir)
@@ -397,6 +399,7 @@ pub fn restore(space_dir: &Path, id: u128, hlc: Option<u64>) -> Result<Version, 
         .by_prefix(&id_hex(id))
         .map_err(io_text)?
         .ok_or("no such record")?;
+    let replaced = index.superseded().map_err(io_text)?.contains_key(&id);
     let history = crate::log::history(space_dir, id).map_err(io_text)?;
     let wanted = match hlc {
         Some(hlc) => {
@@ -410,12 +413,20 @@ pub fn restore(space_dir: &Path, id: u128, hlc: Option<u64>) -> Result<Version, 
         None => history
             .iter()
             .find(|v| v.identity() != head.identity())
+            .or(history.first().filter(|_| replaced))
             .ok_or("the record has only one version")?,
     };
-    if wanted.identity() == head.identity() {
+    if wanted.identity() == head.identity() && !replaced {
         return Err("that version is the current one".into());
     }
+    let mut supersedes = wanted.supersedes.clone();
+    if replaced {
+        supersedes.extend(index.successors(id).map_err(io_text)?);
+        supersedes.sort_unstable();
+        supersedes.dedup();
+    }
     let restored = Version {
+        supersedes,
         hlc: index.next_hlc(time::now_ms(), Some(head.identity())),
         machine,
         based_on: Some(head.identity()),
@@ -568,6 +579,28 @@ mod tests {
             based_on,
             ..Version::default()
         }
+    }
+
+    #[test]
+    fn a_replaced_record_that_is_restored_stands_again() {
+        let base = crate::newfile::scratch("heads-restore");
+        let space = crate::space::init_in(&base, "personal").unwrap();
+        let record = |id: u128, title: &str, supersedes: Vec<u128>| Version {
+            id,
+            supersedes,
+            ..version(id as u64, 1, title, None)
+        };
+        let records = [
+            record(1, "storage is postgres", vec![]),
+            record(2, "storage is sqlite", vec![1]),
+            record(3, "storage is files", vec![2]),
+        ];
+        crate::log::append(&space, 1, &records).unwrap();
+        restore(&space, 1, None).unwrap();
+        let replaced = Index::open(&space).unwrap().superseded().unwrap();
+        assert!(!replaced.contains_key(&1), "{replaced:?}");
+        assert_eq!((replaced[&2], replaced[&3]), (1, 1));
+        assert!(restore(&space, 1, None).is_ok(), "the version before");
     }
 
     #[test]

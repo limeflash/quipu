@@ -786,6 +786,9 @@ pub fn restore(args: &[String]) -> i32 {
     match crate::heads::restore(&dir, head.id, hlc) {
         Ok(restored) => {
             println!("#{} is again: {}", short_id(restored.id), restored.title);
+            for id in &restored.supersedes {
+                println!("  in place of #{}", short_id(*id));
+            }
             crate::sync::start_detached(&dir, args.get("space").unwrap_or(""));
             0
         }

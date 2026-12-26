@@ -473,6 +473,11 @@ impl Index {
         search::superseded(&self.parts())
     }
 
+    /// See [`search::successors`].
+    pub fn successors(&self, id: u128) -> io::Result<Vec<u128>> {
+        search::successors(&self.parts(), id)
+    }
+
     /// The record that the next state of a topic is written to, which may not
     /// be there yet, and the topic's records that were replaced: written to
     /// one of them it would stay hidden. One moved to another project would be
