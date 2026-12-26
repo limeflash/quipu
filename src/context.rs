@@ -430,7 +430,10 @@ fn block(args: &[String]) -> Option<String> {
         .take(MAX_PAYLOAD)
         .read_to_end(&mut raw)
         .ok()?;
-    let payload = json::parse(json::text_of(&raw)?).ok()?;
+    let mut payload = json::parse(json::text_of(&raw)?).ok()?;
+    if args.get(2).is_some_and(|a| a == "antigravity") {
+        payload = crate::antigravity::context_payload(&payload)?;
+    }
     block_for(&space_dir, name, &payload)
 }
 
@@ -492,8 +495,14 @@ pub fn run(args: &[String]) {
         // The owner's bot, if one is connected, listens again.
         crate::telegram::start_if_connected(&dir, name);
     }
-    if let Some(text) = block(args) {
-        let answer = answer(text, args.get(2).map(String::as_str) == Some("vibe"));
+    let agent = args.get(2).map(String::as_str);
+    let text = block(args);
+    let answer = if agent == Some("antigravity") {
+        Some(crate::antigravity::context_answer(text))
+    } else {
+        text.map(|text| answer(text, agent == Some("vibe")))
+    };
+    if let Some(answer) = answer {
         // A closed pipe is the agent having gone, not an error to report.
         {
             use std::io::Write;

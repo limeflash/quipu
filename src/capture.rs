@@ -306,7 +306,7 @@ pub fn read_payload(
                 event.program = by_program(prompt);
             }
             // The plugin knows whether the session is a helper's.
-            if agent == "opencode" {
+            if agent == "opencode" || agent == "antigravity" {
                 event.program = payload.get("by_program") == Some(&Value::Bool(true));
             }
             event.kind = Kind::Prompt;

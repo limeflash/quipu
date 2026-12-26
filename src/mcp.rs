@@ -568,7 +568,15 @@ pub fn run(args: &[String]) -> i32 {
     };
     // Where the agent is decides what it may read; if that cannot be told,
     // nothing is served.
+    // An agent that does not say where it starts its servers
+    // (docs/antigravity.md): no project is the current one, and a space that
+    // refuses any repository serves nothing, for the session may be in it.
+    let any_project = args.iter().any(|a| a == "--any-project");
     let (project, refused) = match (std::env::current_dir(), space::read_config(&space_dir)) {
+        (_, Ok(config)) if any_project => (
+            None,
+            !(config.deny_remotes.is_empty() && config.deny_paths.is_empty()),
+        ),
         (Ok(dir), Ok(config)) => (
             Some(project::key_for(&dir).project(config.machine_id)).filter(|p| !p.is_empty()),
             project::fenced(&dir, &config.deny_remotes, &config.deny_paths),

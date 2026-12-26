@@ -79,6 +79,12 @@ impl Unjudged {
 
 pub fn run(args: &[String]) {
     let again = args.get(3).is_some_and(|a| a == "--recheck");
+    // Printed first: it is owed whatever becomes of the capture.
+    if !again && args.first().is_some_and(|a| a == "antigravity") {
+        use std::io::Write;
+        let event = args.get(3).map_or("", String::as_str);
+        let _ = writeln!(std::io::stdout(), "{}", crate::antigravity::reply(event));
+    }
     std::thread::spawn(move || {
         std::thread::sleep(if again {
             RECHECK_TIME + HOLD_TIME
@@ -271,9 +277,12 @@ fn capture_once(args: &[String]) -> Option<()> {
     if std::env::var_os(space::INTERNAL_ENV).is_some_and(|v| v == "1") {
         return None;
     }
-    let agent = args
-        .first()
-        .filter(|a| matches!(a.as_str(), "claude" | "codex" | "opencode" | "vibe"))?;
+    let agent = args.first().filter(|a| {
+        matches!(
+            a.as_str(),
+            "claude" | "codex" | "opencode" | "vibe" | "antigravity"
+        )
+    })?;
     let name = match args.get(1).map(String::as_str) {
         Some("--space") => args.get(2)?,
         _ => return None,
@@ -290,7 +299,13 @@ fn capture_once(args: &[String]) -> Option<()> {
     if raw.len() as u64 > MAX_PAYLOAD {
         return None;
     }
-    let payload = json::parse(json::text_of(&raw)?).ok()?;
+    let mut payload = json::parse(json::text_of(&raw)?).ok()?;
+    // Put into the shared envelope here, so that the session is known for the
+    // marks and a second look reads the same.
+    if agent == "antigravity" {
+        payload = crate::antigravity::envelope(&payload)?;
+        raw = json::to_string(&payload).into_bytes();
+    }
 
     let now = crate::time::now_secs();
     // A replayed session carries its own clock (see `freeze`).
@@ -355,7 +370,18 @@ fn capture_once(args: &[String]) -> Option<()> {
         }
     }
     drop(judged);
-    if record(&mut event, &captured.raw, &dir)? {
+    let prompt = (agent == "antigravity" && event.kind == capture::Kind::Prompt)
+        .then(|| (event.session.clone(), event.input.clone()));
+    if let Some((session, text)) = &prompt
+        && crate::antigravity::repeated(&dir, &payload, session, text)
+    {
+        return None;
+    }
+    let ends_turn = record(&mut event, &captured.raw, &dir)?;
+    if let Some((session, text)) = &prompt {
+        crate::antigravity::remember(&dir, session, text);
+    }
+    if ends_turn {
         // The hook's job ends here (DESIGN.md §3.1): the drain is a process
         // of its own and is not waited for.
         crate::drain::start_detached(name);
