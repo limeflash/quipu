@@ -556,6 +556,9 @@ pub fn status(args: &[String]) -> i32 {
     if let Some(check) = &health.user_check {
         println!("records about you: also checked by {}", check.name);
     }
+    for line in permission_lines(&dir) {
+        println!("{line}");
+    }
     let (searches, followed) = crate::mcp::recall_days(&dir, now, 7)
         .iter()
         .fold((0, 0), |a, d| (a.0 + d.0, a.1 + d.1));
@@ -595,6 +598,126 @@ pub fn status(args: &[String]) -> i32 {
     i32::from(health.stuck())
 }
 
+/// What `quipu status` says of permissions. Like [`closed_lines`] it names
+/// no command: agents read this too.
+fn permission_lines(dir: &std::path::Path) -> Vec<String> {
+    use crate::permission::State;
+    let listed = match Index::open(dir).and_then(|i| crate::permission::list(dir, &i)) {
+        Ok(listed) => listed,
+        Err(e) => return vec![format!("permissions: cannot be read — {e}")],
+    };
+    let mut out = Vec::new();
+    for (state, says) in [
+        (
+            State::Waiting,
+            "wait for the owner's yes or no on the page of `quipu ui` and are NOT in force",
+        ),
+        (
+            State::InForce,
+            "are in force though the owner was never asked; the page of `quipu ui` asks",
+        ),
+    ] {
+        let count = listed.count(state);
+        if count == 0 {
+            continue;
+        }
+        out.push(format!("permissions: {count} {says}"));
+        let of_state = listed.permissions.iter().filter(|p| p.state == state);
+        out.extend(of_state.take(PERMISSIONS_SHOWN).map(|p| {
+            let (id, title) = (short_id(p.id), crate::view::inert(&p.record.title));
+            format!("permissions:   #{id} {title}")
+        }));
+        if count > PERMISSIONS_SHOWN {
+            out.push(format!(
+                "permissions:   and {} more",
+                count - PERMISSIONS_SHOWN
+            ));
+        }
+    }
+    if listed.damaged > 0 {
+        out.push(format!(
+            "permissions: {} file(s) cannot be read, in state/permissions",
+            listed.damaged
+        ));
+    }
+    out
+}
+
+/// `quipu permissions --space <name> [<id>]`: lists what agents may do
+/// without asking, or takes the owner's answer to one. Like `reopen` it asks
+/// at a terminal and takes no answer from a flag or a pipe.
+pub fn permissions(args: &[String]) -> i32 {
+    use std::io::IsTerminal;
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let index = match Index::open(&dir) {
+        Ok(index) => index,
+        Err(e) => return fail(&format!("cannot read the log: {e}")),
+    };
+    let listed = match crate::permission::list(&dir, &index) {
+        Ok(listed) => listed,
+        Err(e) => return fail(&format!("cannot read the permissions: {e}")),
+    };
+    let Some(wanted) = args.rest.first() else {
+        for p in &listed.permissions {
+            let title = crate::view::inert(&p.record.title);
+            println!("#{} {}: {title}", short_id(p.id), p.state.name());
+        }
+        println!("{} permission(s)", listed.permissions.len());
+        if listed.damaged > 0 {
+            println!("{} file(s) cannot be read", listed.damaged);
+        }
+        return 0;
+    };
+    let wanted = wanted.trim_start_matches('#').to_lowercase();
+    let mut found = listed
+        .permissions
+        .iter()
+        .filter(|p| wanted.len() >= 6 && crate::record::id_hex(p.id).starts_with(&wanted));
+    let (Some(found), None) = (found.next(), found.next()) else {
+        return fail(&format!("no single permission matches {wanted:?}"));
+    };
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return fail("this is for the owner of the memory, by hand: run it in a terminal");
+    }
+    println!("{}", crate::view::inert(&found.record.title));
+    println!("{}", crate::view::inert(&found.record.what));
+    match crate::permission::replaces(&index, &found.record) {
+        Ok(titles) => {
+            for title in titles {
+                println!("It replaces: {}", crate::view::inert(&title));
+            }
+        }
+        Err(e) => return fail(&format!("cannot read what it replaces: {e}")),
+    }
+    println!("With a yes every agent reads this in every project. Type `yes` or `no`:");
+    let mut answer = String::new();
+    let read = std::io::stdin().read_line(&mut answer);
+    let yes = match (read, answer.trim()) {
+        (Ok(_), "yes") => true,
+        (Ok(_), "no") => false,
+        _ => {
+            println!("Nothing changed.");
+            return 1;
+        }
+    };
+    match crate::permission::answer(&dir, found.id, yes, time::now_secs()) {
+        Ok(_) => {
+            println!("{}", if yes { "In force." } else { "Refused." });
+            crate::sync::start_detached(&dir, args.get("space").unwrap_or(""));
+            0
+        }
+        Err(why) => fail(&why),
+    }
+}
+
+/// Permissions of one state that `quipu status` names; the rest are counted.
+const PERMISSIONS_SHOWN: usize = 5;
 /// Closed sessions `quipu status` names; the rest are counted.
 const CLOSED_SHOWN: usize = 10;
 

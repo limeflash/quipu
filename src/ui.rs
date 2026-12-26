@@ -36,6 +36,7 @@ use crate::{chain, cli, drain, space, time};
 
 mod keys;
 mod models;
+mod permissions;
 mod resources;
 mod settings;
 mod store;
@@ -78,8 +79,9 @@ const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
 const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
-const POSTED: [&str; 27] = [
+const POSTED: [&str; 28] = [
     REOPEN_PATH,
+    "/api/permissions/answer",
     "/api/telegram/connect",
     "/api/telegram/code",
     "/api/telegram/confirm",
@@ -1551,6 +1553,8 @@ impl Server {
             ["telegram", "test"] => self.telegram_test(request),
             ["telegram", "disconnect"] => self.telegram_disconnect(request),
             ["user"] => self.user(),
+            ["permissions"] => self.permissions(),
+            ["permissions", "answer"] => self.permission_answer(request),
             ["models", "keys"] => self.models_keys(),
             ["models", "available"] => self.models_available(),
             ["models", "chain"] if request.method == "GET" => self.models_chain(),
@@ -1958,10 +1962,10 @@ mod tests {
     use super::*;
     use crate::log;
 
-    const KEY: &str = "0123456789abcdef0123456789abcdef";
-    const TOKEN: &str = "fedcba9876543210fedcba9876543210";
+    pub(super) const KEY: &str = "0123456789abcdef0123456789abcdef";
+    pub(super) const TOKEN: &str = "fedcba9876543210fedcba9876543210";
 
-    fn server(records: Vec<Version>) -> Server {
+    pub(super) fn server(records: Vec<Version>) -> Server {
         let root = crate::newfile::scratch("ui");
         let dir = space::init_in(&root, "personal").unwrap();
         if !records.is_empty() {

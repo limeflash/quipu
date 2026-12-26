@@ -623,7 +623,7 @@ fn said(cases: &Path, backend: &str, keys: Option<&str>) -> std::io::Result<bool
                     crate::time::now_secs(),
                     &|reply| crate::drain::said_answer(reply),
                 )
-                .map(|(answer, _)| answer)
+                .map(|([said, lasting, _], _)| (said, lasting))
                 .map_err(|e| eprintln!("case {}: {e:?}", n + 1))
                 .ok(),
             (None, Some((service, model))) => {

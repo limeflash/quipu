@@ -106,6 +106,10 @@ pub struct Version {
     /// After it the record is kept for history but left out of the
     /// session-start block.
     pub until: String,
+    /// The person was asked about this permission and said yes (see
+    /// `permission`). Never set by the drain, and lost when it rewrites the
+    /// record: the yes was to these words.
+    pub agreed: bool,
 }
 
 impl Version {
@@ -190,6 +194,9 @@ impl Version {
         if self.weak {
             m.push(("weak".to_string(), Value::Bool(true)));
         }
+        if self.agreed {
+            m.push(("agreed".to_string(), Value::Bool(true)));
+        }
         if !self.trust.is_empty() {
             m.push(("trust".to_string(), Value::Str(self.trust.clone())));
         }
@@ -243,6 +250,7 @@ impl Version {
             seen: num("seen").unwrap_or(0.0) as u32,
             deleted: v.get("deleted") == Some(&Value::Bool(true)),
             weak: v.get("weak") == Some(&Value::Bool(true)),
+            agreed: v.get("agreed") == Some(&Value::Bool(true)),
             trust: text("trust"),
             branch: text("branch"),
             until: text("until"),

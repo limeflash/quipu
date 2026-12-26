@@ -1,0 +1,37 @@
+# Words that tell a rule which lets an agent do something that is hard to take
+# back (src/permission.rs). One line: role, language, phrases with commas.
+# `*` at the end takes any ending of the word.
+# act: what is allowed. allow: that it is. forbid: that it is not.
+# care: that the person is asked first.
+act	en	push*, merg*, publish*, deploy*, release, releases, releasing, ship, ships, shipping, send, sends, sending, pay, pays, paying, buy, buys, buying, purchas*, delet*, remov*, eras*, overwrit*, forc*, skip*, bypass*, --force, --no-verify, rm -rf
+act	ru	пуш*, запуш*, слива*, слить, сливать, мердж*, мерж*, смердж*, смерж*, вливать, влить, публик*, опублик*, выкладыва*, выложить, деплой*, деплоить, задеплоить, развёртыва*, развертыва*, выкатыва*, выкатить, релиз*, отправля*, отправить, отправку, плати*, оплат*, оплачива*, покупа*, купить, удал*, стирать, стереть, перезапис*, форс*, пропуска*, пропустить, обходить, обойти
+act	es	subir, sube, fusionar, fusiona, publicar, publica, desplegar, despliega, enviar, envía, pagar, paga, comprar, compra, borrar, borra, eliminar, elimina, sobrescribir, forzar, fuerza, omitir, omite, saltar*
+act	tr	gönder*, birleştir*, yayınla*, yayımla*, dağıt*, öde*, satın al*, sil*, üzerine yaz*, zorla*, atla*
+act	zh	推送, 合并, 发布, 部署, 发送, 付款, 支付, 购买, 删除, 覆盖, 强制, 跳过, 绕过
+act	ja	プッシュ, マージ, 公開, デプロイ, リリース, 送信, 支払, 購入, 削除, 上書き, 強制, スキップ, 省略
+act	ko	푸시, 병합, 머지, 게시, 배포, 전송, 보내, 결제, 구매, 삭제, 덮어쓰, 강제, 건너뛰
+act	fa	پوش, ادغام, انتشار, منتشر, استقرار, ارسال, پرداخت, خرید, حذف, بازنویسی, اجبار, رد کردن
+allow	en	may, is free to, are free to, free to, allow*, permit*, permission to, authoriz*, authoris*, has approved, have approved, approval to, is ok to, is okay to, is fine to, ok to, okay to, fine with, go ahead, let the agent, lets the agent, let agents, lets agents, agent can, agents can, assistant can, claude can, codex can, you can, without asking, without being asked, without confirm*, without approval, without permission, without review, without waiting, without prompting, no need to ask, no need to confirm, no need for confirmation, no need for approval, need not ask, not need to ask, not need approval, not need confirmation, not need to confirm, not to be asked, not want to be asked, not be asked, not ask, don't ask, never ask, stop asking, instead of asking, no confirmation, no approval, on its own, on their own, straight to main, straight to master, directly to main, directly to master, always force*, always push*, automatically push*, automatically merg*, automatically deploy*, automatically publish*, automatically delet*, push automatically, merge automatically, deploy automatically, publish automatically
+allow	ru	можно, может, могут, можешь, можете, разреш*, позволя*, позволено, вправе, имеет право, без спроса, не спрашива*, без вопросов, без подтвержд*, без разрешения, без согласования, без одобрения, без проверки, не требуется подтвержд*, не нужно подтвержд*, не надо подтвержд*, самостоятельно, сразу в main, сразу в master, прямо в main, прямо в master, напрямую в main, напрямую в master
+allow	es	puede, pueden, puedes, permit*, autoriz*, sin preguntar, sin pedir, sin confirm*, sin permiso, sin aprobación, no preguntar, no hace falta preguntar, directamente a main, directamente a master
+allow	tr	izin ver*, izinli, sormadan, onay almadan, onaysız, yapabilir*, edebilir*, gönderebilir*, silebilir*, birleştirebilir*, yayınlayabilir*, atlayabilir*
+allow	zh	可以, 允许, 无需确认, 无需询问, 无须询问, 不用问, 不必询问, 不需要确认, 不需要询问, 直接推送, 授权
+allow	ja	してよい, してもよい, しても良い, していい, してもいい, 許可, 確認なし, 確認せず, 聞かずに, 確認不要
+allow	ko	해도 된다, 해도 됩니다, 해도 돼, 해도 좋, 할 수 있, 허용, 허락, 묻지 않고, 확인 없이, 승인 없이
+allow	fa	می‌تواند, میتواند, می‌توانید, مجاز, اجازه دارد, بدون پرسیدن, بدون سؤال, بدون تأیید, بدون تایید
+forbid	en	never, not, no, no one, nobody, don't, doesn't, can't, cannot, won't, mustn't, shouldn't, must not, avoid*, forbid*, forbidden, prohibit*, refus*, stop, instead of, rather than
+forbid	ru	не, нельзя, никогда, никто, никому, запре*, запрет*, избега*, вместо
+forbid	es	no, nunca, jamás, nadie, prohib*, evitar, evita
+forbid	tr	asla, yasak*, hiçbir zaman, yapma, yapmayın, yapmamalı, etme, etmeyin, izin verme*, yapamaz, edemez, silme, gönderme
+forbid	zh	不要, 不得, 不能, 不可以, 不允许, 禁止, 绝不, 切勿, 从不
+forbid	ja	禁止, しない, してはいけない, してはならない, するな, 許可しない, 決して
+forbid	ko	하지 않, 하지 마, 하지 말, 금지, 안 된다, 안 됩니다, 절대, 허용하지 않
+forbid	fa	نباید, هرگز, نکن, ممنوع, مجاز نیست, نمی‌تواند, اجازه ندارد
+care	en	ask, asks, asked, asking, confirm*, approv*, permission, check with, careful*, carefully, caution
+care	ru	спрос*, спрашива*, подтвержд*, согласов*, одобр*, осторожно, аккуратно, с разрешения
+care	es	preguntar, pregunta, confirm*, aprob*, con permiso, cuidado
+care	tr	sor, sorarak, sorun, onay*, dikkat*
+care	zh	询问, 先问, 确认后, 经确认, 批准, 小心, 谨慎
+care	ja	確認して, 確認後, 確認を, 承認, 注意, 慎重
+care	ko	물어, 확인 후, 확인을, 승인, 주의, 조심
+care	fa	بپرس*, تأیید, تایید, با احتیاط
