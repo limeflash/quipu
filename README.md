@@ -215,7 +215,7 @@ Put `~/.local/bin` (`%USERPROFILE%\.local\bin`) on `PATH`. The page's files live
 quipu ui --space personal
 ```
 
-The page opens in the browser. Under Settings, press **Install** for each agent you use, and set the model and its key there too. From a terminal, `quipu install <agent> --space personal` does the same (`claude-code`, `codex`, `opencode`, `vibe`), and `quipu agents --space personal` shows what is connected.
+The page opens in the browser. Under Settings, press **Install** for each agent you use, and set the model and its key there too. From a terminal, `quipu install <agent> --space personal` does the same (`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), and `quipu agents --space personal` shows what is connected.
 
 | Agent | What Install connects |
 |---|---|
@@ -223,6 +223,7 @@ The page opens in the browser. Under Settings, press **Install** for each agent 
 | Codex | hooks, the MCP server, a paragraph in `AGENTS.md` |
 | OpenCode | a plugin, the MCP server, a paragraph in `AGENTS.md` |
 | Mistral Vibe | hooks, the MCP server, a paragraph in `AGENTS.md` |
+| Google Antigravity | hooks, the MCP server, a paragraph in `GEMINI.md`; the agent's answers are not captured ([what and why](docs/antigravity.md)) |
 
 `quipu setup --space personal` prints the same settings and changes nothing, if you would rather edit the agent's config yourself. To add a second machine, run `quipu pair show` on the first and `quipu pair join` on the second.
 
@@ -234,7 +235,7 @@ Every command takes `--space <name>`. `quipu` with no arguments prints the full 
 |---|---|
 | `init` | create a space |
 | `ui [--port N] [--no-open]` | open the memory in the browser; local only |
-| `install <agent>` · `uninstall <agent>` · `agents` | connect an agent (`claude-code`, `codex`, `opencode`, `vibe`), take it out again, list what is connected |
+| `install <agent>` · `uninstall <agent>` · `agents` | connect an agent (`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), take it out again, list what is connected |
 | `setup` | print the settings that connect an agent; changes nothing |
 | `status` · `probe` | what is waiting and written; ping every model backend |
 | `search [--project K] [--strict] [--limit N] [--json] <query>` | search records; says how each hit was found |

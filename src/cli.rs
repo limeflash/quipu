@@ -535,6 +535,9 @@ pub fn status(args: &[String]) -> i32 {
     for line in closed_lines(&crate::hook::closed(&dir)) {
         println!("{line}");
     }
+    if let Some(line) = crate::antigravity::status_line(&dir) {
+        println!("{line}");
+    }
     if let Some(line) = crate::telegram::status_line(&dir) {
         println!("{line}");
     }
@@ -886,10 +889,10 @@ pub fn move_records(args: &[String]) -> i32 {
 pub fn agent_change(args: &[String], put_in: bool) -> i32 {
     let (agent, rest) = match args.split_first() {
         Some((a, rest)) if !a.starts_with("--") => (a.as_str(), rest),
-        _ => return fail("which agent? one of: claude-code, codex, opencode, vibe"),
+        _ => return fail("which agent? one of: claude-code, codex, opencode, vibe, antigravity"),
     };
     if !crate::agents::AGENTS.iter().any(|(id, ..)| *id == agent) {
-        return fail("unknown agent; one of: claude-code, codex, opencode, vibe");
+        return fail("unknown agent; one of: claude-code, codex, opencode, vibe, antigravity");
     }
     let Some(args) = parse(rest) else {
         return fail("a flag is missing its value");
