@@ -246,6 +246,7 @@ Every command takes `--space <name>`. `quipu` with no arguments prints the full 
 | `pair show` · `pair join` · `rotate --yes` | let another machine join the space; issue a new key |
 | `reindex` | rebuild the search index from the log |
 | `import engram <export.json>` | take an engram memory in from its own export |
+| `export --out <file>` · `import quipu <file>` | the current records as a plain-text file, one per line, and back |
 | `hook <agent>` · `context` · `mcp` · `remind` | what the agents call: capture, the session-start block, the MCP server (stdio), an optional prompt hint |
 | `drain [--dry-run]` | turn spooled events into records (normally starts by itself) |
 | `eval …` | the measurement harness: latency, redaction, quality, recall, cost |

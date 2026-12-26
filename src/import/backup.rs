@@ -1,0 +1,270 @@
+//! `quipu export` and `quipu import quipu`: a space's current records as a
+//! file, one JSON record per line, and back.
+//!
+//! The file is plain text with verbatim conversations in it, so only its
+//! owner can read it. It can also be edited, and can come from another space:
+//! what is read from it is `imported` whatever it says of itself, and a
+//! repository the space refuses, or cannot name, stays out.
+
+use std::fs;
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::Path;
+
+use super::intake::{IMPORTED, Intake};
+use crate::cli::{Args, fail, open_space, parse};
+use crate::index::Index;
+use crate::record::Version;
+use crate::{json, newfile, project, space};
+
+/// Longer than any field Quipu writes itself: an exchange is the longest.
+const MAX_TEXT: usize = 100_000;
+
+pub fn export(args: &[String]) -> i32 {
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let Some(out) = args.get("out") else {
+        return fail("usage: quipu export --space <name> --out <file>");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    match write(&dir, Path::new(out)) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            0
+        }
+        Err(why) => fail(&why),
+    }
+}
+
+fn write(dir: &Path, out: &Path) -> Result<Vec<String>, String> {
+    let config =
+        space::read_config(dir).map_err(|e| format!("the space's config cannot be read: {e}"))?;
+    if out.exists() {
+        return Err(format!("{} exists; name a new file", out.display()));
+    }
+    let mut index = Index::open(dir).map_err(|e| format!("cannot read the log: {e}"))?;
+    let mut records: Vec<Version> = index
+        .ask(|index| {
+            index
+                .current()?
+                .iter()
+                .filter(|entry| !entry.meta.deleted)
+                .map(|entry| index.read(entry))
+                .collect()
+        })
+        .map_err(|e| format!("cannot read the records: {e}"))?;
+    let all = records.len();
+    records.retain(|r| !project::key_refused(&r.project, &config.deny_remotes));
+    records.sort_by_key(|r| (r.hlc, r.id));
+
+    // Under another name until it is whole: half an export must not pass for one.
+    let name = out.file_name().ok_or("--out names no file")?;
+    let part = out.with_file_name(format!(".{}.part", name.to_string_lossy()));
+    let fill = || {
+        newfile::write_private(&part, "")?;
+        let mut file = BufWriter::new(fs::OpenOptions::new().append(true).open(&part)?);
+        for record in &records {
+            writeln!(file, "{}", json::to_string(&record.to_json()))?;
+        }
+        file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        fs::rename(&part, out)
+    };
+    if let Err(e) = fill() {
+        let _ = fs::remove_file(&part);
+        return Err(format!("the export cannot be written: {e}"));
+    }
+
+    let mut said = vec![
+        format!("exported {} record(s) to {}", records.len(), out.display()),
+        "The file is plain text and holds conversations word for word. Forgotten records and \
+         earlier versions are not in it; a copy of the space's folder has everything."
+            .to_string(),
+    ];
+    if all > records.len() {
+        said.push(format!(
+            "{} record(s) left out: the space refuses their repository, or it has no remote to check",
+            all - records.len()
+        ));
+    }
+    if index.damaged > 0 {
+        said.push(format!(
+            "{} damaged log segment(s) could not be read; what they held is not in the file",
+            index.damaged
+        ));
+    }
+    Ok(said)
+}
+
+pub fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
+    for line in read(dir, file, args.has("dry-run"))? {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn read(dir: &Path, file: &Path, dry: bool) -> Result<Vec<String>, String> {
+    let mut intake = Intake::open(dir, MAX_TEXT, dry)?;
+    let source = fs::File::open(file).map_err(|e| format!("the export cannot be read: {e}"))?;
+    let mut versions = Vec::new();
+    let mut unnamed = 0;
+    for (n, line) in BufReader::new(source).lines().enumerate() {
+        let line = line.map_err(|e| format!("line {}: {e}", n + 1))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        // Whole or not at all: nothing is written before the last line is read.
+        let mut version = json::parse(&line)
+            .ok()
+            .and_then(|value| Version::from_json(&value))
+            .ok_or_else(|| format!("line {} is not a record of a quipu export", n + 1))?;
+        if project::key_refused(&version.project, &intake.config.deny_remotes) {
+            unnamed += 1;
+            continue;
+        }
+        if version.origin != IMPORTED {
+            version.sources.push(format!("quipu:{}", version.origin));
+        }
+        // The version it replaced did not come along.
+        version.based_on = None;
+        versions.push(version);
+    }
+    intake.take(versions)?;
+    let mut said = intake.report();
+    if unnamed > 0 {
+        said.push(format!(
+            "{unnamed} left out: the space refuses their repository, or it has no remote to check"
+        ));
+    }
+    Ok(said)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn records(dir: &Path) -> Vec<Version> {
+        let index = Index::open(dir).unwrap();
+        let mut all: Vec<Version> = index
+            .current()
+            .unwrap()
+            .iter()
+            .map(|e| index.read(e).unwrap())
+            .collect();
+        all.sort_by_key(|v| v.id);
+        all
+    }
+
+    fn a_space(home: &Path) -> (PathBuf, u64) {
+        let dir = space::init_in(home, "personal").unwrap();
+        let machine = space::read_config(&dir).unwrap().machine_id;
+        (dir, machine)
+    }
+
+    fn record(id: u128, machine: u64) -> Version {
+        Version {
+            id,
+            hlc: 1_700_000_000_000 + id as u64,
+            machine,
+            kind: "decision".into(),
+            origin: "captured".into(),
+            project: "github.com/acme/api".into(),
+            session: "s1".into(),
+            title: "Staging listens on 8443".into(),
+            what: "Line one.\nLine \"two\".".into(),
+            why: "The proxy holds 443.".into(),
+            place: "deploy/staging.toml".into(),
+            keywords: vec!["port".into(), "порт".into()],
+            sources: vec!["e1".into()],
+            seen: 2,
+            trust: "external".into(),
+            ..Version::default()
+        }
+    }
+
+    #[test]
+    fn an_exported_memory_comes_back_with_its_fields() {
+        let base = newfile::scratch("backup-round");
+        let (from, machine) = a_space(&base.join("from"));
+        let gone = Version {
+            deleted: true,
+            ..record(3, machine)
+        };
+        let old = [record(1, machine), record(2, machine), gone];
+        crate::log::append(&from, machine, &old).unwrap();
+        let file = base.join("memory.jsonl");
+        write(&from, &file).unwrap();
+        assert!(write(&from, &file).is_err(), "an old export stays");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        let (to, own) = a_space(&base.join("to"));
+        read(&to, &file, true).unwrap();
+        assert!(records(&to).is_empty(), "a dry run writes nothing");
+        read(&to, &file, false).unwrap();
+        let expected: Vec<Version> = old[..2]
+            .iter()
+            .map(|v| Version {
+                machine: own,
+                origin: IMPORTED.into(),
+                sources: vec!["e1".into(), "quipu:captured".into()],
+                ..v.clone()
+            })
+            .collect();
+        assert_eq!(records(&to), expected);
+
+        // Again: nothing is doubled, and what was forgotten stays forgotten.
+        crate::heads::forget(&to, 1).unwrap();
+        read(&to, &file, false).unwrap();
+        let now = records(&to);
+        assert_eq!(now.len(), 2);
+        assert!(now[0].deleted && !now[1].deleted);
+    }
+
+    #[test]
+    fn a_file_brings_in_no_secret_no_refused_repository_and_no_future() {
+        let base = newfile::scratch("backup-door");
+        let (dir, _) = a_space(&base);
+        let config = dir.join("config");
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(&config, text + "deny_remotes = github.com/acme/*\n").unwrap();
+        let of = |id, project: &str| Version {
+            project: project.into(),
+            origin: "agent".into(),
+            what: "token ghp_0123456789abcdefghijklmnopqrstuvwxyzAB".into(),
+            ..record(id, 7)
+        };
+        let late = Version {
+            hlc: crate::time::now_ms() + 3 * 86_400_000,
+            ..of(4, "github.com/me/tool")
+        };
+        let lines: Vec<String> = [
+            of(1, "github.com/acme/api"),
+            of(2, "local/unknown"),
+            of(3, "github.com/me/tool"),
+            late,
+        ]
+        .iter()
+        .map(|v| json::to_string(&v.to_json()))
+        .collect();
+        let file = base.join("x.jsonl");
+        fs::write(&file, lines.join("\n")).unwrap();
+        read(&dir, &file, false).unwrap();
+        let all = records(&dir);
+        assert_eq!(all.iter().map(|v| v.id).collect::<Vec<_>>(), [3]);
+        assert_eq!(all[0].origin, IMPORTED, "a file cannot claim a hand");
+        assert!(all[0].what.contains("[SECRET:"));
+
+        fs::write(&file, format!("{}\nnot a record\n", lines[2])).unwrap();
+        assert!(read(&dir, &file, false).is_err());
+    }
+}

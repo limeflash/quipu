@@ -648,10 +648,12 @@ The text of a failed call is cleaned before it is stored: the keys that call use
 
 ### 10.2 CLI
 
-`hook`, `context`, `mcp`, `drain [--dry-run]`, `search`, `get`, `status`, `doctor`, `probe`, `sync`, `pair show|join`, `rotate`, `init`, `install`, `uninstall`, `import`, `reindex`, `eval …`.
+`hook`, `context`, `mcp`, `drain [--dry-run]`, `search`, `get`, `status`, `doctor`, `probe`, `sync`, `pair show|join`, `rotate`, `init`, `install`, `uninstall`, `import`, `export`, `reindex`, `eval …`.
 
 - `install` writes the hooks and the MCP entry for one agent and one space, and a marked block of instructions into that agent's instruction file; `uninstall` removes exactly what `install` wrote. **Source:** lessons.md LightRAG — a rule kept pointing agents at a tool that no longer existed.
 - `import` reads quipu-archive's data through its own export command, never by opening `~/.engram`; imported records get `origin=imported` and pass through the redactor. The space's `deny_remotes` and `deny_paths` apply: an old project whose own folder or resolved repository is refused, and any session that ran in a refused folder, is left out. `--reproject` does not move or remove records imported earlier.
+- Every import goes through one door (`src/import/intake.rs`), whatever program the memory comes from: a refused repository stays out, a record the space has or has forgotten is skipped, what is dated more than a day ahead is left out, every text passes the redactor, and the record is `imported` and this machine's. One import runs in a space at a time, and what was left out is counted and said.
+- `export --out FILE` writes the current records, one JSON object per line, in the log's own fields; `import quipu FILE` reads them back with the same ids and times. The file is plain text with exchanges in it: its owner's alone where the system has file modes (on Windows it has the rights of its folder), under a new name only. Records of a refused repository, or of one without a remote when the space has `deny_remotes`, go neither out nor in. A file can be edited and can come from another space, so it cannot claim a record was written by hand: the origin it names is kept in `sources` as `quipu:<origin>`. Earlier versions and forgotten records are not exported; the complete backup is a copy of the space's folder.
 - `doctor` checks: disk encryption, key store reachable, `curl` present with the needed features, each backend, remote reachable, clock sanity, parked batches.
 
 ### 10.3 Hooks

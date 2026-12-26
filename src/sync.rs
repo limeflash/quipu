@@ -61,7 +61,7 @@ pub const MAX_OBJECT: u64 = 64 << 20;
 /// single version larger than this makes a larger pack.
 const PACK_BYTES: usize = 4 * 1024 * 1024;
 /// A version dated further ahead than this is not applied (§6.3).
-const FUTURE_SECS: u64 = 24 * 3600;
+pub(crate) const FUTURE_SECS: u64 = 24 * 3600;
 const PAIR_PREFIX: &str = "quipu-pair-1-";
 /// A pairing string that also carries the bucket and its keys.
 const PAIR_STORE_PREFIX: &str = "quipu-pair-2-";

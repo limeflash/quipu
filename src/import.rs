@@ -1,4 +1,6 @@
-//! Taking the old memory in: `quipu import engram <export.json>`.
+//! Taking another memory in: `quipu import <from> …`. Each source has its own
+//! reader; what they read goes through one door ([`intake`]). This file holds
+//! the first of them, `quipu import engram <export.json>`.
 //!
 //! The file is what the old tool's own `export` writes; this program never
 //! opens the old tool's database. Every observation becomes one record
@@ -24,7 +26,11 @@ use crate::cli::{Args, fail, open_space, parse};
 use crate::json::{self, Value};
 use crate::project::{self, Key};
 use crate::record::{self, SUMMARY, Version, fnv64};
-use crate::{log, redact, space, time};
+use crate::{log, space, time};
+use intake::{IMPORTED, Intake};
+
+pub mod backup;
+mod intake;
 
 const MARKER: &str = "state/imported-engram";
 const SEGMENT_VERSIONS: usize = 1000;
@@ -162,23 +168,29 @@ fn refusals<'a>(
     (names, ids)
 }
 
+const USAGE: &str =
+    "usage: quipu import engram <export.json> --space <name> [--map <file>] [--dry-run] [--force]
+       quipu import quipu <file> --space <name> [--dry-run]";
+
 pub fn run(args: &[String]) -> i32 {
     let Some(args) = parse(args) else {
         return fail("a flag is missing its value");
     };
-    let (Some("engram"), Some(file)) = (
-        args.rest.first().map(String::as_str),
-        args.rest.get(1).map(String::as_str),
-    ) else {
-        return fail(
-            "usage: quipu import engram <export.json> --space <name> [--map <file>] [--dry-run] [--force]",
-        );
+    let source = args.rest.first().map(String::as_str);
+    let file = args.rest.get(1).map(Path::new);
+    let read: fn(&Path, &Path, &Args) -> Result<(), String> = match source {
+        Some("engram") => import,
+        Some("quipu") => backup::import,
+        _ => return fail(USAGE),
+    };
+    let Some(file) = file else {
+        return fail(USAGE);
     };
     let dir = match open_space(&args) {
         Ok(dir) => dir,
         Err(code) => return code,
     };
-    match import(&dir, Path::new(file), &args) {
+    match read(&dir, file, &args) {
         Ok(()) => 0,
         Err(why) => fail(&why),
     }
@@ -301,52 +313,44 @@ fn import(dir: &Path, file: &Path, args: &Args) -> Result<(), String> {
         last_secs = secs;
         let old_id = o.num_at("id").unwrap_or(0);
         let id = id_of(o);
-        // Redacted with what follows in view: a secret on the limit goes whole.
-        let cut = |text: &str| {
-            let end = text
-                .char_indices()
-                .nth(MAX_TEXT)
-                .map_or(text.len(), |(i, _)| i);
-            redact::redact_part(text, 0, end, MAX_TEXT)
-        };
         let name = o.str_at("project").unwrap_or("");
         versions.push(Version {
             id,
             hlc: secs * 1000 + within.min(999),
             machine,
             kind: kind_of(o.str_at("type").unwrap_or("")).to_string(),
-            origin: "imported".to_string(),
+            origin: IMPORTED.to_string(),
             project: keys.get(name).map(|(k, _)| k.clone()).unwrap_or_default(),
             session: o.str_at("session_id").unwrap_or("").to_string(),
-            title: cut(o.str_at("title").unwrap_or("")),
-            what: cut(o.str_at("content").unwrap_or("")),
+            title: o.str_at("title").unwrap_or("").to_string(),
+            what: o.str_at("content").unwrap_or("").to_string(),
             sources: vec![format!("engram:{old_id}")],
             seen: o.num_at("duplicate_count").unwrap_or(0) as u32,
             ..Version::default()
         });
     }
-    for chunk in versions.chunks(SEGMENT_VERSIONS) {
-        log::append(dir, machine, chunk).map_err(|e| format!("cannot write the records: {e}"))?;
-    }
-    fs::create_dir_all(dir.join("state")).map_err(|e| e.to_string())?;
+    let total = versions.len();
+    let mut intake = Intake::open(dir, MAX_TEXT, false)?;
+    intake.take(versions)?;
     fs::write(
         dir.join(MARKER),
         format!(
             "{} observations, export of {}\n",
-            versions.len(),
+            total,
             export.str_at("exported_at").unwrap_or("?")
         ),
     )
     .map_err(|e| e.to_string())?;
     let _ = record::SUMMARY;
+    println!();
+    for line in intake.report() {
+        println!("{line}");
+    }
+    if skipped > 0 {
+        println!("{skipped} left out for a date that cannot be read");
+    }
     println!(
-        "\nimported {} record(s){}. Next: quipu reindex --space {}",
-        versions.len(),
-        if skipped > 0 {
-            format!(", {skipped} left out for a date that cannot be read")
-        } else {
-            String::new()
-        },
+        "Next: quipu reindex --space {}",
         args.get("space").unwrap_or("<name>")
     );
     Ok(())
