@@ -48,6 +48,12 @@ pub struct Reply {
     pub output_tokens: u64,
 }
 
+/// The small fixed request that tells whether a backend works.
+const PROBE: (&str, &str) = (
+    "Reply with one JSON object and nothing else: {\"records\": []}",
+    "This is a connection test. There is nothing to record.",
+);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     /// 429, "usage limit": back off, doubling.
@@ -321,6 +327,7 @@ impl Chain {
                 call.attempts += 1;
                 got = got.max(Got::Silence);
                 st.calls.push(now);
+                let mut empty = false;
                 let problem = match backend.call(system, &prompt) {
                     Ok(reply) => {
                         got = Got::Unusable;
@@ -344,7 +351,8 @@ impl Chain {
                         }
                     }
                     Err(failure) if matches!(failure.class, Class::Output | Class::Empty) => {
-                        if works && round > 0 && failure.class == Class::Empty {
+                        empty = failure.class == Class::Empty;
+                        if works && round > 0 && empty {
                             got = got.max(Got::Empty);
                         }
                         failure.message
@@ -394,6 +402,21 @@ impl Chain {
                         "{user}\n\n## Your previous reply was rejected\n{problem}\nReply again with one JSON object and nothing else."
                     );
                 } else {
+                    // A small request tells whether the model gives nothing
+                    // at all or only nothing for this one.
+                    let room = limit == 0 || st.calls.len() < limit;
+                    if mute && empty && room {
+                        call.attempts += 1;
+                        st.calls.push(now);
+                        if let Ok(reply) = backend.call(PROBE.0, PROBE.1) {
+                            call.input_tokens += reply.input_tokens;
+                            call.cached_tokens += reply.cached_tokens;
+                            call.output_tokens += reply.output_tokens;
+                            self.answered.borrow_mut().insert(name.to_string(), now);
+                            got = got.max(Got::Empty);
+                            mute = false;
+                        }
+                    }
                     if mute {
                         st.strikes = 0;
                         st.last_error.clone_from(&problem);
@@ -436,14 +459,10 @@ impl Chain {
         b: &dyn Backend,
         check: &dyn Fn(&str) -> Result<(), String>,
     ) -> Result<Call, String> {
-        let system = "Reply with one JSON object and nothing else: {\"records\": []}";
         let started = Instant::now();
         let now = crate::time::now_secs();
         crate::access::touch(&self.space_dir, b.name(), now);
-        match b.call(
-            system,
-            "This is a connection test. There is nothing to record.",
-        ) {
+        match b.call(PROBE.0, PROBE.1) {
             Ok(reply) => check(&reply.text)
                 .map(|()| {
                     // It answered: whatever kept it out of the chain is
@@ -2023,10 +2042,28 @@ pub mod tests {
     }
 
     #[test]
+    fn a_request_that_gets_nothing_from_a_working_model_is_told_by_a_small_one() {
+        let space = temp_space();
+        let script = || vec![Err(Class::Empty), Err(Class::Empty), Ok("anything")];
+        let c = chain(&space, vec![Scripted::new("a:1", script())]);
+        let gone = c.complete("s", "u", 1000, &ok).unwrap_err();
+        assert_eq!(gone.got, Got::Empty);
+        assert!(c.any_ready(1000), "it does not rest");
+        // Not past the hourly limit.
+        let mut last = Scripted::new("b:1", script());
+        last.limit = 2;
+        let c = chain(&space, vec![last]);
+        let gone = c.complete("s", "u", 1000, &ok).unwrap_err();
+        assert_eq!(gone.got, Got::Silence);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
     fn a_model_that_gives_nothing_rests_unless_it_has_just_answered() {
         let space = temp_space();
-        let nothing = vec![Err(Class::Empty), Err(Class::Output)];
-        let script = [&nothing[..], &[Ok("good")], &nothing, &[Ok("good")]].concat();
+        let nothing = [Err(Class::Empty); 3];
+        let once_good = [Err(Class::Empty), Err(Class::Output)];
+        let script = [&nothing[..], &[Ok("good")], &once_good, &[Ok("good")]].concat();
         let c = chain(&space, vec![Scripted::new("a:1", script)]);
         let at = |now| {
             c.complete("s", "u", now, &ok)

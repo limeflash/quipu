@@ -4820,10 +4820,11 @@ mod tests {
                 long_turn(&space, "s1", 100 * round + 10);
                 long_turn(&space, "s3", 100 * round + 40);
                 let report = drain(&opts_after(&space, 10 * round as u64), &chain).unwrap();
-                // Whose fault it is shows only behind an answer.
-                let expected = match round {
-                    0 | 1 => (0, 0, true),
-                    4 => (2, 2, false),
+                // Whose fault a refusal is shows only behind an answer; that
+                // of an empty reply a small request tells at once.
+                let expected = match (class, round) {
+                    (Class::Refused, 0 | 1) => (0, 0, true),
+                    (Class::Refused, 4) | (Class::Empty, 2) => (2, 2, false),
                     _ => (2, 0, false),
                 };
                 let parked = report.parked;
@@ -4834,9 +4835,15 @@ mod tests {
             long_turn(&space, "s2", 1000);
             for round in 5..9 {
                 let report = drain(&opts_after(&space, 10 * round), &chain).unwrap();
-                assert!(report.no_model.is_some());
+                assert_eq!(report.no_model.is_some(), class == Class::Refused);
             }
-            assert_eq!(backlog(&space), (4, 2));
+            // The only session there is ends as well.
+            let left = if class == Class::Refused {
+                (4, 2)
+            } else {
+                (0, 3)
+            };
+            assert_eq!(backlog(&space), left);
             fs::remove_dir_all(&space).unwrap();
         }
     }
@@ -4847,11 +4854,15 @@ mod tests {
         for (n, session) in ["s1", "s2", "s3"].into_iter().enumerate() {
             long_turn(&space, session, 1 + 10 * n);
         }
-        let (chain, asked) = fails_at(&space, &["Signed: "], Class::Empty);
-        for (minute, asks) in [(0, 2), (9, 0), (10, 2), (19, 0), (20, 2)] {
+        let (chain, asked) = fails_at(&space, &["Signed: ", "connection test"], Class::Empty);
+        for (minute, asks) in [(0, 3), (9, 0), (10, 3), (19, 0), (20, 3)] {
             let report = drain(&opts_after(&space, minute), &chain).unwrap();
             assert!(report.no_model.is_some());
-            assert_eq!(asked.replace(0), asks, "{minute}: with one repair");
+            assert_eq!(
+                asked.replace(0),
+                asks,
+                "{minute}: with one repair and one small request"
+            );
             for session in ["s1", "s2", "s3"] {
                 assert_eq!(Failures::of(&space, session).tries, 0);
                 assert_eq!(exchanges(&space, session), 1);
