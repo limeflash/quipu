@@ -10,14 +10,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "There is no backup. If this model stops answering, sessions wait until it is back",
         "پشتیبانی وجود ندارد. اگر این مدل پاسخ ندهد، نشست‌ها تا بازگشت آن منتظر می‌مانند",
     ),
-    (
-        "The main model is not answering. Backup {n} is writing the records, within its hourly limit",
-        "مدل اصلی پاسخ نمی‌دهد. پشتیبان {n} در چارچوب سقف ساعتی خود رکورد‌ها را می‌نویسد",
-    ),
-    (
-        "The main model is not answering. Backup {n} is writing the records",
-        "مدل اصلی پاسخ نمی‌دهد. پشتیبان {n} رکورد‌ها را می‌نویسد",
-    ),
     ("off", "خاموش"),
     ("main", "اصلی"),
     ("backup {n}", "پشتیبان {n}"),
@@ -33,7 +25,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "{n} call this hour, no limit|{n} calls this hour, no limit",
         "{n} فراخوانی در این ساعت، بدون سقف",
     ),
-    ("Switched off by hand", "به‌صورت دستی خاموش شد"),
     ("Trying…", "در حال آزمایش…"),
     (
         "Has options set by hand, kept as they are",
@@ -45,10 +36,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Move down", "پایین بردن"),
     ("Remove", "حذف"),
     ("Models and cost", "مدل‌ها و هزینه"),
-    (
-        "A model turns each captured session into records. They are tried from the top down, and every change is written at once",
-        "مدل هر نشست ضبط‌شده را به رکورد تبدیل می‌کند. مدل‌ها از بالا به پایین امتحان می‌شوند و هر تغییر بلافاصله نوشته می‌شود",
-    ),
     ("Probing", "در حال آزمایش"),
     ("Probe all", "آزمایش همه"),
     ("No model yet", "هنوز مدلی نیست"),
@@ -139,9 +126,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Change the model", "تغییر مدل"),
     ("Its options were set by hand in the config file. Change it there", "گزینه‌های آن دستی در فایل پیکربندی تنظیم شده‌اند. همان‌جا تغییرش دهید"),
     ("Save", "ذخیره"),
-    ("{provider} offers", "{provider} ارائه می‌دهد"),
-    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter ذخیره می‌کند، Esc لغو می‌کند. تغییر بی‌درنگ نوشته می‌شود و مدل جای خود را در زنجیره نگه می‌دارد"),
-    ("Changed to {model}. Try it with Probe", "به {model} تغییر کرد. با «آزمایش» امتحانش کنید"),
     ("Not saved. A model name is letters, digits and . _ - : /", "ذخیره نشد. نام مدل از حروف، رقم‌ها و . _ - : / ساخته می‌شود"),
     ("Not saved. Effort is one short word, like think or high", "ذخیره نشد. تلاش یک واژهٔ کوتاه است، مانند think یا high"),
     ("Not saved. Calls per hour is a number, or empty for no limit", "ذخیره نشد. فراخوانی در ساعت یک عدد است، یا خالی برای بدون محدودیت"),
@@ -288,22 +272,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     // Models: a model that is not signed in or whose key was refused
     (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
-        "{agent} روی این رایانه وارد نشده است. پشتیبان {n} در محدودهٔ سقف ساعتی‌اش رکوردها را می‌نویسد",
-    ),
-    (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
-        "{agent} روی این رایانه وارد نشده است. پشتیبان {n} رکوردها را می‌نویسد",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
-        "{provider} کلید مدل اصلی را رد کرد. پشتیبان {n} در محدودهٔ سقف ساعتی‌اش رکوردها را می‌نویسد",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records",
-        "{provider} کلید مدل اصلی را رد کرد. پشتیبان {n} رکوردها را می‌نویسد",
-    ),
-    (
         "Sign-in needed",
         "ورود لازم است",
     ),
@@ -443,9 +411,5 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "Hide the provider’s answer",
         "پنهان کردن پاسخ ارائه‌دهنده",
-    ),
-    (
-        "{provider} has used up its limit. Backup {n} is writing the records until it resets",
-        "سقف {provider} تمام شده است. تا بازنشانی، پشتیبان {n} رکوردها را می‌نویسد",
     ),
 ];

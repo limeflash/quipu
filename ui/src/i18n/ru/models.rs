@@ -11,14 +11,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "There is no backup. If this model stops answering, sessions wait until it is back",
         "Резервной модели нет. Если эта модель перестанет отвечать, сессии будут ждать её возвращения",
     ),
-    (
-        "The main model is not answering. Backup {n} is writing the records, within its hourly limit",
-        "Основная модель не отвечает. Записи пишет резервная модель {n}, в пределах её часового лимита",
-    ),
-    (
-        "The main model is not answering. Backup {n} is writing the records",
-        "Основная модель не отвечает. Записи пишет резервная модель {n}",
-    ),
     // Models: a row
     ("off", "выкл."),
     ("main", "основная"),
@@ -44,23 +36,18 @@ pub const TABLE: &[(&str, &str)] = &[
         "{n} call this hour, no limit|{n} calls this hour, no limit",
         "{n} вызов за этот час, без лимита|{n} вызова за этот час, без лимита|{n} вызовов за этот час, без лимита",
     ),
-    ("Switched off by hand", "Выключена вручную"),
     ("Trying…", "Проверка…"),
     (
         "Has options set by hand, kept as they are",
         "Параметры заданы вручную, оставлены как есть",
     ),
     ("Make main", "Сделать основной"),
-    ("Probe", "Проверить"),
+    ("Probe", "Проба"),
     ("Move up", "Вверх"),
     ("Move down", "Вниз"),
     ("Remove", "Убрать"),
     // Models: the screen
     ("Models and cost", "Модели и стоимость"),
-    (
-        "A model turns each captured session into records. They are tried from the top down, and every change is written at once",
-        "Модель превращает каждую захваченную сессию в записи. Их пробуют сверху вниз, и каждое изменение записывается сразу",
-    ),
     ("Probing", "Проверка"),
     ("Probe all", "Проверить все"),
     ("No model yet", "Моделей пока нет"),
@@ -129,7 +116,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Removed", "Убрана"),
     (
         "Added at the end of the chain. Try it with Probe",
-        "Добавлена в конец цепочки. Проверьте её кнопкой «Проверить»",
+        "Добавлена в конец цепочки. Проверьте её кнопкой «Проба»",
     ),
     ("Type a model name first", "Сначала введите название модели"),
     (
@@ -167,9 +154,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Change the model", "Изменить модель"),
     ("Its options were set by hand in the config file. Change it there", "Её параметры заданы вручную в файле настроек. Меняйте её там"),
     ("Save", "Сохранить"),
-    ("{provider} offers", "{provider} предлагает"),
-    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter сохраняет, Esc отменяет. Изменение записывается сразу, модель остаётся на своём месте в цепочке"),
-    ("Changed to {model}. Try it with Probe", "Изменено на {model}. Проверьте её кнопкой «Проверить»"),
     ("Not saved. A model name is letters, digits and . _ - : /", "Не сохранено. Название модели — буквы, цифры и . _ - : /"),
     ("Not saved. Effort is one short word, like think or high", "Не сохранено. Усилие — одно короткое слово, например think или high"),
     ("Not saved. Calls per hour is a number, or empty for no limit", "Не сохранено. Вызовов в час — число, или пусто, если лимита нет"),
@@ -354,22 +338,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     // Models: a model that is not signed in or whose key was refused
     (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
-        "{agent} на этом компьютере не выполнил вход. Записи пишет резервная модель {n}, в пределах её часового лимита",
-    ),
-    (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
-        "{agent} на этом компьютере не выполнил вход. Записи пишет резервная модель {n}",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
-        "{provider} не принял ключ основной модели. Записи пишет резервная модель {n}, в пределах её часового лимита",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records",
-        "{provider} не принял ключ основной модели. Записи пишет резервная модель {n}",
-    ),
-    (
         "Sign-in needed",
         "Нужен вход",
     ),
@@ -383,7 +351,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     (
         "{agent} on this computer isn’t signed in, so this model won’t answer. Sign in from a terminal, then press Probe",
-        "{agent} на этом компьютере не выполнил вход, поэтому модель не ответит. Войдите из терминала, затем нажмите «Проверить»",
+        "{agent} на этом компьютере не выполнил вход, поэтому модель не ответит. Войдите из терминала, затем нажмите «Проба»",
     ),
     (
         "{provider} rejected the key. Paste a new one and the model is checked again",
@@ -480,7 +448,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     (
         "To use it sooner, let {provider} charge your balance, then press Probe",
-        "Чтобы не ждать, разрешите {provider} списывать с баланса и нажмите «Проверить»",
+        "Чтобы не ждать, разрешите {provider} списывать с баланса и нажмите «Проба»",
     ),
     (
         "{provider} did not say when its limit resets. Quipu tries this model again at {time}",
@@ -509,9 +477,5 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "Hide the provider’s answer",
         "Скрыть ответ провайдера",
-    ),
-    (
-        "{provider} has used up its limit. Backup {n} is writing the records until it resets",
-        "{provider} исчерпал лимит. До сброса записи пишет резервная модель {n}",
     ),
 ];

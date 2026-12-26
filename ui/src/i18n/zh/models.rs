@@ -11,14 +11,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "There is no backup. If this model stops answering, sessions wait until it is back",
         "没有备用模型。如果该模型不再响应，会话将等待它恢复",
     ),
-    (
-        "The main model is not answering. Backup {n} is writing the records, within its hourly limit",
-        "主用模型没有响应。备用 {n} 正在写入记录，受其每小时上限限制",
-    ),
-    (
-        "The main model is not answering. Backup {n} is writing the records",
-        "主用模型没有响应。备用 {n} 正在写入记录",
-    ),
     // Models: a row
     ("off", "关"),
     ("main", "主用"),
@@ -44,7 +36,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "{n} call this hour, no limit|{n} calls this hour, no limit",
         "本小时已调用 {n} 次，无上限",
     ),
-    ("Switched off by hand", "已手动关闭"),
     ("Trying…", "测试中…"),
     (
         "Has options set by hand, kept as they are",
@@ -57,10 +48,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Remove", "移除"),
     // Models: the screen
     ("Models and cost", "模型与费用"),
-    (
-        "A model turns each captured session into records. They are tried from the top down, and every change is written at once",
-        "模型会把每个已捕获的会话整理成记录。系统按从上到下的顺序依次尝试，任何改动都会立即写入",
-    ),
     ("Probing", "测试中"),
     ("Probe all", "全部测试"),
     ("No model yet", "暂无模型"),
@@ -167,9 +154,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Change the model", "更改模型"),
     ("Its options were set by hand in the config file. Change it there", "它的选项是在配置文件中手动设置的，请在那里修改"),
     ("Save", "保存"),
-    ("{provider} offers", "{provider} 提供"),
-    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter 保存，Esc 取消。更改会立即写入，模型在链中的位置不变"),
-    ("Changed to {model}. Try it with Probe", "已改为 {model}。用“测试”试一下"),
     ("Not saved. A model name is letters, digits and . _ - : /", "未保存。模型名称由字母、数字和 . _ - : / 组成"),
     ("Not saved. Effort is one short word, like think or high", "未保存。强度是一个简短的词，例如 think 或 high"),
     ("Not saved. Calls per hour is a number, or empty for no limit", "未保存。每小时调用次数是一个数字，留空表示不限"),
@@ -354,22 +338,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     // Models: a model that is not signed in or whose key was refused
     (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
-        "这台电脑上的 {agent} 未登录。备用 {n} 正在按每小时限额写入记录",
-    ),
-    (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
-        "这台电脑上的 {agent} 未登录。备用 {n} 正在写入记录",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
-        "{provider} 拒绝了主模型的密钥。备用 {n} 正在按每小时限额写入记录",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records",
-        "{provider} 拒绝了主模型的密钥。备用 {n} 正在写入记录",
-    ),
-    (
         "Sign-in needed",
         "需要登录",
     ),
@@ -509,9 +477,5 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "Hide the provider’s answer",
         "隐藏提供方的回复",
-    ),
-    (
-        "{provider} has used up its limit. Backup {n} is writing the records until it resets",
-        "{provider} 的额度已用完。重置之前由备用 {n} 写入记录",
     ),
 ];

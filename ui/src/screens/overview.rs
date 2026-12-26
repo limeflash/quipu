@@ -19,7 +19,7 @@ pub fn Overview() -> impl IntoView {
     let status = Memo::new(move |_| ctx().status.get());
     let answered = Memo::new(move |_| ctx().status.with(|s| matches!(s, Some(Ok(_)))));
     view! { <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px">
-        <crate::screens::waiting::Waiting/>
+        <crate::screens::waiting::Asks/>
         <Show when=move || answered.get()><MemoryMap/></Show>
         {move || status.get().map(|result| match result {
             Err(failure) => view! { <Failed failure=failure/> }.into_any(),
@@ -37,16 +37,16 @@ pub fn Overview() -> impl IntoView {
             },
         })}
         <crate::screens::recall::Recall/>
-        {move || status.get().and_then(Result::ok).map(|s| {
+        <Show when=move || answered.get()>
+        <section class="ov-grid">
+            <crate::screens::waiting::Capture/>
+            {move || status.get().and_then(Result::ok).map(|s| {
                 let day = s.compression.last_24h.clone();
                 let models = s.models.clone();
                 let modelless = s.modelless();
-                let capture = s.capture.clone();
                 let opinion = s.compression.second_opinion.clone();
                 let sync = s.sync.clone();
                 view! {
-                    <section style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px">
-                        <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 4px"><span class="t3 mono" style="font-size: 12px">{tr("[ CAPTURE ]")}</span><span style="font-size: 18px; line-height: 26px; font-weight: 600">{if capture.waiting == 0 { tr("Nothing waiting").to_string() } else { fmt::counted("{n} event waiting|{n} events waiting", capture.waiting as u64) }}</span><span class="t2">{capture.oldest_waiting_at.map(|t| tf("oldest {when}", &[("when", fmt::ago(&t))]))}</span><span class="t3">{(capture.parked > 0).then(|| fmt::counted("{n} session set aside|{n} sessions set aside", capture.parked as u64))}</span></div>
                         <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 4px"><span class="t3 mono" style="font-size: 12px">{tr("[ MODELS ]")}</span>{if modelless { view! { <span style="font-size: 18px; line-height: 26px; font-weight: 600">{tr("None used")}</span><span class="t2">{tr("This space records without a model")}</span> }.into_any() } else if models.is_empty() { view! { <span style="font-size: 18px; line-height: 26px; font-weight: 600">{tr("None connected")}</span><span class="t2">{tr("Sessions are captured but not turned into records")}</span> }.into_any() } else { models.into_iter().map(|m| { let locked = m.locked().cloned(); let color = if locked.is_some() { "#FF6B6B" } else if m.limit.is_some() { limit_hint::AMBER } else { match m.state.as_str() { "ready" => "#3DDC6E", "waiting" if m.resting => "#85868C", "waiting" => "#FF8A3D", _ => "#FF6B6B" } }; let by_hand = m.detail == "switched off by hand"; let detail = if let Some(a) = &locked { Some(locked_line(a, &m)) } else if let Some(l) = &m.limit { Some(limit_line(l, &m)) } else if m.resting { m.until.as_deref().map(|t| tf("Resting until {time}", &[("time", fmt::clock(t))])) } else if m.state != "ready" { Some(format!("{}{}", limit_hint::error_word(&m.detail).unwrap_or_else(|| fmt::model_detail(&m.detail)), if by_hand { None } else { m.until }.map(|t| tf(" · tried again at {time}", &[("time", fmt::clock(&t))])).unwrap_or_default())) } else { None }; view! { <span class="mono" style="display: flex; gap: 10px; font-size: 12px; line-height: 22px"><span style=format!("color:{color}")>"●"</span><span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{m.name}</span><span class="t3">{fmt::role(&m.role)}</span></span><span class="t3" style="padding-left: 18px; font-size: 12px">{detail}</span> } }).collect_view().into_any() }}</div>
                         <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 4px"><span class="t3 mono" style="font-size: 12px">{tr("[ RECORDS IN 24 H ]")}</span><span style="font-size: 18px; line-height: 26px; font-weight: 600">{fmt::counted("{n} record|{n} records", day.records)}</span><span class="t2">{tf("model calls: {calls}, tokens in: {input}, out: {output}", &[("calls", fmt::count(day.calls)), ("input", fmt::tokens(day.input_tokens)), ("output", fmt::tokens(day.output_tokens))])}</span><span class="t3">{(day.failed_rounds > 0).then(|| fmt::counted("{n} failed round|{n} failed rounds", day.failed_rounds))}</span><span class="t3">{opinion.map(|o| tf("second opinion: {judged} judged, {doubted} doubted", &[("judged", fmt::count(o.judged)), ("doubted", fmt::count(o.doubted))]))}</span></div>
                         <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 4px"><span class="t3 mono" style="font-size: 12px">{tr("[ SYNC ]")}</span>{match sync {
@@ -65,14 +65,15 @@ pub fn Overview() -> impl IntoView {
                                 view! { <span style="font-size: 18px; line-height: 26px; font-weight: 600">{big}</span><span class="t2">{line}</span><span class="t3">{sub}</span> }.into_any()
                             }
                         }}</div>
-                    </section>
-                    <section class="card" style="padding: 16px 10px 10px; display: flex; flex-direction: column; gap: 8px"><div style="display: flex; justify-content: space-between; padding: 0 10px"><span class="t3 mono" style="font-size: 12px">{tr("[ RECENT SESSIONS ]")}</span><button type="button" class="t2" on:click=move |_| ctx().go(Screen::Sessions)>{tr("All sessions →")}</button></div><div style="display: flex; flex-direction: column">{move || sessions.get().map(|r| match r {
+                }
+            })}
+        </section>
+        <section class="card" style="padding: 16px 10px 10px; display: flex; flex-direction: column; gap: 8px"><div style="display: flex; justify-content: space-between; padding: 0 10px"><span class="t3 mono" style="font-size: 12px">{tr("[ RECENT SESSIONS ]")}</span><button type="button" class="t2" on:click=move |_| ctx().go(Screen::Sessions)>{tr("All sessions →")}</button></div><div style="display: flex; flex-direction: column">{move || sessions.get().map(|r| match r {
                         Err(failure) => view! { <Failed failure=failure/> }.into_any(),
                         Ok(s) if s.sessions.is_empty() => view! { <span class="t2" style="padding: 4px 10px">{tr("No sessions yet")}</span> }.into_any(),
                         Ok(s) => { let len = s.sessions.len(); s.sessions.into_iter().enumerate().map(|(i,s)| { let (mark, word, color) = fmt::session_state(&s.state); let title = fmt::session_title(&s); let (project_name, machine_id) = (fmt::project(&s.project), s.machine.clone()); let id = s.id.clone(); view! { <button type="button" class="row" on:click=move |_| ctx().session.set(Some(id.clone())) style="width:100%;display:grid;grid-template-columns:20px 76px minmax(0,1fr) auto;gap:10px;padding:0 10px;border-radius:8px;align-items:center;min-height:32px"><span class="mono" style=format!("color:{color}")>{mark}</span><span class="t3 mono" style="font-size: 12px">{s.last_at.as_deref().map(fmt::ago).unwrap_or_default()}</span><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#F2F2F3">{title}</span><span class="t3" style="display: inline-flex; align-items: center; white-space: nowrap">{project_name}" · "{match machine_id { Some(m) => view! { <fmt::MachineName id=m/> }.into_any(), None => "—".into_any() }}" · "{word}</span></button>{(i + 1 < len).then(|| view! { <span class="mono" aria-hidden="true" style="padding-left: 10px; color: #3A3B41; line-height: 12px">"│"</span> })} } }).collect_view().into_any() },
                     })}</div></section>
-                }
-        })}
+        </Show>
     </div> }
 }
 

@@ -85,7 +85,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Mark replaced", "Değiştirildi olarak işaretle"),
     ("Copy id", "Kimliği kopyala"),
     ("Delete", "Sil"),
-    ("Delete this record?", "Bu kayıt silinsin mi?"),
     ("Deleted: gone from search and, after the next sync, from your other machines", "Silindi: aramadan kalktı, bir sonraki eşitlemeden sonra diğer makinelerinden de kalkacak"),
     ("Undo", "Geri al"),
     ("Today", "Bugün"),

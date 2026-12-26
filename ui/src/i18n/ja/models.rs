@@ -11,14 +11,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "There is no backup. If this model stops answering, sessions wait until it is back",
         "予備のモデルがありません。このモデルが応答しなくなると、復旧するまでセッションは待機します",
     ),
-    (
-        "The main model is not answering. Backup {n} is writing the records, within its hourly limit",
-        "メインのモデルが応答していません。予備 {n} が記録を書いています（1時間あたりの上限の範囲内）",
-    ),
-    (
-        "The main model is not answering. Backup {n} is writing the records",
-        "メインのモデルが応答していません。予備 {n} が記録を書いています",
-    ),
     // Models: a row
     ("off", "オフ"),
     ("main", "メイン"),
@@ -44,7 +36,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "{n} call this hour, no limit|{n} calls this hour, no limit",
         "今の1時間で {n} 回呼び出し（上限なし）",
     ),
-    ("Switched off by hand", "手動でオフにしました"),
     ("Trying…", "テスト中…"),
     (
         "Has options set by hand, kept as they are",
@@ -57,10 +48,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Remove", "削除"),
     // Models: the screen
     ("Models and cost", "モデルとコスト"),
-    (
-        "A model turns each captured session into records. They are tried from the top down, and every change is written at once",
-        "モデルは取り込んだセッションを記録にまとめます。上から順に試され、変更はすぐに保存されます",
-    ),
     ("Probing", "テスト中"),
     ("Probe all", "すべてテスト"),
     ("No model yet", "モデルはまだありません"),
@@ -167,9 +154,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Change the model", "モデルを変更"),
     ("Its options were set by hand in the config file. Change it there", "オプションは設定ファイルで手動設定されています。そちらで変更してください"),
     ("Save", "保存"),
-    ("{provider} offers", "{provider} が提供"),
-    ("Enter saves, Esc cancels. The change is written at once and the model keeps its place in the chain", "Enter で保存、Esc でキャンセル。変更はすぐに書き込まれ、モデルはチェーン内の位置を保ちます"),
-    ("Changed to {model}. Try it with Probe", "{model} に変更しました。テストで試してください"),
     ("Not saved. A model name is letters, digits and . _ - : /", "保存されませんでした。モデル名は英字、数字、. _ - : / です"),
     ("Not saved. Effort is one short word, like think or high", "保存されませんでした。強度は think や high のような短い1語です"),
     ("Not saved. Calls per hour is a number, or empty for no limit", "保存されませんでした。1時間あたりの呼び出し回数は数値、制限なしなら空欄です"),
@@ -354,22 +338,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     // Models: a model that is not signed in or whose key was refused
     (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records, within its hourly limit",
-        "このコンピューターの{agent}はサインインしていません。バックアップ{n}が時間あたりの上限内で記録を書いています",
-    ),
-    (
-        "{agent} on this computer isn’t signed in. Backup {n} is writing the records",
-        "このコンピューターの{agent}はサインインしていません。バックアップ{n}が記録を書いています",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records, within its hourly limit",
-        "{provider}がメインモデルのキーを拒否しました。バックアップ{n}が時間あたりの上限内で記録を書いています",
-    ),
-    (
-        "{provider} rejected the key of the main model. Backup {n} is writing the records",
-        "{provider}がメインモデルのキーを拒否しました。バックアップ{n}が記録を書いています",
-    ),
-    (
         "Sign-in needed",
         "サインインが必要",
     ),
@@ -509,9 +477,5 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "Hide the provider’s answer",
         "プロバイダーの応答を隠す",
-    ),
-    (
-        "{provider} has used up its limit. Backup {n} is writing the records until it resets",
-        "{provider}は上限に達しました。リセットされるまで予備{n}が記録を書きます",
     ),
 ];

@@ -118,12 +118,11 @@ fn start_line(r: &api::Record) -> impl IntoView + use<> {
     };
     view! { <div style="display: flex; align-items: center; gap: 8px"><span style=format!("width:8px;height:8px;flex:none;box-sizing:border-box;border-radius:2px;{}", if shown { "background:#3DDC6E" } else { "border:1px solid #85868C" })></span><span class="t2">{line}</span></div> }
 }
-/// Delete on the record card: asks once, then takes the record out of every
-/// answer (`POST /api/records/forget`, which keeps its history), and offers
-/// to bring it back (`/restore`) until the card is closed.
+/// Delete on the record card takes the record out of every answer at once
+/// (`POST /api/records/forget`, which keeps its history), and offers to bring
+/// it back (`/restore`) until the card is closed.
 #[component]
 fn DeleteButton(id: String) -> impl IntoView {
-    let asking = RwSignal::new(false);
     let busy = RwSignal::new(false);
     let gone = RwSignal::new(false);
     let refused = RwSignal::new(None::<String>);
@@ -143,7 +142,6 @@ fn DeleteButton(id: String) -> impl IntoView {
                 Err(failure) => Err(failure),
             };
             let _ = busy.try_set(false);
-            let _ = asking.try_set(false);
             match done {
                 Ok(_) => {
                     let _ = gone.try_set(deleted);
@@ -170,15 +168,9 @@ fn DeleteButton(id: String) -> impl IntoView {
                       <span class="t2">{tr("Deleted: gone from search and, after the next sync, from your other machines")}</span>
                       <button type="button" class="btn" disabled=move || busy.get() on:click=move |_| restore("/api/records/restore", false)>{tr("Undo")}</button>
                     }.into_any()
-                } else if asking.get() {
-                    view! {
-                      <span class="t2">{tr("Delete this record?")}</span>
-                      <button type="button" class="btn" on:click=move |_| asking.set(false)>{tr("Cancel")}</button>
-                      <button type="button" class="btn" disabled=move || busy.get() on:click=move |_| forget("/api/records/forget", true) style="background: #FF6B6B; color: #0E0F11">{tr("Delete")}</button>
-                    }.into_any()
                 } else {
                     view! {
-                      <button type="button" class="btn" on:click=move |_| asking.set(true) style="background: none; color: #FF6B6B">{tr("Delete")}</button>
+                      <button type="button" class="btn" disabled=move || busy.get() on:click=move |_| forget("/api/records/forget", true)>{tr("Delete")}</button>
                     }.into_any()
                 }
             }
@@ -290,7 +282,12 @@ pub fn RecordModal(id: String) -> impl IntoView {
               <dl style="margin: 0; display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 10px 16px">{field("Why", r.why)}{field("Where", r.place)}{field("Learned", r.learned)}{(!r.keywords.is_empty()).then(|| view! { <dt class="t3">{tr("words")}</dt><dd style="margin: 0; display: flex; flex-wrap: wrap; gap: 4px">{r.keywords.into_iter().map(|w| view! { <span style="height: 22px; line-height: 22px; padding: 0 8px; border-radius: 6px; background: #232428; font-size: 12px; color: #C9CACE">{w}</span> }).collect_view()}</dd> })}</dl>
               <div class="t2" style="display:flex; flex-wrap:wrap; gap:8px">{(r.recorded_again > 0).then(|| tf("seen ×{n}", &[("n", r.recorded_again.to_string())]))}{(!r.sources.is_empty()).then(|| tn("rests on {n} event|rests on {n} events", r.sources.len() as u64))}{(!r.topic_key.is_empty()).then(|| view! { <span>{r.topic_key}</span> })}{r.replaces.into_iter().map(|id| { let label = short(&id); view! { <button type="button" style="color: #4C8DFF" on:click=move |_| shared.record.set(Some(id.clone()))>{tf("replaces #{id}", &[("id", label.clone())])}</button> } }).collect_view()}</div>
               {hist}{move || { let r = strip_record.clone(); map.get().map(|result| match result { Ok(m) => memory_strip(m, r).into_any(), Err(failure) => view! { <Failed failure=failure/> }.into_any() }) }}{start}
-              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid #232428"><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Edit")}</button><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Mark replaced")}</button><button type="button" class="btn" on:click=move |_| { let _ = window().navigator().clipboard().write_text(&copy_id); }>{tr("Copy id")}</button>{movable.then(|| view! { <MoveButton id=move_id project=move_project moved=Callback::new({ let id = r.id.clone(); move |to| moved_to.set(Some((id.clone(), to))) })/> })}<DeleteButton id=delete_id/><span class="t3" style="flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 12px"><span style="flex: 1 1 280px">{tr("Delete takes the record out of every answer and can be undone; its text stays in the history. Erase removes the text itself.")}</span><button type="button" aria-haspopup="dialog" on:click=move |_| erasing.set(Some(erase_id.clone())) style="text-decoration: underline; text-decoration-color: #5C5D63; text-underline-offset: 3px">{tr("Erase for good…")}</button></span></div>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid #232428"><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Edit")}</button><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Mark replaced")}</button><button type="button" class="btn" on:click=move |_| { let _ = window().navigator().clipboard().write_text(&copy_id); }>{tr("Copy id")}</button>{movable.then(|| view! { <MoveButton id=move_id project=move_project moved=Callback::new({ let id = r.id.clone(); move |to| moved_to.set(Some((id.clone(), to))) })/> })}<DeleteButton id=delete_id/></div>
+              // Set apart from Delete, which can be undone.
+              <div class="q er-danger">
+                <div><b>{tr("Something here must not exist at all?")}</b><p class="t2">{tr("Delete can be undone and keeps the text in the history. Erase removes the text and cannot be undone")}</p></div>
+                <button type="button" class="btn er-line" aria-haspopup="dialog" on:click=move |_| erasing.set(Some(erase_id.clone()))>{tr("Erase for good…")}</button>
+              </div>
             }.into_any()
           } })}
         </aside>

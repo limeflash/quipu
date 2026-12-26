@@ -85,7 +85,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Mark replaced", "Marcar como reemplazado"),
     ("Copy id", "Copiar id"),
     ("Delete", "Eliminar"),
-    ("Delete this record?", "¿Eliminar este registro?"),
     ("Deleted: gone from search and, after the next sync, from your other machines", "Eliminado: ya no aparece en la búsqueda y, tras la próxima sincronización, tampoco en tus otros dispositivos"),
     ("Undo", "Deshacer"),
     ("Today", "Hoy"),

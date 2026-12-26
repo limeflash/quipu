@@ -1,6 +1,7 @@
 //! One file per screen of docs/UI.md A.5.
 
 pub mod access_hint;
+pub mod bits;
 pub mod erase;
 pub mod limit_hint;
 pub mod machines;

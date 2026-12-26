@@ -147,7 +147,9 @@ fn store_codex_note(state: &str) {
 pub(crate) struct AgentList {
     pub info: RwSignal<api::AgentsInfo>,
     /// What the last request said when it failed.
-    note: RwSignal<Option<String>>,
+    pub note: RwSignal<Option<String>>,
+    /// The agent a request is running for, and whether it removes.
+    pub busy: RwSignal<Option<(String, bool)>>,
 }
 
 impl AgentList {
@@ -155,9 +157,28 @@ impl AgentList {
         let list = AgentList {
             info: RwSignal::new(api::AgentsInfo::default()),
             note: RwSignal::new(None),
+            busy: RwSignal::new(None),
         };
         list.load();
         list
+    }
+
+    /// Installs Quipu into an agent, or repairs what is behind there.
+    pub fn install(self, id: &'static str) {
+        if self.busy.with_untracked(Option::is_some) {
+            return;
+        }
+        self.busy.set(Some((id.to_string(), false)));
+        self.note.set(None);
+        let token = self.info.with_untracked(|a| a.token.clone());
+        leptos::task::spawn_local(async move {
+            let body = json!({ "token": token, "agent": id });
+            if let Err(failure) = api::post_json::<Value>("/api/agents/install", &body).await {
+                self.note.set(Some(failure.sentence()));
+            }
+            self.busy.set(None);
+            self.load();
+        });
     }
 
     pub fn load(self) {
@@ -172,7 +193,7 @@ impl AgentList {
 
 #[component]
 fn Agents(list: AgentList) -> impl IntoView {
-    let AgentList { info: agents, note } = list;
+    let AgentList { info: agents, note, busy } = list;
     let status = ctx().status;
     let space = move || {
         status.with(|s| match s {
@@ -180,8 +201,6 @@ fn Agents(list: AgentList) -> impl IntoView {
             _ => String::new(),
         })
     };
-    // The agent a request is running for, and whether it removes.
-    let busy = RwSignal::new(None::<(String, bool)>);
     // The agent whose uninstall panel is open.
     let open = RwSignal::new(None::<String>);
     // What Codex's row says about approving the hooks: `strong` right after
