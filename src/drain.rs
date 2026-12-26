@@ -7,7 +7,7 @@
 //!    ended, when it has many events, or when its oldest event is old.
 //! 3. A ready session is **claimed by rename** into a private directory.
 //!    Rename succeeds for exactly one process, so two drains never work on
-//!    the same event, and no lock is needed.
+//!    the same event (a lock keeps a second round from starting at all).
 //! 4. Its events are split by project and sent to the model in chunks whose
 //!    size does not depend on how much is already stored.
 //! 5. What the model returns is merged with what exists (§3.4) and appended
