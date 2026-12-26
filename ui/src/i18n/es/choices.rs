@@ -92,29 +92,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Resting until {time}", "En pausa hasta las {time}"),
     ("24 hours", "24 horas"),
-    ("Waiting", "En espera"),
-    ("[ WAITING ]", "[ EN ESPERA ]"),
-    (
-        "{n} captured event waits for the limit of your models. It goes on at {time}, while an agent is open.|{n} captured events wait for the limit of your models. It goes on at {time}, while an agent is open.",
-        "{n} evento capturado espera por el límite de tus modelos. Sigue a las {time}, si hay un agente abierto.|{n} eventos capturados esperan por el límite de tus modelos. Sigue a las {time}, si hay un agente abierto.",
-    ),
-    (
-        "{n} captured event waits for the next round at {time}.|{n} captured events wait for the next round at {time}.",
-        "{n} evento capturado espera la próxima ronda a las {time}.|{n} eventos capturados esperan la próxima ronda a las {time}.",
-    ),
-    ("The oldest waits since {time}.", "El más antiguo espera desde las {time}."),
-    (
-        "What was asked and answered is recorded already.",
-        "Lo preguntado y respondido ya está registrado.",
-    ),
-    (
-        "{n} imported record is not in this space's language and waits for a translation. Search does not find it yet.|{n} imported records are not in this space's language and wait for a translation. Search does not find them yet.",
-        "{n} registro importado no está en el idioma de este espacio y espera una traducción. La búsqueda aún no lo encuentra.|{n} registros importados no están en el idioma de este espacio y esperan una traducción. La búsqueda aún no los encuentra.",
-    ),
-    (
-        "Ask your agent to translate the waiting imported records. It uses this command:",
-        "Pide a tu agente que traduzca los registros importados en espera. Usa este comando:",
-    ),
     ("Update", "Actualizar"),
     ("Permissions", "Permisos"),
     ("Allow after all", "Permitir de todos modos"),
@@ -168,11 +145,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "llamadas al modelo: {calls}, tokens de entrada: {input}, de salida: {output}",
     ),
-    (
-        "{n} old session waits behind live work.|{n} old sessions wait behind live work.",
-        "{n} sesión antigua espera detrás del trabajo en curso.|{n} sesiones antiguas esperan detrás del trabajo en curso.",
-    ),
-    ("To stop:", "Para detenerlo:"),
     (
         "Old transcripts of these sessions will not be imported again.",
         "Las transcripciones antiguas de estas sesiones no se volverán a importar.",
@@ -328,4 +300,38 @@ pub const TABLE: &[(&str, &str)] = &[
         "These were recorded without asking you. Say whether they stay",
         "Se registraron sin preguntarte. Di si se quedan",
     ),
+    ("Waiting, as planned", "En espera, según lo previsto"),
+    ("Nothing is broken and nothing is lost", "Nada está roto y nada se ha perdido"),
+    (
+        "new event, until {time}|new events, until {time}",
+        "evento nuevo, hasta las {time}|eventos nuevos, hasta las {time}",
+    ),
+    (
+        "The model rests until then, by your own limit",
+        "El modelo descansa hasta entonces, por tu propio límite",
+    ),
+    ("The next round of writing starts then", "Entonces empieza la siguiente ronda de escritura"),
+    (
+        "old session from the import|old sessions from the import",
+        "sesión antigua de la importación|sesiones antiguas de la importación",
+    ),
+    (
+        "They are read after live work, a part at a time. To stop it:",
+        "Se leen después del trabajo en curso, una parte cada vez. Para detenerlo:",
+    ),
+    (
+        "imported record in another language|imported records in another language",
+        "registro importado en otro idioma|registros importados en otro idioma",
+    ),
+    (
+        "Search does not find them yet. Ask your agent to translate them with",
+        "La búsqueda aún no los encuentra. Pide a tu agente que los traduzca con",
+    ),
+    (
+        "{n} permission waits for your answer|{n} permissions wait for your answer",
+        "{n} permiso espera tu respuesta|{n} permisos esperan tu respuesta",
+    ),
+    (", and {n} more|, and {n} more", " y {n} más"),
+    ("Not in force until you allow it", "Sin vigencia hasta que lo permitas"),
+    ("Answer", "Responder"),
 ];

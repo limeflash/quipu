@@ -89,29 +89,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Resting until {time}", "تا {time} در استراحت"),
     ("24 hours", "۲۴ ساعت"),
-    ("Waiting", "در انتظار"),
-    ("[ WAITING ]", "[ در انتظار ]"),
-    (
-        "{n} captured event waits for the limit of your models. It goes on at {time}, while an agent is open.|{n} captured events wait for the limit of your models. It goes on at {time}, while an agent is open.",
-        "{n} رویداد ثبت‌شده منتظر سقف مدل‌های شماست. اگر عاملی باز باشد، در {time} ادامه می‌یابد.",
-    ),
-    (
-        "{n} captured event waits for the next round at {time}.|{n} captured events wait for the next round at {time}.",
-        "{n} رویداد ثبت‌شده منتظر دور بعدی در {time} است.",
-    ),
-    ("The oldest waits since {time}.", "قدیمی‌ترین از {time} منتظر است."),
-    (
-        "What was asked and answered is recorded already.",
-        "پرسش‌ها و پاسخ‌ها همین حالا ثبت شده‌اند.",
-    ),
-    (
-        "{n} imported record is not in this space's language and waits for a translation. Search does not find it yet.|{n} imported records are not in this space's language and wait for a translation. Search does not find them yet.",
-        "{n} رکورد واردشده به زبان این فضا نیست و منتظر ترجمه است. جستجو هنوز آن را نمی‌یابد.",
-    ),
-    (
-        "Ask your agent to translate the waiting imported records. It uses this command:",
-        "از عامل خود بخواهید رکوردهای واردشدهٔ منتظر را ترجمه کند. از این فرمان استفاده می‌کند:",
-    ),
     ("Update", "به‌روزرسانی"),
     ("Permissions", "مجوزها"),
     ("Allow after all", "باز هم اجازه بده"),
@@ -165,11 +142,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "فراخوانی مدل: {calls}، توکن ورودی: {input}، خروجی: {output}",
     ),
-    (
-        "{n} old session waits behind live work.|{n} old sessions wait behind live work.",
-        "{n} نشست قدیمی پشت کار جاری منتظر است.",
-    ),
-    ("To stop:", "برای توقف:"),
     (
         "Old transcripts of these sessions will not be imported again.",
         "رونوشت‌های قدیمی این نشست‌ها دیگر درون‌برد نمی‌شوند.",
@@ -316,4 +288,32 @@ pub const TABLE: &[(&str, &str)] = &[
         "These were recorded without asking you. Say whether they stay",
         "این‌ها بدون پرسیدن از شما ثبت شده‌اند. بگویید بمانند یا نه",
     ),
+    ("Waiting, as planned", "در انتظار، طبق برنامه"),
+    ("Nothing is broken and nothing is lost", "چیزی خراب نشده و چیزی از دست نرفته"),
+    ("new event, until {time}|new events, until {time}", "رویداد تازه، تا {time}"),
+    (
+        "The model rests until then, by your own limit",
+        "مدل تا آن زمان، بنا بر حدی که خودتان گذاشته‌اید، استراحت می‌کند",
+    ),
+    ("The next round of writing starts then", "دور بعدی نوشتن آن زمان آغاز می‌شود"),
+    ("old session from the import|old sessions from the import", "نشست قدیمی از درون‌ریزی"),
+    (
+        "They are read after live work, a part at a time. To stop it:",
+        "پس از کار جاری، هر بار یک بخش خوانده می‌شوند. برای توقف:",
+    ),
+    (
+        "imported record in another language|imported records in another language",
+        "رکورد درون‌ریزی‌شده به زبانی دیگر",
+    ),
+    (
+        "Search does not find them yet. Ask your agent to translate them with",
+        "جستجو هنوز آن‌ها را پیدا نمی‌کند. از عامل بخواهید با این فرمان ترجمه‌شان کند",
+    ),
+    (
+        "{n} permission waits for your answer|{n} permissions wait for your answer",
+        "{n} اجازه منتظر پاسخ شماست",
+    ),
+    (", and {n} more|, and {n} more", "، و {n} مورد دیگر"),
+    ("Not in force until you allow it", "تا اجازه ندهید برقرار نمی‌شود"),
+    ("Answer", "پاسخ دادن"),
 ];

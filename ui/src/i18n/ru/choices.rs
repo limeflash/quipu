@@ -92,26 +92,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Resting until {time}", "Отдыхает до {time}"),
     ("24 hours", "24 часа"),
-    ("Waiting", "Ожидание"),
-    ("[ WAITING ]", "[ ОЖИДАЕТ ]"),
-    (
-        "{n} captured event waits for the limit of your models. It goes on at {time}, while an agent is open.|{n} captured events wait for the limit of your models. It goes on at {time}, while an agent is open.",
-        "{n} событие ждёт из-за лимита ваших моделей. Работа продолжится в {time}, если открыт агент.|{n} события ждут из-за лимита ваших моделей. Работа продолжится в {time}, если открыт агент.|{n} событий ждут из-за лимита ваших моделей. Работа продолжится в {time}, если открыт агент.",
-    ),
-    (
-        "{n} captured event waits for the next round at {time}.|{n} captured events wait for the next round at {time}.",
-        "{n} событие ждёт следующего прохода в {time}.|{n} события ждут следующего прохода в {time}.|{n} событий ждут следующего прохода в {time}.",
-    ),
-    ("The oldest waits since {time}.", "Самое старое ждёт с {time}."),
-    ("What was asked and answered is recorded already.", "Вопросы и ответы уже записаны."),
-    (
-        "{n} imported record is not in this space's language and waits for a translation. Search does not find it yet.|{n} imported records are not in this space's language and wait for a translation. Search does not find them yet.",
-        "{n} перенесённая запись не на языке этого пространства и ждёт перевода. Поиск её пока не находит.|{n} перенесённые записи не на языке этого пространства и ждут перевода. Поиск их пока не находит.|{n} перенесённых записей не на языке этого пространства и ждут перевода. Поиск их пока не находит.",
-    ),
-    (
-        "Ask your agent to translate the waiting imported records. It uses this command:",
-        "Попросите агента перевести ожидающие перенесённые записи. Он использует эту команду:",
-    ),
     ("Update", "Обновить"),
     ("Permissions", "Разрешения"),
     ("Allow after all", "Всё-таки разрешить"),
@@ -168,11 +148,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "вызовов модели: {calls}, токенов на входе: {input}, на выходе: {output}",
     ),
-    (
-        "{n} old session waits behind live work.|{n} old sessions wait behind live work.",
-        "{n} старая сессия ждёт, пока идёт текущая работа.|{n} старые сессии ждут, пока идёт текущая работа.|{n} старых сессий ждут, пока идёт текущая работа.",
-    ),
-    ("To stop:", "Чтобы остановить:"),
     (
         "Old transcripts of these sessions will not be imported again.",
         "Старые журналы этих сессий больше не будут импортированы.",
@@ -319,4 +294,35 @@ pub const TABLE: &[(&str, &str)] = &[
         "These were recorded without asking you. Say whether they stay",
         "Записано без вашего согласия. Решите, оставить или нет",
     ),
+    ("Waiting, as planned", "Ждёт, всё по плану"),
+    ("Nothing is broken and nothing is lost", "Ничего не сломано и не потеряно"),
+    (
+        "new event, until {time}|new events, until {time}",
+        "новое событие, до {time}|новых события, до {time}|новых событий, до {time}",
+    ),
+    ("The model rests until then, by your own limit", "Модель до этого отдыхает по вашему пределу"),
+    ("The next round of writing starts then", "Тогда начнётся следующий круг записи"),
+    (
+        "old session from the import|old sessions from the import",
+        "старая сессия из импорта|старые сессии из импорта|старых сессий из импорта",
+    ),
+    (
+        "They are read after live work, a part at a time. To stop it:",
+        "Читаются после текущей работы, по одной части за раз. Чтобы остановить:",
+    ),
+    (
+        "imported record in another language|imported records in another language",
+        "импортированная запись на другом языке|импортированные записи на другом языке|импортированных записей на другом языке",
+    ),
+    (
+        "Search does not find them yet. Ask your agent to translate them with",
+        "Поиск их пока не находит. Попросите агента перевести их командой",
+    ),
+    (
+        "{n} permission waits for your answer|{n} permissions wait for your answer",
+        "{n} разрешение ждёт вашего ответа|{n} разрешения ждут вашего ответа|{n} разрешений ждут вашего ответа",
+    ),
+    (", and {n} more|, and {n} more", " и ещё {n}|, и ещё {n}|, и ещё {n}"),
+    ("Not in force until you allow it", "Не действует, пока вы не разрешите"),
+    ("Answer", "Ответить"),
 ];

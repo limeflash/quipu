@@ -74,26 +74,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Resting until {time}", "{time}まで休止"),
     ("24 hours", "24時間"),
-    ("Waiting", "待機中"),
-    ("[ WAITING ]", "[ 待機中 ]"),
-    (
-        "{n} captured event waits for the limit of your models. It goes on at {time}, while an agent is open.|{n} captured events wait for the limit of your models. It goes on at {time}, while an agent is open.",
-        "キャプチャした{n}件のイベントがモデルの上限で待機しています。エージェントが開いていれば{time}に再開します。",
-    ),
-    (
-        "{n} captured event waits for the next round at {time}.|{n} captured events wait for the next round at {time}.",
-        "キャプチャした{n}件のイベントが{time}の次の回を待っています。",
-    ),
-    ("The oldest waits since {time}.", "最も古いものは{time}から待っています。"),
-    ("What was asked and answered is recorded already.", "質問と回答はすでに記録されています。"),
-    (
-        "{n} imported record is not in this space's language and waits for a translation. Search does not find it yet.|{n} imported records are not in this space's language and wait for a translation. Search does not find them yet.",
-        "取り込んだ{n}件の記録がこのスペースの言語ではなく、翻訳を待っています。まだ検索では見つかりません。",
-    ),
-    (
-        "Ask your agent to translate the waiting imported records. It uses this command:",
-        "待機中の取り込み記録を翻訳するようエージェントに頼んでください。使うコマンドは次のとおりです:",
-    ),
     ("Update", "更新"),
     ("Permissions", "許可"),
     ("Allow after all", "やはり許可"),
@@ -144,11 +124,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "モデル呼び出し: {calls}、入力トークン: {input}、出力: {output}",
     ),
-    (
-        "{n} old session waits behind live work.|{n} old sessions wait behind live work.",
-        "古いセッション {n} 件が、進行中の作業の後で待っています。",
-    ),
-    ("To stop:", "止めるには:"),
     (
         "Old transcripts of these sessions will not be imported again.",
         "これらのセッションの古い記録は、再びインポートされません。",
@@ -277,4 +252,23 @@ pub const TABLE: &[(&str, &str)] = &[
         "These were recorded without asking you. Say whether they stay",
         "確認なしに記録されたものです。残すかどうか決めてください",
     ),
+    ("Waiting, as planned", "予定どおり待機中"),
+    ("Nothing is broken and nothing is lost", "何も壊れておらず、失われてもいません"),
+    ("new event, until {time}|new events, until {time}", "件の新しいイベント、{time}まで"),
+    ("The model rests until then, by your own limit", "それまでモデルは、あなたが決めた上限により休みます"),
+    ("The next round of writing starts then", "次の書き込みがその時に始まります"),
+    ("old session from the import|old sessions from the import", "件のインポートされた古いセッション"),
+    ("They are read after live work, a part at a time. To stop it:", "現在の作業のあとに、一部分ずつ読みます。止めるには："),
+    ("imported record in another language|imported records in another language", "件の別の言語のインポート記録"),
+    (
+        "Search does not find them yet. Ask your agent to translate them with",
+        "まだ検索では見つかりません。このコマンドで翻訳するようエージェントに頼んでください",
+    ),
+    (
+        "{n} permission waits for your answer|{n} permissions wait for your answer",
+        "{n}件の許可が回答を待っています",
+    ),
+    (", and {n} more|, and {n} more", "、ほか{n}件"),
+    ("Not in force until you allow it", "許可するまでは無効です"),
+    ("Answer", "回答する"),
 ];

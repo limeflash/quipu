@@ -184,6 +184,8 @@ input[type=range]::-moz-range-thumb{width:10px;height:10px;border:0;border-radiu
 .q-tick{display:flex;align-items:flex-start;gap:10px}.q-box{flex:none;width:18px;height:18px;margin-top:1px;border-radius:5px;border:1.5px solid #5C5D63;display:grid;place-items:center;color:transparent;transition:background .15s cubic-bezier(.2,.7,.2,1),border-color .15s cubic-bezier(.2,.7,.2,1)}
 .q-tick:hover .q-box{border-color:#9A9BA1}.q-tick[aria-checked=true] .q-box{background:#F2F2F3;border-color:#F2F2F3;color:#0E0F11}
 @container (max-width:640px){.q .btn{min-height:40px}}
+/* A command with a button that copies it. */
+.q-cmd{display:flex;align-items:center;gap:8px;min-height:40px;min-width:0;padding:3px 4px 3px 12px;border-radius:10px;background:#0E0F11;border:1px solid #232428;font:12px/18px 'Geist Mono',ui-monospace,Menlo,monospace;text-align:left}.q-cmd>span{flex:1;min-width:0;padding:4px 0}.q-cmd i{display:inline-block;max-width:100%;font-style:normal;overflow-wrap:anywhere}.q-cmd .icn{flex:none;width:32px;height:32px}.q-cmd .q-ok,.q-cmd .q-ok:hover{color:#3DDC6E}
 /* A slider with the values it passes and a number field (slider.rs). The
    input is wider than its track by the thumb, so that the middle of the thumb
    lies on the value. */
@@ -260,6 +262,13 @@ input[type=range]::-moz-range-thumb{width:10px;height:10px;border:0;border-radiu
 .pm .pm-ref ul{margin-top:8px}.pm-ref li{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 16px;padding:10px 0;border-top:1px solid #232428}.pm-ref li:last-child{padding-bottom:0}.pm-ref .pm-rt{color:#C9CACE;font-weight:400}
 @container (max-width:640px){.pm .pm-dl{grid-template-columns:minmax(0,1fr)}.pm-act{flex-direction:column;align-items:stretch}.pm-yes{flex-direction:column;align-items:stretch;gap:12px;padding-top:12px;border-top:1px solid #232428}.pm-rw{width:auto}.pm-rb{flex-wrap:wrap;gap:0 10px;padding:12px 4px;padding-inline-start:16px}.pm-rb .pm-rw{order:4;width:100%;padding-inline-start:18px}.pm-ref .pm-rt{flex:1 1 100%}}
 @media (max-width:760px){.pm{padding:16px}}
+/* What waits, on the overview (waiting.rs). */
+.ov-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.ov-tall{grid-row:span 3}
+.ov-ask{display:flex;align-items:center;gap:12px;padding:14px 20px;background:rgba(245,197,24,.07);border-color:rgba(245,197,24,.28)}.ov-ask>.q-sq{align-self:flex-start;margin-top:6px}.ov-ask>div{flex:1;min-width:0;overflow-wrap:anywhere}.ov-ask b{font-weight:500}
+.ov-cap{padding:16px 20px;display:flex;flex-direction:column;gap:4px}.ov-b{font-size:18px;line-height:26px;font-weight:600}
+.q .ov-w{margin-top:8px}.ov-w li{display:flex;gap:12px;padding:12px 0;border-top:1px solid #232428}.ov-w li:last-child{padding-bottom:0}.ov-w li>div{flex:1;min-width:0}.ov-n{flex:none;min-width:40px;font-size:16px;line-height:20px;font-weight:500;color:#9A9BA1;font-variant-numeric:tabular-nums}
+.ov-w p+p{font-size:12px;text-wrap:pretty}.ov-w .q-cmd{margin-top:8px}
+@media (max-width:760px){.ov-grid{grid-template-columns:minmax(0,1fr)}.ov-tall{grid-row:auto}.ov-ask{flex-wrap:wrap;padding:14px 16px}.ov-ask .btn{width:100%}.ov-cap{padding:16px}}
 @media (max-width:760px){.edit-form{padding-left:14px!important}}
 .calls-table{overflow-x:auto}.calls-table>div{min-width:632px}
 /* Agents used the memory: a column of bricks for each day. */

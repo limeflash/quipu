@@ -89,26 +89,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Resting until {time}", "{time} saatine kadar dinleniyor"),
     ("24 hours", "24 saat"),
-    ("Waiting", "Bekleyenler"),
-    ("[ WAITING ]", "[ BEKLEYENLER ]"),
-    (
-        "{n} captured event waits for the limit of your models. It goes on at {time}, while an agent is open.|{n} captured events wait for the limit of your models. It goes on at {time}, while an agent is open.",
-        "{n} yakalanan olay modellerinizin sınırını bekliyor. Bir ajan açıksa {time} saatinde sürer.",
-    ),
-    (
-        "{n} captured event waits for the next round at {time}.|{n} captured events wait for the next round at {time}.",
-        "{n} yakalanan olay {time} saatindeki sonraki turu bekliyor.",
-    ),
-    ("The oldest waits since {time}.", "En eskisi {time} saatinden beri bekliyor."),
-    ("What was asked and answered is recorded already.", "Sorulan ve yanıtlanan zaten kaydedildi."),
-    (
-        "{n} imported record is not in this space's language and waits for a translation. Search does not find it yet.|{n} imported records are not in this space's language and wait for a translation. Search does not find them yet.",
-        "{n} içe aktarılan kayıt bu alanın dilinde değil ve çeviri bekliyor. Arama henüz bulmuyor.",
-    ),
-    (
-        "Ask your agent to translate the waiting imported records. It uses this command:",
-        "Ajanınızdan bekleyen içe aktarılmış kayıtları çevirmesini isteyin. Şu komutu kullanır:",
-    ),
     ("Update", "Güncelle"),
     ("Permissions", "İzinler"),
     ("Allow after all", "Yine de izin ver"),
@@ -162,11 +142,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "model çağrısı: {calls}, giren token: {input}, çıkan: {output}",
     ),
-    (
-        "{n} old session waits behind live work.|{n} old sessions wait behind live work.",
-        "{n} eski oturum, süren işin arkasında bekliyor.",
-    ),
-    ("To stop:", "Durdurmak için:"),
     (
         "Old transcripts of these sessions will not be imported again.",
         "Bu oturumların eski dökümleri bir daha içe aktarılmaz.",
@@ -313,4 +288,32 @@ pub const TABLE: &[(&str, &str)] = &[
         "These were recorded without asking you. Say whether they stay",
         "Bunlar size sorulmadan kaydedildi. Kalıp kalmayacağını söyleyin",
     ),
+    ("Waiting, as planned", "Bekliyor, planlandığı gibi"),
+    ("Nothing is broken and nothing is lost", "Bozulan da kaybolan da yok"),
+    ("new event, until {time}|new events, until {time}", "yeni olay, {time} saatine kadar"),
+    (
+        "The model rests until then, by your own limit",
+        "Model o zamana kadar sizin koyduğunuz sınır gereği dinleniyor",
+    ),
+    ("The next round of writing starts then", "Bir sonraki yazma turu o zaman başlar"),
+    ("old session from the import|old sessions from the import", "içe aktarılan eski oturum"),
+    (
+        "They are read after live work, a part at a time. To stop it:",
+        "Güncel işten sonra, her seferinde bir parça okunur. Durdurmak için:",
+    ),
+    (
+        "imported record in another language|imported records in another language",
+        "başka dilde içe aktarılmış kayıt",
+    ),
+    (
+        "Search does not find them yet. Ask your agent to translate them with",
+        "Arama bunları henüz bulamıyor. Ajanınızdan şu komutla çevirmesini isteyin",
+    ),
+    (
+        "{n} permission waits for your answer|{n} permissions wait for your answer",
+        "{n} izin yanıtınızı bekliyor",
+    ),
+    (", and {n} more|, and {n} more", " ve {n} tane daha"),
+    ("Not in force until you allow it", "Siz izin verene kadar yürürlükte değil"),
+    ("Answer", "Yanıtla"),
 ];

@@ -74,26 +74,6 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Resting until {time}", "{time}까지 쉬는 중"),
     ("24 hours", "24시간"),
-    ("Waiting", "대기 중"),
-    ("[ WAITING ]", "[ 대기 중 ]"),
-    (
-        "{n} captured event waits for the limit of your models. It goes on at {time}, while an agent is open.|{n} captured events wait for the limit of your models. It goes on at {time}, while an agent is open.",
-        "모델 한도 때문에 이벤트 {n}개가 기다리고 있어요. 에이전트가 열려 있으면 {time}에 이어서 해요.",
-    ),
-    (
-        "{n} captured event waits for the next round at {time}.|{n} captured events wait for the next round at {time}.",
-        "이벤트 {n}개가 {time}의 다음 차례를 기다리고 있어요.",
-    ),
-    ("The oldest waits since {time}.", "가장 오래된 것은 {time}부터 기다리고 있어요."),
-    ("What was asked and answered is recorded already.", "묻고 답한 내용은 이미 기록됐어요."),
-    (
-        "{n} imported record is not in this space's language and waits for a translation. Search does not find it yet.|{n} imported records are not in this space's language and wait for a translation. Search does not find them yet.",
-        "가져온 기록 {n}개가 이 공간의 언어가 아니라서 번역을 기다리고 있어요. 아직 검색되지 않아요.",
-    ),
-    (
-        "Ask your agent to translate the waiting imported records. It uses this command:",
-        "에이전트에게 기다리는 가져온 기록을 번역해 달라고 하세요. 이 명령을 써요:",
-    ),
     ("Update", "업데이트"),
     ("Permissions", "권한"),
     ("Allow after all", "그래도 허용"),
@@ -144,11 +124,6 @@ pub const TABLE: &[(&str, &str)] = &[
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "모델 호출: {calls}, 입력 토큰: {input}, 출력: {output}",
     ),
-    (
-        "{n} old session waits behind live work.|{n} old sessions wait behind live work.",
-        "이전 세션 {n}개가 현재 작업 뒤에서 기다려요.",
-    ),
-    ("To stop:", "멈추려면:"),
     (
         "Old transcripts of these sessions will not be imported again.",
         "이 세션들의 옛 대화 기록은 다시 가져오지 않아요.",
@@ -274,4 +249,26 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     ("Nothing in it is in force", "그 내용은 효력이 없습니다"),
     ("These were recorded without asking you. Say whether they stay", "묻지 않고 기록된 것입니다. 남길지 정하세요"),
+    ("Waiting, as planned", "계획대로 기다리는 중"),
+    ("Nothing is broken and nothing is lost", "고장 난 것도 잃은 것도 없습니다"),
+    ("new event, until {time}|new events, until {time}", "개의 새 이벤트, {time}까지"),
+    ("The model rests until then, by your own limit", "그때까지 모델은 직접 정한 한도에 따라 쉽니다"),
+    ("The next round of writing starts then", "그때 다음 기록 작업이 시작됩니다"),
+    ("old session from the import|old sessions from the import", "개의 가져온 옛 세션"),
+    ("They are read after live work, a part at a time. To stop it:", "현재 작업 뒤에 한 부분씩 읽습니다. 멈추려면:"),
+    (
+        "imported record in another language|imported records in another language",
+        "개의 다른 언어로 된 가져온 기록",
+    ),
+    (
+        "Search does not find them yet. Ask your agent to translate them with",
+        "아직 검색되지 않습니다. 에이전트에게 이 명령으로 번역해 달라고 하세요",
+    ),
+    (
+        "{n} permission waits for your answer|{n} permissions wait for your answer",
+        "허가 {n}개가 답을 기다립니다",
+    ),
+    (", and {n} more|, and {n} more", " 외 {n}개"),
+    ("Not in force until you allow it", "허용하기 전에는 효력이 없습니다"),
+    ("Answer", "답하기"),
 ];
