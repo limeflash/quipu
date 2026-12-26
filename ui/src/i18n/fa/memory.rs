@@ -229,4 +229,57 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "سنجاق‌شده. ترتیب هرچه باشد رنگش روی نقشه می‌ماند",
     ),
+    // Overview: agents using the memory, a column of bricks for each day
+    (
+        "Agents used the memory",
+        "عامل‌ها از حافظه استفاده کردند",
+    ),
+    (
+        "[ USED BY AGENTS · LAST 7 DAYS ]",
+        "[ استفادهٔ عامل‌ها · ۷ روز گذشته ]",
+    ),
+    (
+        "search that found something led to the agent opening a record|searches that found something led to the agent opening a record",
+        "جست‌وجوی نتیجه‌دار: عامل رکوردی را باز کرد",
+    ),
+    (
+        "search today led to the agent opening a record|searches today led to the agent opening a record",
+        "جست‌وجوی امروز: عامل رکوردی را باز کرد",
+    ),
+    (
+        "search on {day} led to the agent opening a record|searches on {day} led to the agent opening a record",
+        "جست‌وجوی {day}: عامل رکوردی را باز کرد",
+    ),
+    (
+        "{day} · {found} found, {opened} opened",
+        "{day} · {found} یافته، {opened} بازشده",
+    ),
+    (
+        "opened by the agent",
+        "عامل باز کرد",
+    ),
+    (
+        "found, not opened",
+        "یافته شد، باز نشد",
+    ),
+    (
+        "One brick is {n} searches",
+        "هر آجر {n} جست‌وجو است",
+    ),
+    (
+        "Agents were reminded to search {n} time|Agents were reminded to search {n} times",
+        "{n} بار به عامل‌ها یادآوری شد که جست‌وجو کنند",
+    ),
+    (
+        "No agent has searched the memory this week",
+        "این هفته هیچ عاملی در حافظه جست‌وجو نکرده است",
+    ),
+    (
+        "Agents were reminded {n} time. A search shows here once it finds something|Agents were reminded {n} times. A search shows here once it finds something",
+        "{n} بار به عامل‌ها یادآوری شد. جست‌وجو وقتی چیزی بیابد اینجا دیده می‌شود",
+    ),
+    (
+        "Searches are counted once agents start asking the memory",
+        "وقتی عامل‌ها از حافظه بپرسند، جست‌وجوها شمرده می‌شوند",
+    ),
 ];

@@ -229,4 +229,57 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "Sabitlendi. Sıra ne olursa olsun haritada rengini korur",
     ),
+    // Overview: agents using the memory, a column of bricks for each day
+    (
+        "Agents used the memory",
+        "Ajanlar belleği kullandı",
+    ),
+    (
+        "[ USED BY AGENTS · LAST 7 DAYS ]",
+        "[ AJANLARIN KULLANIMI · SON 7 GÜN ]",
+    ),
+    (
+        "search that found something led to the agent opening a record|searches that found something led to the agent opening a record",
+        "sonuç veren aramada ajan bir kayıt açtı",
+    ),
+    (
+        "search today led to the agent opening a record|searches today led to the agent opening a record",
+        "bugünkü aramada ajan bir kayıt açtı",
+    ),
+    (
+        "search on {day} led to the agent opening a record|searches on {day} led to the agent opening a record",
+        "{day} günündeki aramada ajan bir kayıt açtı",
+    ),
+    (
+        "{day} · {found} found, {opened} opened",
+        "{day} · {found} bulundu, {opened} açıldı",
+    ),
+    (
+        "opened by the agent",
+        "ajan açtı",
+    ),
+    (
+        "found, not opened",
+        "bulundu, açılmadı",
+    ),
+    (
+        "One brick is {n} searches",
+        "Bir tuğla {n} arama",
+    ),
+    (
+        "Agents were reminded to search {n} time|Agents were reminded to search {n} times",
+        "Ajanlara arama yapmaları {n} kez hatırlatıldı",
+    ),
+    (
+        "No agent has searched the memory this week",
+        "Bu hafta hiçbir ajan bellekte arama yapmadı",
+    ),
+    (
+        "Agents were reminded {n} time. A search shows here once it finds something|Agents were reminded {n} times. A search shows here once it finds something",
+        "Ajanlara {n} kez hatırlatıldı. Bir arama sonuç bulunca burada görünür",
+    ),
+    (
+        "Searches are counted once agents start asking the memory",
+        "Ajanlar belleğe sormaya başlayınca aramalar sayılır",
+    ),
 ];

@@ -267,4 +267,57 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "已固定。无论顺序如何，它在地图上都保留颜色",
     ),
+    // Overview: agents using the memory, a column of bricks for each day
+    (
+        "Agents used the memory",
+        "智能体使用了记忆",
+    ),
+    (
+        "[ USED BY AGENTS · LAST 7 DAYS ]",
+        "[ 智能体使用情况 · 最近 7 天 ]",
+    ),
+    (
+        "search that found something led to the agent opening a record|searches that found something led to the agent opening a record",
+        "次有结果的搜索后，智能体打开了记录",
+    ),
+    (
+        "search today led to the agent opening a record|searches today led to the agent opening a record",
+        "次今天的搜索后，智能体打开了记录",
+    ),
+    (
+        "search on {day} led to the agent opening a record|searches on {day} led to the agent opening a record",
+        "次{day}的搜索后，智能体打开了记录",
+    ),
+    (
+        "{day} · {found} found, {opened} opened",
+        "{day} · 找到 {found}，打开 {opened}",
+    ),
+    (
+        "opened by the agent",
+        "智能体已打开",
+    ),
+    (
+        "found, not opened",
+        "找到但未打开",
+    ),
+    (
+        "One brick is {n} searches",
+        "一块代表 {n} 次搜索",
+    ),
+    (
+        "Agents were reminded to search {n} time|Agents were reminded to search {n} times",
+        "已提醒智能体搜索 {n} 次",
+    ),
+    (
+        "No agent has searched the memory this week",
+        "本周没有智能体搜索过记忆",
+    ),
+    (
+        "Agents were reminded {n} time. A search shows here once it finds something|Agents were reminded {n} times. A search shows here once it finds something",
+        "已提醒智能体 {n} 次。搜索找到内容后会显示在这里",
+    ),
+    (
+        "Searches are counted once agents start asking the memory",
+        "智能体开始查询记忆后，才会统计搜索次数",
+    ),
 ];

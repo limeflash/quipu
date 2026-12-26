@@ -272,15 +272,8 @@ pub const TABLE: &[(&str, &str)] = &[
     // Overview: agents using the memory
     ("Agents used the memory", "Агенты пользовались памятью"),
     ("[ USED BY AGENTS · LAST 7 DAYS ]", "[ ИСПОЛЬЗУЕТСЯ АГЕНТАМИ · 7 ДНЕЙ ]"),
-    ("opened", "открыто"),
     ("found, not opened", "найдено, не открыто"),
-    ("{opened} of {found}", "{opened} из {found}"),
-    (
-        "search that found something led to the agent opening a record|searches that found something led to the agent opening a record",
-        "поиск, который что-то нашёл, привёл к открытию записи|поиска, которые что-то нашли, привели к открытию записи|поисков, которые что-то нашли, привели к открытию записи",
-    ),
     ("{day} · {found} found, {opened} opened", "{day} · найдено {found}, открыто {opened}"),
-    ("Reminders to search, sent at session start", "Напоминаний поискать, отправленных в начале сессии"),
     ("No agent has searched the memory this week", "За неделю ни один агент не искал в памяти"),
     (
         "Agents were reminded {n} time. A search shows here once it finds something|Agents were reminded {n} times. A search shows here once it finds something",
@@ -309,5 +302,30 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "Left out of the session-start block because it ended on {day}. It stays here for history",
         "Не попадает в блок начала сессии: истекло {day}. Остаётся здесь для истории",
+    ),
+    // Overview: agents using the memory, a column of bricks for each day
+    (
+        "search that found something led to the agent opening a record|searches that found something led to the agent opening a record",
+        "поиска с результатом: агент открыл запись|поисков с результатом: агент открыл запись|поисков с результатом: агент открыл запись",
+    ),
+    (
+        "search today led to the agent opening a record|searches today led to the agent opening a record",
+        "поиска за сегодня: агент открыл запись|поисков за сегодня: агент открыл запись|поисков за сегодня: агент открыл запись",
+    ),
+    (
+        "search on {day} led to the agent opening a record|searches on {day} led to the agent opening a record",
+        "поиска за {day}: агент открыл запись|поисков за {day}: агент открыл запись|поисков за {day}: агент открыл запись",
+    ),
+    (
+        "opened by the agent",
+        "агент открыл",
+    ),
+    (
+        "One brick is {n} searches",
+        "Один кирпичик — {n} поисков",
+    ),
+    (
+        "Agents were reminded to search {n} time|Agents were reminded to search {n} times",
+        "Агентам напомнили поискать {n} раз|Агентам напомнили поискать {n} раза|Агентам напомнили поискать {n} раз",
     ),
 ];
