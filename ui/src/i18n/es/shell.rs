@@ -103,12 +103,7 @@ pub const TABLE: &[(&str, &str)] = &[
         "Las sesiones se capturan, pero no se convierten en registros",
     ),
     (" · tried again at {time}", " · reintento a las {time}"),
-    ("[ LAST 24 HOURS ]", "[ ÚLTIMAS 24 HORAS ]"),
     ("{n} record|{n} records", "{n} registro|{n} registros"),
-    (
-        "from {calls} calls, {input} tokens in, {output} out",
-        "de {calls} llamadas, {input} tokens de entrada, {output} de salida",
-    ),
     ("{n} failed round|{n} failed rounds", "{n} ronda fallida|{n} rondas fallidas"),
     (
         "second opinion: {judged} judged, {doubted} doubted",

@@ -156,7 +156,7 @@ impl Server {
         // Records written in each of the last 24 hours, the newest last.
         let now_ms = time::now_ms();
         let mut hours = [0usize; 24];
-        for entry in Self::live(&self.index()?)? {
+        for entry in self.index()?.ask(|index| Self::live(index))? {
             let ago = now_ms.saturating_sub(entry.meta.hlc) / 3_600_000;
             if ago < 24 {
                 hours[23 - ago as usize] += 1;

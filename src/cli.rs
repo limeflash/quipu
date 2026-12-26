@@ -17,10 +17,13 @@ pub(crate) struct Args {
 const SWITCHES: &[&str] = &[
     "yes",
     "force",
+    "own",
     "reproject",
     "strict",
     "dry-run",
     "quiet",
+    "paced",
+    "cancel",
     "json",
     "retry-parked",
     "no-open",
@@ -178,6 +181,7 @@ pub fn search(args: &[String]) -> i32 {
     let _ = store.maintain();
     let project = args.get("project").map(str::to_lowercase);
     let query = Query {
+        without: None,
         text: &text,
         project: project.as_deref(),
         kind: args.get("kind"),
@@ -189,7 +193,11 @@ pub fn search(args: &[String]) -> i32 {
         },
         now_ms: time::now_ms(),
     };
-    let hits = match store.ask(|store| store.search(&query)) {
+    let allowed = match crate::allowed::Allowed::here(&dir) {
+        Ok(allowed) => allowed,
+        Err(why) => return fail(&why),
+    };
+    let hits = match store.ask(|store| allowed.search(store, &query)) {
         Ok(hits) => hits,
         Err(e) => return fail(&format!("cannot search: {e}")),
     };
@@ -276,9 +284,13 @@ pub fn get(args: &[String]) -> i32 {
     };
     // Housekeeping is best effort: the index is correct without it.
     let _ = store.maintain();
-    let r = match store.ask(|store| store.by_prefix(wanted)) {
+    let allowed = match crate::allowed::Allowed::here(&dir) {
+        Ok(allowed) => allowed,
+        Err(why) => return fail(&why),
+    };
+    let r = match store.ask(|store| allowed.by_prefix(store, wanted)) {
         Ok(Some(r)) => r,
-        Ok(None) => return fail(&format!("no single record matches {wanted:?}")),
+        Ok(None) => return no_record(wanted),
         Err(e) => return fail(&format!("cannot read the record: {e}")),
     };
     if args.has("json") {
@@ -372,17 +384,18 @@ pub fn drain(args: &[String]) -> i32 {
         Err(code) => return code,
     };
     if args.has("retry-parked") {
-        match crate::drain::unpark(&dir) {
+        match crate::drain::waiting::unpark(&dir) {
             Ok(count) => println!("{count} parked session(s) put back in the queue"),
             Err(e) => return fail(&format!("cannot read the parked sessions: {e}")),
         }
     }
     let health = health_of(&dir);
     let chain = &health.chain;
-    let opts = match health.options(&dir, args.has("dry-run"), time::now_secs()) {
+    let mut opts = match health.options(&dir, args.has("dry-run"), time::now_secs()) {
         Ok(opts) => opts,
         Err(why) => return fail(why),
     };
+    opts.pace.waits = args.has("paced");
     // A dry run writes nothing and so needs no lock.
     let outcome = if opts.dry_run {
         crate::drain::drain(&opts, chain).map(Some)
@@ -436,6 +449,10 @@ pub fn drain(args: &[String]) -> i32 {
         );
     }
     match report.no_model {
+        Some(why) if chain.rest(opts.now).is_some() => {
+            println!("the rest waits for the limit of the models: {why}");
+            0
+        }
         Some(why) => {
             eprintln!("quipu: no model could answer; the events stay queued ({why})");
             1
@@ -453,8 +470,12 @@ pub fn probe(args: &[String]) -> i32 {
         Ok(dir) => dir,
         Err(code) => return code,
     };
-    let chain = health_of(&dir).chain;
+    let health = health_of(&dir);
+    let chain = health.chain;
     if chain.is_empty() {
+        if let Some(line) = health.writer.status() {
+            return fail(&format!("nothing to probe: writer = {line}"));
+        }
         return fail(
             "no usable backend in this space's config (add lines like: backend = claude <model>)",
         );
@@ -526,14 +547,62 @@ pub fn status(args: &[String]) -> i32 {
     let health = health_of(&dir);
     let (waiting, parked, chain) = (health.waiting, health.parked, &health.chain);
     println!("capture: {waiting} event(s) waiting in the spool, {parked} session(s) parked");
+    if let Some(line) = crate::old_sessions::status(&dir) {
+        println!("{line}");
+    }
+    for line in crate::pace::Queue::of(&dir, &health, now).lines(now) {
+        println!("{line}");
+    }
+    if health.pace.minutes > 0 {
+        println!(
+            "pace: a round every {} min; the end of a session, a compaction and `quipu drain` do not wait",
+            health.pace.minutes
+        );
+    }
+    let config = space::read_config(&dir).ok();
+    if let Some(line) = config
+        .as_ref()
+        .and_then(crate::helper_commands::status_line)
+    {
+        println!("{line}");
+    }
     // Recent sessions the agents wrote but the space never got, or got in
     // part; nothing when all of them arrived whole.
     for line in crate::coverage::lines(&dir, args.get("space").unwrap_or("")) {
         println!("{line}");
     }
 
+    let roots = crate::agents::Roots {
+        home: crate::agents::user_home(),
+        use_cli: false,
+        claude_dir: None,
+    };
+    for (id, name, _) in crate::agents::AGENTS {
+        if let Some(outdated) = crate::outdated::of(id, &roots) {
+            println!(
+                "agents: {name}: {}; run `{}`",
+                outdated.says(),
+                outdated.repair(args.get("space").unwrap_or(""))
+            );
+        }
+    }
+    if let Some(line) = crate::arrival::status_line(&dir) {
+        println!("{line}");
+    }
+
     for line in closed_lines(&crate::hook::closed(&dir)) {
         println!("{line}");
+    }
+    if let Some(line) = crate::import::translate::status_line(&dir, args.get("space").unwrap_or(""))
+    {
+        println!("{line}");
+    }
+    if let Some(line) = crate::antigravity::status_line(&dir) {
+        println!("{line}");
+    }
+    match crate::erase::status(&dir) {
+        Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+        Err(e) => println!("erasing: cannot tell whether an erasure is unfinished: {e}"),
     }
     if let Some(line) = crate::telegram::status_line(&dir) {
         println!("{line}");
@@ -541,11 +610,14 @@ pub fn status(args: &[String]) -> i32 {
 
     let day = crate::drain::calls_since(&dir, &time::iso_utc(now.saturating_sub(86_400)));
     println!(
-        "compression, last 24 h: {} record(s) from {} call(s), {} input tokens ({} from cache), {} failed round(s)",
-        day.records, day.calls, day.input_tokens, day.cached_tokens, day.failed
+        "models, last 24 h: {} call(s), {} input tokens ({} from cache), {} failed round(s)",
+        day.calls, day.input_tokens, day.cached_tokens, day.failed
     );
     if let Some(line) = day.unknown_openings() {
         println!("prompts: {line}");
+    }
+    if let Some(line) = crate::drain::Calls::lost_rules(&dir, now) {
+        println!("rules: {line}");
     }
     if let Some(judge) = &health.judge {
         println!(
@@ -556,6 +628,9 @@ pub fn status(args: &[String]) -> i32 {
     if let Some(check) = &health.user_check {
         println!("records about you: also checked by {}", check.name);
     }
+    for line in permission_lines(&dir) {
+        println!("{line}");
+    }
     let (searches, followed) = crate::mcp::recall_days(&dir, now, 7)
         .iter()
         .fold((0, 0), |a, d| (a.0 + d.0, a.1 + d.1));
@@ -564,11 +639,26 @@ pub fn status(args: &[String]) -> i32 {
             "recall, last 7 days: {searches} search(es) found something, {followed} were followed by opening a record they found"
         );
     }
-    if chain.is_empty() {
+    if let Some(line) = health.writer.status() {
+        println!("writer: {line}");
+    } else if chain.is_empty() {
         println!("models: none configured — capturing, not compressing");
+    }
+    if health.writer == crate::writer::Writer::Labels
+        && let Some(line) = crate::keywords::status_line(&dir)
+    {
+        println!("{line}");
     }
     for line in chain.status(now) {
         println!("models: {line}");
+    }
+    if health.writer.needs_model() && chain.has_provider(crate::chain::local::KIND) {
+        println!("models: {}", crate::chain::local::LESS_EXACT);
+    }
+    if let Ok(config) = space::read_config(&dir)
+        && let Some(line) = config.start_chars_note()
+    {
+        println!("{line}");
     }
     match Index::open(&dir) {
         Ok(index) => {
@@ -584,6 +674,10 @@ pub fn status(args: &[String]) -> i32 {
                         .join(" ")
                 );
             }
+            match index.written_since(now.saturating_sub(86_400) * 1000) {
+                Ok(n) => println!("records, last 24 h: {n} written or changed"),
+                Err(e) => println!("records, last 24 h: cannot be read — {e}"),
+            }
             let (runs, tail) = index.shape();
             println!(
                 "store: {runs} index file(s), {tail} log segment(s) not yet indexed, {} damaged",
@@ -595,6 +689,132 @@ pub fn status(args: &[String]) -> i32 {
     i32::from(health.stuck())
 }
 
+/// What `quipu status` says of permissions. Like [`closed_lines`] it names
+/// no command: agents read this too.
+fn permission_lines(dir: &std::path::Path) -> Vec<String> {
+    use crate::permission::State;
+    let listed = match Index::open(dir).and_then(|i| crate::permission::list(dir, &i)) {
+        Ok(listed) => listed,
+        Err(e) => return vec![format!("permissions: cannot be read — {e}")],
+    };
+    let mut out = Vec::new();
+    for (state, says) in [
+        (
+            State::Waiting,
+            "wait for the owner's yes or no on the page of `quipu ui` and are NOT in force",
+        ),
+        (
+            State::InForce,
+            "are in force though the owner was never asked; the page of `quipu ui` asks",
+        ),
+    ] {
+        let count = listed.count(state);
+        if count == 0 {
+            continue;
+        }
+        out.push(format!("permissions: {count} {says}"));
+        let of_state = listed.permissions.iter().filter(|p| p.state == state);
+        out.extend(of_state.take(PERMISSIONS_SHOWN).map(|p| {
+            let (id, title) = (short_id(p.id), crate::view::inert(&p.record.title));
+            format!("permissions:   #{id} {title}")
+        }));
+        if count > PERMISSIONS_SHOWN {
+            out.push(format!(
+                "permissions:   and {} more",
+                count - PERMISSIONS_SHOWN
+            ));
+        }
+    }
+    if listed.damaged > 0 {
+        out.push(format!(
+            "permissions: {} file(s) cannot be read, in state/permissions",
+            listed.damaged
+        ));
+    }
+    out
+}
+
+/// `quipu permissions --space <name> [<id>]`: lists what agents may do
+/// without asking, or takes the owner's answer to one. Like `reopen` it asks
+/// at a terminal and takes no answer from a flag or a pipe.
+pub fn permissions(args: &[String]) -> i32 {
+    use std::io::IsTerminal;
+    let Some(args) = parse(args) else {
+        return fail("a flag is missing its value");
+    };
+    let dir = match open_space(&args) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let index = match Index::open(&dir) {
+        Ok(index) => index,
+        Err(e) => return fail(&format!("cannot read the log: {e}")),
+    };
+    let listed = match crate::permission::list(&dir, &index) {
+        Ok(listed) => listed,
+        Err(e) => return fail(&format!("cannot read the permissions: {e}")),
+    };
+    let Some(wanted) = args.rest.first() else {
+        for p in &listed.permissions {
+            let title = crate::view::inert(&p.record.title);
+            println!("#{} {}: {title}", short_id(p.id), p.state.name());
+        }
+        println!("{} permission(s)", listed.permissions.len());
+        if listed.damaged > 0 {
+            println!("{} file(s) cannot be read", listed.damaged);
+        }
+        return 0;
+    };
+    let wanted = wanted.trim_start_matches('#').to_lowercase();
+    let mut found = listed
+        .permissions
+        .iter()
+        .filter(|p| wanted.len() >= 6 && crate::record::id_hex(p.id).starts_with(&wanted));
+    let (Some(found), None) = (found.next(), found.next()) else {
+        return fail(&format!("no single permission matches {wanted:?}"));
+    };
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return fail("this is for the owner of the memory, by hand: run it in a terminal");
+    }
+    println!("{}", crate::view::inert(&found.record.title));
+    println!("{}", crate::view::inert(&found.record.what));
+    match crate::permission::replaces(&index, &found.record) {
+        Ok(titles) => {
+            for title in titles {
+                println!("It replaces: {}", crate::view::inert(&title));
+            }
+        }
+        Err(e) => return fail(&format!("cannot read what it replaces: {e}")),
+    }
+    let project = &found.record.project;
+    let place = if project == crate::record::USER_SCOPE {
+        "in every project".to_string()
+    } else {
+        format!("as a record of {}", crate::view::inert(project))
+    };
+    println!("With a yes every agent reads this {place}. Type `yes` or `no`:");
+    let mut answer = String::new();
+    let read = std::io::stdin().read_line(&mut answer);
+    let yes = match (read, answer.trim()) {
+        (Ok(_), "yes") => true,
+        (Ok(_), "no") => false,
+        _ => {
+            println!("Nothing changed.");
+            return 1;
+        }
+    };
+    match crate::permission::answer(&dir, found.id, yes, time::now_secs()) {
+        Ok(_) => {
+            println!("{}", if yes { "In force." } else { "Refused." });
+            crate::sync::start_detached(&dir, args.get("space").unwrap_or(""));
+            0
+        }
+        Err(why) => fail(&why),
+    }
+}
+
+/// Permissions of one state that `quipu status` names; the rest are counted.
+const PERMISSIONS_SHOWN: usize = 5;
 /// Closed sessions `quipu status` names; the rest are counted.
 const CLOSED_SHOWN: usize = 10;
 
@@ -689,10 +909,15 @@ pub fn reopen(args: &[String]) -> i32 {
 }
 
 /// The one record an id or the start of one names, or the failure to print.
+/// Also for one that is refused: that it is there is not told either.
+fn no_record(wanted: &str) -> i32 {
+    fail(&format!("no single record matches {wanted:?}"))
+}
+
 fn one_record(index: &Index, wanted: &str) -> Result<Version, i32> {
     match index.by_prefix(wanted) {
         Ok(Some(record)) => Ok(record),
-        Ok(None) => Err(fail(&format!("no single record matches {wanted:?}"))),
+        Ok(None) => Err(no_record(wanted)),
         Err(e) => Err(fail(&format!("cannot read the record: {e}"))),
     }
 }
@@ -714,8 +939,13 @@ pub fn history(args: &[String]) -> i32 {
         Ok(index) => index,
         Err(e) => return fail(&format!("cannot read the log: {e}")),
     };
+    let allowed = match crate::allowed::Allowed::here(&dir) {
+        Ok(allowed) => allowed,
+        Err(why) => return fail(&why),
+    };
     let head = match one_record(&index, wanted) {
-        Ok(head) => head,
+        Ok(head) if allowed.project(&head.project) => head,
+        Ok(_) => return no_record(wanted),
         Err(code) => return code,
     };
     let versions = match log::history(&dir, head.id) {
@@ -786,6 +1016,9 @@ pub fn restore(args: &[String]) -> i32 {
     match crate::heads::restore(&dir, head.id, hlc) {
         Ok(restored) => {
             println!("#{} is again: {}", short_id(restored.id), restored.title);
+            for id in &restored.supersedes {
+                println!("  in place of #{}", short_id(*id));
+            }
             crate::sync::start_detached(&dir, args.get("space").unwrap_or(""));
             0
         }
@@ -829,6 +1062,18 @@ pub fn forget(args: &[String]) -> i32 {
     }
 }
 
+/// The project a person names: a git address, or the key as Quipu writes it
+/// (`host/owner/repo`). That of a repository without a remote ends with its
+/// folder, on Windows `c:/…`, and is no address.
+fn project_key(text: &str) -> Option<String> {
+    let bare = text.trim().trim_matches('/');
+    let is_key = |text: &str| text.split('/').filter(|p| !p.is_empty()).count() >= 3;
+    let local = bare.starts_with(crate::project::LOCAL);
+    let address = || crate::project::normalize_remote(text).filter(|_| !local);
+    address()
+        .or_else(|| (is_key(bare) && (local || !bare.contains(':'))).then(|| bare.to_lowercase()))
+}
+
 /// `quipu move --space <name> --project <key> <session|#record>...`: puts the
 /// records those sessions wrote without a project, and the records named by
 /// id wherever they are, into `key`.
@@ -840,15 +1085,7 @@ pub fn move_records(args: &[String]) -> i32 {
         Ok(dir) => dir,
         Err(code) => return code,
     };
-    // A git address, or the key as Quipu writes it (`host/owner/repo`).
-    let key = |text: &str| {
-        crate::project::normalize_remote(text).or_else(|| {
-            let text = text.trim().trim_matches('/');
-            (text.split('/').filter(|p| !p.is_empty()).count() >= 3 && !text.contains(':'))
-                .then(|| text.to_lowercase())
-        })
-    };
-    let Some(project) = args.get("project").and_then(key) else {
+    let Some(project) = args.get("project").and_then(project_key) else {
         return fail("--project takes a repository address, as host/owner/repo");
     };
     if args.rest.is_empty() {
@@ -886,10 +1123,10 @@ pub fn move_records(args: &[String]) -> i32 {
 pub fn agent_change(args: &[String], put_in: bool) -> i32 {
     let (agent, rest) = match args.split_first() {
         Some((a, rest)) if !a.starts_with("--") => (a.as_str(), rest),
-        _ => return fail("which agent? one of: claude-code, codex, opencode, vibe"),
+        _ => return fail("which agent? one of: claude-code, codex, opencode, vibe, antigravity"),
     };
     if !crate::agents::AGENTS.iter().any(|(id, ..)| *id == agent) {
-        return fail("unknown agent; one of: claude-code, codex, opencode, vibe");
+        return fail("unknown agent; one of: claude-code, codex, opencode, vibe, antigravity");
     }
     let Some(args) = parse(rest) else {
         return fail("a flag is missing its value");
@@ -936,6 +1173,7 @@ pub fn agents(args: &[String]) -> i32 {
     if let Err(code) = open_space(&args) {
         return code;
     }
+    let space = args.get("space").unwrap_or("");
     let roots = crate::agents::Roots {
         home: crate::agents::user_home(),
         use_cli: false,
@@ -943,12 +1181,18 @@ pub fn agents(args: &[String]) -> i32 {
     };
     for (id, name, _) in crate::agents::AGENTS {
         let s = crate::agents::standing(id, &roots);
-        let state = if s.installed() {
-            "installed"
+        let state = if let Some(outdated) = crate::outdated::of(id, &roots) {
+            format!(
+                "outdated: {}; run `{}`",
+                outdated.says(),
+                outdated.repair(space)
+            )
+        } else if s.installed() {
+            "installed".into()
         } else if s.any() {
-            "partly installed"
+            "partly installed".into()
         } else {
-            "not installed"
+            "not installed".into()
         };
         println!("{id:<12} {name:<14} {state}");
     }
@@ -1205,6 +1449,23 @@ fn join_pairing(dir: &std::path::Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_project_is_named_by_its_address_or_its_key() {
+        for (text, key) in [
+            ("git@github.com:Acme/App.git", Some("github.com/acme/app")),
+            ("github.com/Acme/App", Some("github.com/acme/app")),
+            (
+                "local/00ab/C:/Users/me/App",
+                Some("local/00ab/c:/users/me/app"),
+            ),
+            ("local/00ab/users/me/app/", Some("local/00ab/users/me/app")),
+            ("c:/users/me/app", None),
+            ("app", None),
+        ] {
+            assert_eq!(super::project_key(text).as_deref(), key, "{text}");
+        }
+    }
+
     #[test]
     fn a_switch_never_takes_the_next_flag_as_its_value() {
         let words: Vec<String> = ["x.json", "--force", "--map", "m.txt", "--dry-run"]

@@ -191,7 +191,7 @@ impl Server {
     /// without a request to the store.
     pub(super) fn store(&self) -> Answer {
         let config = space::read_config(&self.dir)?;
-        let records = Self::live(&self.index()?)?.len();
+        let records = self.index()?.ask(|index| Self::live(index))?.len();
         let standing = sync::standing(&self.dir);
         let store = standing.map_or(Value::Null, |standing| {
             let parsed = config.sync.parse::<StoreConfig>().ok();
@@ -437,7 +437,7 @@ impl Server {
         for other in standing.iter().flat_map(|standing| &standing.others) {
             seen.insert(*other, (0, 0));
         }
-        for entry in Self::live(&self.index()?)? {
+        for entry in self.index()?.ask(|index| Self::live(index))? {
             let slot = seen.entry(entry.meta.machine).or_insert((0, 0));
             slot.0 += 1;
             slot.1 = slot.1.max(entry.meta.hlc / 1000);

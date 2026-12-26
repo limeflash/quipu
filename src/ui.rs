@@ -34,8 +34,10 @@ use crate::search::{self, Query};
 use crate::view::View;
 use crate::{chain, cli, drain, space, time};
 
+mod erase;
 mod keys;
 mod models;
+mod permissions;
 mod resources;
 mod settings;
 mod store;
@@ -78,8 +80,9 @@ const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
 const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
-const POSTED: [&str; 27] = [
+const POSTED: [&str; 35] = [
     REOPEN_PATH,
+    "/api/permissions/answer",
     "/api/telegram/connect",
     "/api/telegram/code",
     "/api/telegram/confirm",
@@ -87,13 +90,20 @@ const POSTED: [&str; 27] = [
     "/api/telegram/test",
     "/api/telegram/disconnect",
     "/api/records/forget",
+    "/api/records/erase-plan",
+    "/api/records/erase",
     "/api/records/move",
     "/api/records/restore",
     "/api/agents/install",
     "/api/agents/uninstall",
     "/api/settings/language",
+    "/api/settings/writer",
     "/api/settings/second-opinion",
+    "/api/settings/pace",
     "/api/settings/deny",
+    "/api/settings/start-chars",
+    "/api/settings/helper-commands",
+    "/api/settings/arrival",
     "/api/index/rebuild",
     "/api/store/rotate",
     "/api/models/chain",
@@ -562,6 +572,11 @@ impl Server {
         let now = time::now_secs();
         let health = drain::Health::of(&self.dir);
         let day = drain::calls_since(&self.dir, &time::iso_utc(now.saturating_sub(86_400)));
+        // A store that cannot be read is said under `store`.
+        let written = self
+            .index()
+            .and_then(|index| index.written_since(now.saturating_sub(86_400) * 1000))
+            .unwrap_or(0);
         let pending = drain::pending(&self.dir, PENDING_FILES);
         let oldest = pending
             .iter()
@@ -569,6 +584,9 @@ impl Server {
             .map(|p| p.first_at)
             .min();
         let models = health.chain.report(now);
+        let queue = crate::pace::Queue::of(&self.dir, &health, now);
+        // Imported sessions go on when nothing live waits.
+        let old_sessions = crate::old_sessions::waiting(&self.dir);
 
         let mut problems: Vec<Value> = health
             .problems
@@ -581,22 +599,27 @@ impl Server {
                 ("action", action.map_or(Value::Null, s)),
             ]))
         };
+        // One that waits for its own limit is in order.
         let none_ready = models
             .iter()
-            .all(|m| m.condition != chain::Condition::Ready || m.access.is_some());
-        if health.waiting > 0 && models.is_empty() {
+            .all(|m| m.condition != chain::Condition::Ready && !m.resting || m.access.is_some());
+        if let Some(warning) = queue.warning(now) {
+            problem(warning, None);
+        }
+        let waiting = health.wait_for_model();
+        if waiting > 0 && models.is_empty() {
             problem(
                 format!(
                     "No model is connected, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
-                    health.waiting
+                    waiting
                 ),
                 None,
             );
-        } else if health.waiting > 0 && none_ready {
+        } else if waiting > 0 && none_ready {
             problem(
                 format!(
                     "No model can be reached, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
-                    health.waiting
+                    waiting
                 ),
                 None,
             );
@@ -612,6 +635,9 @@ impl Server {
         }
 
         if let Some(line) = day.unknown_openings() {
+            problem(line, None);
+        }
+        if let Some(line) = drain::Calls::lost_rules(&self.dir, now) {
             problem(line, None);
         }
         let unfinished = crate::hook::closed(&self.dir)
@@ -661,7 +687,8 @@ impl Server {
                             "{} part(s) of the log are damaged and were read only in part.",
                             index.damaged
                         ),
-                        Some("reindex"),
+                        // The index may hold the last good copy.
+                        None,
                     );
                 }
                 let (summary, exchange) = (search::kind_hash(SUMMARY), search::kind_hash(EXCHANGE));
@@ -739,7 +766,7 @@ impl Server {
                     (
                         "last_24h",
                         obj(vec![
-                            ("records", Value::Num(day.records as f64)),
+                            ("records", n(written)),
                             ("calls", Value::Num(day.calls as f64)),
                             ("input_tokens", Value::Num(day.input_tokens as f64)),
                             ("cached_tokens", Value::Num(day.cached_tokens as f64)),
@@ -791,12 +818,22 @@ impl Server {
                             members.push(("calls_this_hour", n(m.calls_this_hour)));
                             members.push((
                                 "hourly_limit",
-                                if m.hourly_limit > 0 {
-                                    n(m.hourly_limit)
+                                if m.limits.hourly > 0 {
+                                    n(m.limits.hourly)
                                 } else {
                                     Value::Null
                                 },
                             ));
+                            members.push(("calls_today", n(m.calls_today)));
+                            members.push((
+                                "daily_limit",
+                                if m.limits.daily > 0 {
+                                    n(m.limits.daily)
+                                } else {
+                                    Value::Null
+                                },
+                            ));
+                            members.push(("resting", Value::Bool(m.resting)));
                             members.push(("detail", s(&m.detail)));
                             if m.failed_at > 0 {
                                 members.push(("failed_at", at(m.failed_at)));
@@ -820,6 +857,26 @@ impl Server {
                         })
                         .collect(),
                 ),
+            ),
+            ("writer", s(health.writer.as_str())),
+            (
+                "queue",
+                obj(vec![
+                    ("events", n(queue.events)),
+                    ("since", queue.since.map_or(Value::Null, at)),
+                    ("goes_on", queue.goes_on.map_or(Value::Null, at)),
+                    ("limited", Value::Bool(queue.limited)),
+                    ("behind", Value::Bool(queue.behind)),
+                    ("pace", n(health.pace.minutes as usize)),
+                    ("old_sessions", n(old_sessions)),
+                    (
+                        "old_sessions_stop",
+                        Value::Str(format!(
+                            "quipu import sessions claude --space {} --cancel",
+                            self.space
+                        )),
+                    ),
+                ]),
             ),
             ("store", store),
             ("sync", sync),
@@ -963,7 +1020,9 @@ impl Server {
         let found = self
             .index()?
             .ask(|index| crate::context::gather(index, &project, &config))?;
-        let block = crate::context::render(
+        let budget = config.start_chars();
+        let block = crate::context::render_within(
+            budget,
             &project,
             "",
             "",
@@ -977,7 +1036,7 @@ impl Server {
         Ok(obj(vec![
             ("project", Value::Str(project)),
             ("chars", n(block.as_ref().map_or(0, |b| b.chars().count()))),
-            ("budget", n(crate::context::BUDGET)),
+            ("budget", n(budget)),
             ("block", block.map_or(Value::Null, Value::Str)),
         ]))
     }
@@ -1047,6 +1106,7 @@ impl Server {
                             ("backend", Value::Str(d.backend)),
                             ("calls", Value::Num(d.calls as f64)),
                             ("input_tokens", Value::Num(d.input_tokens as f64)),
+                            ("cached_tokens", Value::Num(d.cached_tokens as f64)),
                             ("output_tokens", Value::Num(d.output_tokens as f64)),
                         ])
                     })
@@ -1176,6 +1236,7 @@ impl Server {
         }
         let project = request.param("project").map(str::to_lowercase);
         let query = Query {
+            without: None,
             text,
             project: project.as_deref(),
             kind: request.param("kind").filter(|k| !k.is_empty()),
@@ -1546,6 +1607,8 @@ impl Server {
             ["records", "forget"] => self.record_change(request, true),
             ["records", "restore"] => self.record_change(request, false),
             ["records", "move"] => self.record_move(request),
+            ["records", "erase-plan"] => self.record_erase(request, false),
+            ["records", "erase"] => self.record_erase(request, true),
             ["records", id] => self.reading(|index| self.record(index, id)),
             ["records", id, "history"] => self.reading(|index| self.history(index, id)),
             ["sessions"] => self.reading(|index| self.sessions(index, request)),
@@ -1560,6 +1623,8 @@ impl Server {
             ["telegram", "test"] => self.telegram_test(request),
             ["telegram", "disconnect"] => self.telegram_disconnect(request),
             ["user"] => self.reading(|index| self.user(index)),
+            ["permissions"] => self.permissions(),
+            ["permissions", "answer"] => self.permission_answer(request),
             ["models", "keys"] => self.models_keys(),
             ["models", "available"] => self.models_available(),
             ["models", "chain"] if request.method == "GET" => self.models_chain(),
@@ -1570,8 +1635,14 @@ impl Server {
             ["resources"] => self.resources(),
             ["settings"] => self.settings(),
             ["settings", "language"] => self.settings_language(request),
+            ["settings", "writer"] => self.settings_writer(request),
+            ["settings", "pace"] => self.settings_pace(request),
             ["settings", "second-opinion"] => self.settings_second_opinion(request),
             ["settings", "deny"] => self.settings_deny(request),
+            ["settings", "start-chars"] => self.settings_start_chars(request),
+            ["settings", "helper-commands"] => self.settings_helper_commands(request),
+            ["settings", "arrival"] => self.settings_arrival(request),
+            ["import", "waiting"] => self.import_waiting(),
             ["quality"] => self.quality(),
             ["agents"] => self.agents(),
             ["agents", "install"] => self.agent_change(request, true),
@@ -1967,10 +2038,10 @@ mod tests {
     use super::*;
     use crate::log;
 
-    const KEY: &str = "0123456789abcdef0123456789abcdef";
-    const TOKEN: &str = "fedcba9876543210fedcba9876543210";
+    pub(super) const KEY: &str = "0123456789abcdef0123456789abcdef";
+    pub(super) const TOKEN: &str = "fedcba9876543210fedcba9876543210";
 
-    fn server(records: Vec<Version>) -> Server {
+    pub(super) fn server(records: Vec<Version>) -> Server {
         let root = crate::newfile::scratch("ui");
         let dir = space::init_in(&root, "personal").unwrap();
         if !records.is_empty() {
@@ -1993,7 +2064,7 @@ mod tests {
         }
     }
 
-    fn record(id: u128, secs: u64, kind: &str, project: &str, title: &str) -> Version {
+    pub(super) fn record(id: u128, secs: u64, kind: &str, project: &str, title: &str) -> Version {
         Version {
             id,
             hlc: secs * 1000,
@@ -2485,7 +2556,7 @@ mod tests {
         fs::write(
             server.dir.join("state/calls.jsonl"),
             format!(
-                "{{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":100,\"out\":10,\"records\":2,\"dry_run\":false}}\n\
+                "{{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":100,\"cached\":40,\"out\":10,\"records\":2,\"dry_run\":false}}\n\
                  {{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":50,\"out\":5,\"records\":1,\"dry_run\":false}}\n\
                  {{\"at\":\"{at}\",\"second_opinion\":\"x\",\"judged\":3,\"doubted\":1,\"in\":9}}\n\
                  {{\"at\":\"{at}\",\"unknown_opening\":\"new-message\"}}\n",
@@ -2520,9 +2591,10 @@ mod tests {
             (
                 day.num_at("calls"),
                 day.num_at("input_tokens"),
+                day.num_at("cached_tokens"),
                 day.num_at("output_tokens")
             ),
-            (Some(2), Some(150), Some(15))
+            (Some(2), Some(150), Some(40), Some(15))
         );
 
         let (_, yes) = get(

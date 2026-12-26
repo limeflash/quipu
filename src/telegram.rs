@@ -3,12 +3,13 @@
 //! `telegram/queue.rs`, what a button or a command does in
 //! `telegram/press.rs`, the process in `telegram/process.rs`.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::json::{self, Value};
+use crate::newfile::ChangeLock;
 use crate::time;
 
 mod press;
@@ -207,31 +208,8 @@ fn load(dir: &Path) -> Option<State> {
 }
 
 // All readers that also write hold this lock from their read through replacement.
-fn lock(dir: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(dir.join("telegram.lock"))?;
-    let until = Instant::now() + Duration::from_secs(2);
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(10))
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "telegram settings are busy",
-                ));
-            }
-            Err(fs::TryLockError::Error(e)) => return Err(e),
-        }
-    }
+fn lock(dir: &Path) -> io::Result<ChangeLock> {
+    ChangeLock::take(&dir.join("telegram.lock"), "telegram settings are busy")
 }
 
 /// Changes `telegram.json` under its lock. `None` from `f` leaves the file as

@@ -1,0 +1,26 @@
+# name	names a config may use	script	common words, for languages that share a script
+English	english en	Latin	the and is are was were with for this that not from has have been when which because it its by after before
+German	german deutsch de	Latin	und der das ist nicht mit für wird werden eine einen den dem auf auch wenn aber nach durch oder sind wurde
+French	french français fr	Latin	le la les des est une dans pour pas que qui avec sur sont mais cette du aux été ou plus
+Spanish	spanish español es	Latin	el los las una que por para con está es del se como pero más cuando esta sin son fue
+Portuguese	portuguese português pt	Latin	não uma que para com está os do da em por mais foi são quando mas ao pelo isso ser
+Italian	italian italiano it	Latin	il che di per una non con è sono della del nel gli questo quando più ma dei stato viene
+Dutch	dutch nederlands nl	Latin	het een niet van voor met zijn wordt op dat deze naar ook maar bij door als werd de en
+Polish	polish polski pl	Latin	nie jest się na że do dla przez jak ale oraz po gdy tylko został są od który być to
+Czech	czech čeština cs	Latin	je se na že pro není ale jako když pouze při byl jsou nebo který po ve aby už tak
+Turkish	turkish türkçe tr	Latin	ve bir bu için ile değil olarak daha ama çok gibi sonra kadar olan var yok ise her artık yeni
+Swedish	swedish svenska sv	Latin	och att det är inte för som med på av den har till från när ett kan men eller efter
+Indonesian	indonesian bahasa id	Latin	yang dan untuk tidak dengan ini itu dari pada adalah akan karena sudah oleh atau jika saat harus bisa dalam
+Vietnamese	vietnamese tiếng vi	Latin	và là của không được cho các một có trong khi với này để đã những từ bị thì sẽ
+Russian	russian русский ru	Cyrillic	и в не на что с по для это как но при или из если только уже был после чтобы
+Ukrainian	ukrainian українська uk	Cyrillic	і в не на що з для це як але або та якщо тільки вже був після щоб від є
+Bulgarian	bulgarian български bg	Cyrillic	и в не на че с за това като но при или от ако само вече беше след да е
+Greek	greek ελληνικά el	Greek	
+Hebrew	hebrew עברית he	Hebrew	
+Arabic	arabic العربية ar	Arabic	في من على إلى هذا التي أن لا مع عن هو هذه كان الذي ما لم بعد أو قد كل
+Persian	persian farsi فارسی fa	Arabic	در از به که این است را با برای آن می شد نیست یک هم تا شده یا اگر باید
+Hindi	hindi हिन्दी hi	Devanagari	
+Thai	thai ไทย th	Thai	
+Chinese	chinese 中文 zh	Han	
+Japanese	japanese 日本語 ja	Kana	
+Korean	korean 한국어 ko	Hangul	

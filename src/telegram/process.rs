@@ -205,7 +205,7 @@ pub(crate) fn start_if_connected(dir: &Path, name: &str) {
         return;
     }
     let args = ["telegram", "--space", name, "--quiet"];
-    let Some(mut command) = drain::own_command(&args) else {
+    let Some(mut command) = drain::process::own_command(&args) else {
         return;
     };
     // It would hold the folder of a project it was started from.

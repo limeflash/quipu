@@ -1056,7 +1056,7 @@ pub fn MemoryMap() -> impl IntoView {
                     0 => tr("nothing waiting").to_string(),
                     n => fmt::counted("{n} event waiting|{n} events waiting", n as u64),
                 };
-                if s.models.is_empty() {
+                if s.models.is_empty() && !s.modelless() {
                     (
                         "#FF8A3D",
                         tf(
@@ -1077,7 +1077,12 @@ pub fn MemoryMap() -> impl IntoView {
                         0 => tr("Nothing written in the last day").to_string(),
                         n => tf("{n} written in the last day", &[("n", fmt::count(n))]),
                     };
-                    (color, format!("{written} · {waiting}"))
+                    let text = format!("{written} · {waiting}");
+                    if s.modelless() {
+                        (color, format!("{} · {text}", tr("Recording without a model")))
+                    } else {
+                        (color, text)
+                    }
                 }
             }
             None => (GREY, String::new()),

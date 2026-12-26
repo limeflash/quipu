@@ -4,8 +4,6 @@
 //! looked at: the target, never the content), `prompt`, `turn_end`.
 //! Everything kept goes through `clean` first, so secrets never reach disk.
 
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::clean::clean;
@@ -23,7 +21,6 @@ pub(crate) const PROMPT_LIMIT: usize = 2048;
 const REPORT_LIMIT: usize = 8192;
 /// See [`redacted_strings`].
 const ARGS_EDGE: usize = 128 * 1024;
-const TRANSCRIPT_TAIL: u64 = 512 * 1024;
 /// Arguments of an MCP tool read as text by the fences, when this short; of a
 /// longer call they read its paths, its commands and what is recorded.
 const ARGS_LIMIT: usize = 16 * 1024;
@@ -232,6 +229,9 @@ pub struct Raw {
     /// A prompt with the notes in front of it: the answer may be about a
     /// file that only a note names.
     pub prompt: String,
+    /// Made by a helper agent of the session. Claude Code alone says so
+    /// and also says when a command failed.
+    pub helper: bool,
 }
 
 /// One payload, read.
@@ -292,6 +292,7 @@ pub fn read_payload(
     }
     let mut raw = Raw {
         cwd: event.cwd.clone(),
+        helper: agent == "claude" && payload.str_at("agent_id").is_some_and(|id| !id.is_empty()),
         ..Raw::default()
     };
     match payload.str_at("hook_event_name")? {
@@ -306,7 +307,7 @@ pub fn read_payload(
                 event.program = by_program(prompt);
             }
             // The plugin knows whether the session is a helper's.
-            if agent == "opencode" {
+            if agent == "opencode" || agent == "antigravity" {
                 event.program = payload.get("by_program") == Some(&Value::Bool(true));
             }
             event.kind = Kind::Prompt;
@@ -319,13 +320,17 @@ pub fn read_payload(
         }
         "Stop" => {
             event.kind = Kind::TurnEnd;
-            let message = match payload.str_at("last_assistant_message") {
-                Some(text) if !text.is_empty() => text.to_string(),
-                _ => payload
-                    .str_at("transcript_path")
-                    .and_then(|p| last_assistant_text(Path::new(p)))
-                    .unwrap_or_default(),
-            };
+            let said = payload.str_at("last_assistant_message").unwrap_or("");
+            let transcript = payload.str_at("transcript_path").map(Path::new);
+            // Only Claude Code's transcript is read for more than `said`.
+            let message = transcript
+                .filter(|_| agent == "claude")
+                .and_then(|p| crate::answer::whole(p, said, now))
+                .or_else(|| match said {
+                    "" => transcript.and_then(last_assistant_text),
+                    _ => Some(said.to_string()),
+                })
+                .unwrap_or_default();
             event.output = clean(&message, CONTENT_LIMIT);
         }
         // Claude Code ends a turn without `Stop` when the API fails
@@ -959,13 +964,7 @@ fn touches_private(event: &Event, raw: &Raw, roots: &[PathBuf]) -> bool {
 
 /// The last assistant text block in the tail of a transcript.
 fn last_assistant_text(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL)))
-        .ok()?;
-    let mut tail = Vec::new();
-    file.take(TRANSCRIPT_TAIL).read_to_end(&mut tail).ok()?;
-    let tail = String::from_utf8_lossy(&tail);
+    let (tail, _) = crate::answer::tail(path)?;
     // The first line may be cut in half; it simply fails to parse.
     for line in tail.lines().rev() {
         if !line.contains("\"assistant\"") {

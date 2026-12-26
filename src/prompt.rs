@@ -94,6 +94,8 @@ pub struct Batch<'a> {
     pub when: &'a str,
     /// What the person wrote.
     pub prompts: &'a [String],
+    /// What the person wrote that an earlier part was shown: for the summary.
+    pub asked_before: &'a [String],
     /// The tasks a helper was given, in its own session: rendered and fenced
     /// by [`event`].
     pub tasks: &'a [String],
@@ -253,6 +255,13 @@ pub fn user(batch: &Batch) -> String {
         true,
     );
     section("Known about the user", batch.about_user, true);
+    if batch.want_summary {
+        section(
+            "Requests already gone through (for the summary only, make no records from them)",
+            batch.asked_before,
+            true,
+        );
+    }
     if batch.want_summary && !batch.previous_summary.is_empty() {
         section(
             "Previous summary",
@@ -732,6 +741,7 @@ mod tests {
             project: "github.com/o/r",
             when: "2026-11-23 10:00",
             prompts: &prompts,
+            asked_before: &[],
             tasks: &[],
             reports: &reports,
             recorded: &[],

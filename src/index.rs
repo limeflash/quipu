@@ -34,7 +34,7 @@ use crate::run::{self, Run};
 use crate::search::{self, Found, Meta, Part, Query, Stage, id_range};
 use crate::store::Store;
 
-const RUNS_DIR: &str = "index/runs";
+pub const RUNS_DIR: &str = "index/runs";
 /// The tail is written out as a run once it spans this many segments.
 const TAIL_SEGMENTS: usize = 4;
 /// Runs of similar size are merged when there are this many of them.
@@ -72,6 +72,48 @@ pub struct Index {
     unreadable: Vec<PathBuf>,
     /// Log segments that were cut short or damaged.
     pub damaged: usize,
+    /// The log's generation from before anything was read.
+    generation: String,
+}
+
+/// Removes the runs that name one of `ids` and those that do not open: they
+/// may hold the text of an erased record. Readers take the log instead. While
+/// a part of the log cannot be read whole, such a run may hold the last good
+/// copy of other records: a run without `ids` takes its place.
+pub fn drop_runs(_alone: &log::Alone, space_dir: &Path, ids: &HashSet<u128>) -> io::Result<()> {
+    let dir = space_dir.join(RUNS_DIR);
+    let mut naming = Vec::new();
+    for path in list_runs(&dir)? {
+        match Run::open(&path) {
+            Ok(run) if log::names_any(&fs::read(&path)?, ids) => naming.push(run),
+            Ok(_) => {}
+            Err(_) => fs::remove_file(&path)?,
+        }
+    }
+    if naming.is_empty() {
+        return Ok(());
+    }
+    let log_is_whole = damaged_parts(space_dir)? == 0;
+    for run in naming {
+        // One that cannot be read is no good copy of anything.
+        if !log_is_whole && let Ok(mut versions) = run.versions() {
+            let all = versions.len();
+            versions.retain(|v| !ids.contains(&v.id) || v.is_mark());
+            if versions.len() == all {
+                // It names them only as records others replaced.
+                continue;
+            }
+            run::write(&dir, versions, &run.covered)?;
+        }
+        fs::remove_file(&run.path)?;
+    }
+    Ok(())
+}
+
+/// How many parts of the log cannot be read whole, whatever the runs hold.
+fn damaged_parts(space_dir: &Path) -> io::Result<usize> {
+    let runs = list_runs(&space_dir.join(RUNS_DIR))?;
+    Ok(Index::open_without(space_dir, runs)?.damaged)
 }
 
 /// The name a run uses for an original log segment: a hash of
@@ -111,6 +153,7 @@ impl Index {
     }
 
     fn open_without(space_dir: &Path, unreadable: Vec<PathBuf>) -> io::Result<Index> {
+        let generation = log::generation(space_dir);
         let mut found = Vec::new();
         let mut stale = Vec::new();
         let mut paths = list_runs(&space_dir.join(RUNS_DIR))?;
@@ -197,6 +240,7 @@ impl Index {
             redundant,
             unreadable,
             damaged,
+            generation,
         })
     }
 
@@ -245,6 +289,15 @@ impl Index {
     }
 
     fn tidy(&mut self) -> io::Result<()> {
+        // What this index holds may have been erased since it was opened,
+        // and must not be written back.
+        let Some(_shared) = log::Shared::take(&self.space_dir)? else {
+            return Ok(());
+        };
+        if log::generation(&self.space_dir) != self.generation {
+            let unreadable = std::mem::take(&mut self.unreadable);
+            *self = Index::open_without(&self.space_dir, unreadable)?;
+        }
         let dir = self.space_dir.join(RUNS_DIR);
         if self.tail_segments.len() >= TAIL_SEGMENTS {
             let path = run::write(&dir, self.tail.records().to_vec(), &self.tail_segments)?;
@@ -411,6 +464,14 @@ impl Index {
             .collect()
     }
 
+    /// How many live records have a version written at or after `since_ms`,
+    /// whoever wrote it: a model, a turn's end, a person or an import.
+    pub fn written_since(&self, since_ms: u64) -> io::Result<usize> {
+        let current = self.current()?;
+        let new = |e: &&Entry| !e.meta.deleted && e.meta.hlc >= since_ms;
+        Ok(current.iter().filter(new).count())
+    }
+
     /// Every project key that has records, with how many index entries name
     /// it (an upper bound on its records).
     pub fn projects(&self) -> io::Result<Vec<(String, usize)>> {
@@ -478,6 +539,11 @@ impl Index {
         search::superseded(&self.parts())
     }
 
+    /// See [`search::successors`].
+    pub fn successors(&self, id: u128) -> io::Result<Vec<u128>> {
+        search::successors(&self.parts(), id)
+    }
+
     /// The record that the next state of a topic is written to, which may not
     /// be there yet, and the topic's records that were replaced: written to
     /// one of them it would stay hidden. One moved to another project would be
@@ -488,13 +554,34 @@ impl Index {
         let mut id = keyed_id(&[project, key]);
         loop {
             match self.by_prefix(&id_hex(id))? {
-                Some(moved) if moved.project != project => {}
+                Some(moved) if moved.project != project || moved.is_mark() => {}
+                // One moved here from another project keeps its id. What has
+                // replaced the topic's own record is none.
+                None if closed.is_empty() => {
+                    let mut here = self.current_with(&search::topic_term(key))?;
+                    here.retain(|(m, ..)| {
+                        !m.deleted
+                            && m.project == search::project_hash(project)
+                            && !replaced.contains_key(&m.id)
+                    });
+                    let last = here.iter().max_by_key(|(m, ..)| (m.hlc, m.id));
+                    return Ok((last.map_or(id, |(m, ..)| m.id), closed));
+                }
                 _ if replaced.contains_key(&id) => closed.push(id),
                 _ => return Ok((id, closed)),
             }
             number += 1;
             id = keyed_id(&[project, key, &number.to_string()]);
         }
+    }
+
+    /// The id `parts` name, or where that record was erased the next one.
+    pub fn unerased(&self, parts: &[&str]) -> io::Result<u128> {
+        let mut id = keyed_id(parts);
+        while self.by_prefix(&id_hex(id))?.is_some_and(|v| v.is_mark()) {
+            id = keyed_id(&[&id_hex(id), crate::record::ERASED]);
+        }
+        Ok(id)
     }
 
     /// The current version of every record whose current version has
@@ -564,10 +651,23 @@ impl Index {
     }
 }
 
-/// Removes every run. The next open rebuilds the index from the log.
+/// Removes every run. The next open rebuilds the index from the log. Not
+/// while a part of the log cannot be read whole: the runs may hold the last
+/// good copy of it.
 pub fn clear(space_dir: &Path) -> io::Result<usize> {
+    let runs = list_runs(&space_dir.join(RUNS_DIR))?;
+    let damaged = damaged_parts(space_dir)?;
+    if damaged > 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{damaged} part(s) of the log cannot be read whole, and the index may hold the \
+                 last good copy of their records; it was left as it is"
+            ),
+        ));
+    }
     let mut removed = 0;
-    for path in list_runs(&space_dir.join(RUNS_DIR))? {
+    for path in runs {
         fs::remove_file(path)?;
         removed += 1;
     }
@@ -593,6 +693,22 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_records_of_a_day_are_counted_in_the_store() {
+        let space = temp_space();
+        let gone = Version {
+            deleted: true,
+            ..record(3, 200, "forgotten")
+        };
+        let rewritten = [record(4, 50, "first"), record(4, 200, "second")];
+        let all = [record(1, 99, "old"), record(2, 100, "new"), gone];
+        log::append(&space, 1, &all).unwrap();
+        log::append(&space, 1, &rewritten).unwrap();
+        // No call log is there: what no model wrote counts too.
+        assert_eq!(Index::open(&space).unwrap().written_since(100).unwrap(), 2);
+        fs::remove_dir_all(&space).unwrap();
     }
 
     fn record(id: u128, hlc: u64, title: &str) -> Version {
@@ -1007,6 +1123,25 @@ mod tests {
     }
 
     #[test]
+    fn a_topic_goes_on_in_the_record_that_was_moved_with_it() {
+        let space = temp_space();
+        let id = keyed_id(&["acme", "decision/storage"]);
+        for (hlc, project) in [(1, "acme"), (2, "other")] {
+            let version = Version {
+                project: project.into(),
+                topic_key: "decision/storage".into(),
+                ..record(id, hlc, "storage is sqlite")
+            };
+            log::append(&space, 1, &[version]).unwrap();
+        }
+        let index = Index::open(&space).unwrap();
+        assert_eq!(index.topic("other", "decision/storage").unwrap().0, id);
+        assert_ne!(index.topic("acme", "decision/storage").unwrap().0, id);
+        assert_ne!(index.topic("third", "decision/storage").unwrap().0, id);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
     fn a_topic_goes_on_in_a_new_record_when_its_own_is_closed() {
         let space = temp_space();
         let step = |id: u128, hlc: u64, project: &str, replaced: &[u128]| {
@@ -1068,6 +1203,24 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn the_index_is_not_cleared_while_the_log_is_damaged() {
+        let space = temp_space();
+        append(&space, 1, TAIL_SEGMENTS as u128);
+        Index::open(&space).unwrap().maintain().unwrap();
+        let segment = log::segments(&space).unwrap().remove(0);
+        let whole = fs::read(&segment).unwrap();
+        fs::write(&segment, &whole[..whole.len() - 3]).unwrap();
+        let count = || Index::open(&space).unwrap().current().unwrap().len();
+        let before = count();
+        assert!(clear(&space).is_err());
+        assert_eq!(count(), before, "the run still has the record");
+        fs::write(&segment, &whole).unwrap();
+        assert_eq!(clear(&space).unwrap(), 1);
+        assert_eq!(count(), before);
+        fs::remove_dir_all(&space).unwrap();
     }
 
     #[test]

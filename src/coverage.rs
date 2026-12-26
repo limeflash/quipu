@@ -145,6 +145,15 @@ pub fn lines(space_dir: &Path, space_name: &str) -> Vec<String> {
     )
 }
 
+/// Where Claude Code keeps the transcripts that belong to this space.
+pub(crate) fn claude_roots(home: &Path, space_name: &str) -> Vec<PathBuf> {
+    sources(home, space_name)
+        .into_iter()
+        .filter(|s| s.format == Format::Claude)
+        .map(|s| s.root)
+        .collect()
+}
+
 /// The places whose sessions this space should hold: every Claude config
 /// directory and Codex, unless installed into another space (then its
 /// sessions are that space's). One installed nowhere is kept: that is the
@@ -893,11 +902,14 @@ impl Events {
                 // It may lie before the window: too many names there stop
                 // nothing.
                 let files = named(d, MAX_ARCHIVED, &Cell::new(false));
-                files.iter().map(|f| f.0).min()
+                // An imported session's events are older than the capture.
+                let live = |f: &&(u64, PathBuf)| !crate::old_sessions::is_old(&f.1);
+                files.iter().filter(live).map(|f| f.0).min()
             })
             .or_else(|| {
                 let files = named(&spool, MAX_LISTED, &waiting_over);
-                files.iter().map(|f| f.0).min()
+                let live = |f: &&(u64, PathBuf)| !crate::old_sessions::is_old(&f.1);
+                files.iter().filter(live).map(|f| f.0).min()
             });
         let from = time::iso_utc(since.saturating_sub(86_400))[..10].to_string();
         let mut dirs = subdirs(&spool, &waiting_over);
@@ -1151,6 +1163,24 @@ mod tests {
             &[r#"{"type":"mode","mode":"normal"}"#.into()],
         );
         assert_eq!(claude_seen(&path, 0), None);
+    }
+
+    #[test]
+    fn an_imported_session_does_not_move_the_start_of_capture_back() {
+        let space = crate::newfile::scratch("coverage-began");
+        let day = space.join(EVENTS_DIR).join("2026-12-20");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(
+            day.join(format!("{:020}-1-0000-old.json", 1_000_000_000u128)),
+            "",
+        )
+        .unwrap();
+        fs::write(
+            day.join(format!("{:020}-1-0000.json", 9_000_000_000u128)),
+            "",
+        )
+        .unwrap();
+        assert_eq!(Events::list(&space, 0).began, Some(9));
     }
 
     #[test]

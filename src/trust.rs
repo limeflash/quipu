@@ -397,6 +397,8 @@ fn fold(text: &str) -> String {
             // Tag characters mirror ASCII, invisibly.
             0xe0020..=0xe007e => char::from_u32(u - 0xe0000).unwrap_or(' '),
             0xe0000..=0xe007f => continue,
+            // The Turkish capital: its lower case would be two characters.
+            0x130 => 'i',
             // Fullwidth ASCII.
             0xff01..=0xff5e => char::from_u32(u - 0xfee0).unwrap_or(c),
             0x3000 => ' ',

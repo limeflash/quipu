@@ -103,12 +103,7 @@ pub const TABLE: &[(&str, &str)] = &[
         "نشست‌ها ضبط می‌شوند اما به رکورد تبدیل نمی‌شوند",
     ),
     (" · tried again at {time}", " · تلاش دوباره در {time}"),
-    ("[ LAST 24 HOURS ]", "[ 24 ساعت اخیر ]"),
     ("{n} record|{n} records", "{n} رکورد"),
-    (
-        "from {calls} calls, {input} tokens in, {output} out",
-        "از {calls} فراخوانی، {input} توکن ورودی، {output} خروجی",
-    ),
     ("{n} failed round|{n} failed rounds", "{n} دور ناموفق"),
     (
         "second opinion: {judged} judged, {doubted} doubted",

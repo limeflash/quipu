@@ -18,7 +18,7 @@ use crate::{capture, json, project, space, spool};
 /// Hard limit on the hook's lifetime.
 const DEADLINE: Duration = Duration::from_secs(2);
 /// Larger payloads are not read; the event is skipped.
-const MAX_PAYLOAD: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_PAYLOAD: u64 = 32 * 1024 * 1024;
 
 /// How long the process a check is handed to may take: a disk that has not
 /// answered by then is not going to.
@@ -69,7 +69,7 @@ impl Unjudged {
             &mark,
             &at,
         ];
-        let child = crate::drain::own_command(&args)
+        let child = crate::drain::process::own_command(&args)
             .and_then(|mut command| command.stdin(std::process::Stdio::piped()).spawn().ok());
         if let Some(mut pipe) = child.and_then(|child| child.stdin) {
             let _ = pipe.write_all(&self.payload);
@@ -79,6 +79,12 @@ impl Unjudged {
 
 pub fn run(args: &[String]) {
     let again = args.get(3).is_some_and(|a| a == "--recheck");
+    // Printed first: it is owed whatever becomes of the capture.
+    if !again && args.first().is_some_and(|a| a == "antigravity") {
+        use std::io::Write;
+        let event = args.get(3).map_or("", String::as_str);
+        let _ = writeln!(std::io::stdout(), "{}", crate::antigravity::reply(event));
+    }
     std::thread::spawn(move || {
         std::thread::sleep(if again {
             RECHECK_TIME + HOLD_TIME
@@ -257,13 +263,27 @@ fn recheck(
             State::Unchecked { .. } => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    record(&mut event, &captured.raw, dir)
+    record(&mut event, &captured.raw, &payload, dir, &config)
 }
 
 /// Writes a judged event to the spool. Says whether it ends a turn.
-fn record(event: &mut capture::Event, raw: &capture::Raw, dir: &Path) -> Option<bool> {
+fn record(
+    event: &mut capture::Event,
+    raw: &capture::Raw,
+    payload: &json::Value,
+    dir: &Path,
+    config: &space::Config,
+) -> Option<bool> {
+    // Asked here, so that a second look (`--recheck`) does not double it.
+    if crate::antigravity::repeated(dir, payload, event) {
+        return Some(false);
+    }
     capture::mark_outside(event, raw);
+    if !crate::helper_commands::keep(crate::helper_commands::Mode::of(config), event, raw) {
+        return Some(false);
+    }
     spool::write(&dir.join(space::SPOOL_DIR), &event.to_json()).ok()?;
+    crate::antigravity::remember(dir, payload, event);
     Some(event.kind == capture::Kind::TurnEnd)
 }
 
@@ -271,9 +291,12 @@ fn capture_once(args: &[String]) -> Option<()> {
     if std::env::var_os(space::INTERNAL_ENV).is_some_and(|v| v == "1") {
         return None;
     }
-    let agent = args
-        .first()
-        .filter(|a| matches!(a.as_str(), "claude" | "codex" | "opencode" | "vibe"))?;
+    let agent = args.first().filter(|a| {
+        matches!(
+            a.as_str(),
+            "claude" | "codex" | "opencode" | "vibe" | "antigravity"
+        )
+    })?;
     let name = match args.get(1).map(String::as_str) {
         Some("--space") => args.get(2)?,
         _ => return None,
@@ -290,7 +313,13 @@ fn capture_once(args: &[String]) -> Option<()> {
     if raw.len() as u64 > MAX_PAYLOAD {
         return None;
     }
-    let payload = json::parse(json::text_of(&raw)?).ok()?;
+    let mut payload = json::parse(json::text_of(&raw)?).ok()?;
+    // Put into the shared envelope here, so that the session is known for the
+    // marks and a second look reads the same.
+    if agent == "antigravity" {
+        payload = crate::antigravity::envelope(&payload)?;
+        raw = json::to_string(&payload).into_bytes();
+    }
 
     let now = crate::time::now_secs();
     // A replayed session carries its own clock (see `freeze`).
@@ -304,6 +333,9 @@ fn capture_once(args: &[String]) -> Option<()> {
     // Closed for good: nothing in this event can change that.
     if session_state(&dir, &session, &config) == State::Refused {
         return None;
+    }
+    if payload.str_at("hook_event_name") == Some("SessionEnd") {
+        crate::pace::start_now(&dir, name);
     }
     if !session.is_empty() && !(config.deny_remotes.is_empty() && config.deny_paths.is_empty()) {
         *pending() = Some(Unjudged {
@@ -355,7 +387,9 @@ fn capture_once(args: &[String]) -> Option<()> {
         }
     }
     drop(judged);
-    if record(&mut event, &captured.raw, &dir)? {
+    let turn_ended = record(&mut event, &captured.raw, &payload, &dir, &config)?;
+    crate::arrival::after(agent, &dir, &config, &event, &payload);
+    if turn_ended {
         // The hook's job ends here (DESIGN.md §3.1): the drain is a process
         // of its own and is not waited for.
         crate::drain::start_detached(name);
@@ -363,9 +397,39 @@ fn capture_once(args: &[String]) -> Option<()> {
     Some(())
 }
 
+/// The fence for an event read from an old transcript, which no hook waits
+/// for. A refusal closes the session as it does live, if `mark` says so.
+pub(crate) fn admits(
+    event: &capture::Event,
+    raw: &capture::Raw,
+    config: &space::Config,
+    space_dir: &Path,
+    mark: bool,
+) -> bool {
+    let (deny, paths) = (&config.deny_remotes, &config.deny_paths);
+    if deny.is_empty() && paths.is_empty() {
+        return true;
+    }
+    let cwd = folder_of(event, raw);
+    // A folder that is gone cannot be asked for its remote.
+    let unknown = cwd.trim().is_empty() || (!deny.is_empty() && !Path::new(cwd).is_dir());
+    if unknown || marker(space_dir, &event.session).exists() {
+        return false;
+    }
+    match reaches(Path::new(cwd), event, raw, deny, paths, &Limits::RECHECK) {
+        Ok(verdict) => matches!(verdict, Verdict::Clean),
+        Err(rule) => {
+            if mark {
+                refuse(space_dir, &event.session, &rule);
+            }
+            false
+        }
+    }
+}
+
 /// Directories that are never captured: every space's data and the eval
 /// corpus beside it.
-fn private_roots() -> Vec<PathBuf> {
+pub(crate) fn private_roots() -> Vec<PathBuf> {
     space::eval_home()
         .into_iter()
         .chain(space::home())
@@ -712,6 +776,88 @@ fn check(
     }
 }
 
+/// The rule that refuses one of these waiting events now: it may be younger
+/// than they are. Judged by what was kept of them. The error is that it could
+/// not be told within the time.
+pub(crate) fn refused_since<'a>(
+    events: impl IntoIterator<Item = &'a capture::Event>,
+    config: &space::Config,
+) -> Result<Option<String>, ()> {
+    let (deny, paths) = (&config.deny_remotes, &config.deny_paths);
+    if deny.is_empty() && paths.is_empty() {
+        return Ok(None);
+    }
+    for event in events {
+        let shell = matches!(event.tool.as_str(), "Bash" | "PowerShell" | "shell");
+        let when = |is: bool| {
+            if is {
+                event.input.clone()
+            } else {
+                String::new()
+            }
+        };
+        let raw = capture::Raw {
+            cwd: event.cwd.clone(),
+            command: when(shell),
+            prompt: when(event.kind == capture::Kind::Prompt),
+            ..capture::Raw::default()
+        };
+        match reaches(
+            Path::new(&event.cwd),
+            event,
+            &raw,
+            deny,
+            paths,
+            // Nobody waits for it, and what is given up here is asked again
+            // in every round.
+            &Limits::RECHECK,
+        ) {
+            Ok(Verdict::Unchecked) => return Err(()),
+            Ok(_) => {}
+            Err(rule) => return Ok(Some(rule)),
+        }
+    }
+    Ok(None)
+}
+
+/// Judges a note the agent wrote as [`check`] judges an edit: by the files it
+/// names and by its text. One that names something refused closes the session.
+pub(crate) fn judge_note(
+    space_dir: &Path,
+    session: &str,
+    cwd: &Path,
+    files: &[String],
+    text: &str,
+    config: &space::Config,
+) -> State {
+    let event = capture::Event {
+        session: session.to_string(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        input: text.to_string(),
+        ..capture::Event::default()
+    };
+    let raw = capture::Raw {
+        cwd: event.cwd.clone(),
+        paths: files.to_vec(),
+        ..capture::Raw::default()
+    };
+    let (deny, paths) = (&config.deny_remotes, &config.deny_paths);
+    let (verdict, rule) = check(&event, &raw, deny, paths, space_dir, &Limits::HOOK);
+    match verdict {
+        // Clean, but another event of the session may still be being judged.
+        Verdict::Clean => session_state(space_dir, session, config),
+        Verdict::Refused => {
+            if let Some(rule) = rule {
+                tell(space_dir, session, &event.cwd, &rule, config);
+            }
+            State::Refused
+        }
+        Verdict::Unchecked => State::Unchecked {
+            at: crate::time::now_secs(),
+        },
+    }
+}
+
 /// Looks at every place the event names: where the session is, the file it
 /// touched, and each path in its command or arguments. The error is the rule
 /// that refuses one of them.
@@ -823,9 +969,10 @@ impl<'a> Fence<'a> {
 
     /// Whether `path` is in a refused folder or repository.
     fn refuses(&mut self, path: &Path) -> bool {
+        let near = !self.paths.is_empty() && !self.elsewhere(path);
         self.late()
-            || (!self.paths.is_empty() && !self.elsewhere(path) && self.in_folder(path))
-            || (!self.deny.is_empty() && self.in_repository(path))
+            || (near && self.in_folder(path))
+            || ((near || !self.deny.is_empty()) && self.in_repository(path))
     }
 
     /// Whether `path` is on another machine while every refused folder is on
@@ -875,8 +1022,9 @@ impl<'a> Fence<'a> {
         verdict
     }
 
-    /// Whether `path` is in a repository `deny` names. Each folder is looked
-    /// at once, and each repository asked once.
+    /// Whether `path` is in a repository `deny` names, or in a worktree of
+    /// one in a refused folder. Each folder is looked at once, and each
+    /// repository asked once.
     fn in_repository(&mut self, path: &Path) -> bool {
         let kind = std::fs::symlink_metadata(path).map(|m| m.file_type()).ok();
         // A file cannot hold a repository: its folder is what counts.
@@ -920,6 +1068,16 @@ impl<'a> Fence<'a> {
                 .find_map(|dir| project::remote_rule(dir, self.deny))
             {
                 self.rule = Some(format!("deny_remotes = {rule}"));
+                return true;
+            }
+            // Only a worktree has a file there; its repository may lie in a
+            // refused folder.
+            let worktree = |dir: &&PathBuf| dir.join(".git").is_file();
+            if holds
+                .iter()
+                .filter(worktree)
+                .any(|dir| self.folder_refused(dir))
+            {
                 return true;
             }
             if !holds.is_empty() {
@@ -2268,6 +2426,43 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_outside_a_refused_folder_is_refused_with_its_repository() {
+        let base = crate::newfile::scratch("fence-worktree");
+        let own = base.join("work/api/.git/worktrees/fix");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("commondir"), "../..\n").unwrap();
+        for (name, git) in [
+            ("fix", own),
+            ("mine", base.join("private/.git/worktrees/m")),
+        ] {
+            std::fs::create_dir_all(base.join(name).join("src")).unwrap();
+            let link = format!("gitdir: {}\n", git.display());
+            std::fs::write(base.join(name).join(".git"), link).unwrap();
+        }
+        let paths = [base.join("work").to_string_lossy().into_owned()];
+        let denied = |command: &str| {
+            let input = vec![("command", json::Value::Str(command.into()))];
+            denied_call(&base.join("space"), &base, "Bash", input, &[], &paths)
+        };
+        assert!(!denied("cd mine/src && make"));
+        assert!(denied("cd fix/src && make"));
+    }
+
+    #[test]
+    fn a_waiting_event_is_looked_at_for_longer_than_a_hook_may_take() {
+        let event = capture::Event {
+            session: "s1".into(),
+            cwd: crate::newfile::scratch("waits-long").display().to_string(),
+            tool: "Edit".into(),
+            input: (0..MAX_PATHS + 1).map(|i| format!("./f{i} ")).collect(),
+            ..capture::Event::default()
+        };
+        let mut config = space::Config::default();
+        config.deny_remotes.push("github.com/corp/*".into());
+        assert_eq!(refused_since([&event], &config), Ok(None));
+    }
+
+    #[test]
     fn a_repository_is_refused_past_many_other_paths() {
         let base = crate::newfile::scratch("fence-remotes");
         let repo = base.join("acme-api");
@@ -2566,6 +2761,28 @@ mod tests {
         ] {
             assert!(!denied(&code, command), "{command}");
         }
+    }
+
+    /// A prompt that was kept is not kept again by a second look at another
+    /// of its turn's model calls.
+    #[test]
+    fn a_second_look_does_not_double_a_prompt_of_antigravity() {
+        let space = crate::newfile::scratch("antigravity-recheck");
+        std::fs::create_dir_all(space.join(space::SPOOL_DIR)).unwrap();
+        std::fs::write(space.join(space::CONFIG_FILE), "").unwrap();
+        let call = json::parse(
+            r#"{"conversationId":"c1","cwd":"/Users/me/acme","hookEventName":"PreInvocation",
+                "lastUserInput":"fix the parser","invocationNum":1}"#,
+        )
+        .unwrap();
+        let shared = json::to_string(&crate::antigravity::envelope(&call).unwrap());
+        let now = crate::time::now_secs();
+        for _ in 0..2 {
+            let limits = &Limits::HOOK;
+            recheck("antigravity", &space, "-", now, shared.as_bytes(), limits);
+        }
+        let kept = std::fs::read_dir(space.join(space::SPOOL_DIR)).unwrap();
+        assert_eq!(kept.count(), 1);
     }
 
     /// The owner's bot is told of a closing, but not of a session that was

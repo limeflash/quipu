@@ -124,14 +124,9 @@ pub const TABLE: &[(&str, &str)] = &[
         "会话已被捕获，但尚未整理成记录",
     ),
     (" · tried again at {time}", " · 将于 {time} 重试"),
-    ("[ LAST 24 HOURS ]", "[ 最近 24 小时 ]"),
     (
         "{n} record|{n} records",
         "{n} 条记录",
-    ),
-    (
-        "from {calls} calls, {input} tokens in, {output} out",
-        "来自 {calls} 次调用，输入 {input} token，输出 {output} token",
     ),
     (
         "{n} failed round|{n} failed rounds",
