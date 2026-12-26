@@ -78,6 +78,7 @@ fn chain_note(models: &[api::Model], waiting: usize) -> Option<(&'static str, St
 pub(crate) fn provider(kind: &str) -> String {
     match kind {
         "ollama" => "Ollama Cloud".to_string(),
+        "ollama-local" => tr("Ollama on this computer").to_string(),
         "opencode" => "OpenCode Go".to_string(),
         "codex" => "Codex".to_string(),
         "claude" => "Claude".to_string(),
@@ -99,7 +100,13 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
     };
     let num = rank.map_or("–".to_string(), |n| (n + 1).to_string());
     let locked = m.locked().cloned();
-    let color = if m.usable() { "#3DDC6E" } else { "#FF6B6B" };
+    let color = if m.resting {
+        "#85868C"
+    } else if m.usable() {
+        "#3DDC6E"
+    } else {
+        "#FF6B6B"
+    };
     // The state says what happened and when it is tried again, as the
     // design's "Timed out, next try 13:20".
     let by_hand = m.detail.contains("by hand");
@@ -110,6 +117,9 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
     let state = match (m.state.as_str(), &next) {
         ("ready", _) if main_down && rank == Some(1) => tr("Writing the records now").to_string(),
         ("ready", _) => tr("Ready").to_string(),
+        ("waiting", Some(time)) if m.resting => {
+            tf("Resting until {time}", &[("time", time.clone())])
+        }
         ("waiting", Some(time)) => tf("Not answering, next try {time}", &[("time", time.clone())]),
         ("waiting", None) => tr("Not answering").to_string(),
         (_, Some(time)) => tf("Switched off, next try {time}", &[("time", time.clone())]),
@@ -126,7 +136,7 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
         tr("Switched off by hand").to_string()
     } else if let Some(a) = &locked {
         format!("{} · {}", crate::screens::access_hint::word(a), provider(kind))
-    } else if m.state != "ready" && !m.detail.is_empty() {
+    } else if m.state != "ready" && !m.resting && !m.detail.is_empty() {
         m.detail.clone()
     } else {
         format!("{state} · {}", provider(kind))
@@ -141,6 +151,15 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
         Some(n) => (used.min(n), n.saturating_sub(used)),
         None => (usize::from(used > 0), usize::from(used == 0)),
     };
+    // The day shows only where it has a limit.
+    let day = m.daily_limit.filter(|n| *n != 0).map(|most| {
+        view! {
+            <span style="display: flex; align-items: baseline; justify-content: space-between; font-size: 12px">
+                <span class="t3">{tr("24 hours")}</span>
+                <span style="font-variant-numeric: tabular-nums">{m.calls_today.to_string()}" "<span class="t3">{tf("of {limit}", &[("limit", most.to_string())])}</span></span>
+            </span>
+        }
+    });
     let name = m.name.clone();
     // The place of this line in the config's list, which the buttons move.
     let place = {
@@ -239,7 +258,7 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
         }
     };
     view! {
-        <div style=format!("display:grid;grid-template-columns:24px minmax(0,1fr) 190px auto;gap:16px;align-items:center;padding:12px 14px;border-radius:10px;background:#0E0F11;position:relative;transition:opacity .2s;opacity:{}{}", if on { "1" } else { "0.65" }, if on { "" } else { ";margin-top:8px" })>
+        <div class="model-row" style=format!("display:grid;grid-template-columns:24px minmax(0,1fr) 190px auto;gap:16px;align-items:center;padding:12px 14px;border-radius:10px;background:#0E0F11;position:relative;transition:opacity .2s;opacity:{}{}", if on { "1" } else { "0.65" }, if on { "" } else { ";margin-top:8px" })>
             <span class="mono" style=format!("font-size:12px;width:24px;height:24px;line-height:24px;text-align:center;border-radius:6px;background:{};color:{}", if main { accent } else { "#232428" }, if main { "#0E0F11" } else { "#9A9BA1" })>{num}</span>
             <span style="display: flex; flex-direction: column; gap: 4px; min-width: 0">
                 <span style="display: flex; align-items: baseline; gap: 8px; min-width: 0">
@@ -263,6 +282,7 @@ fn model_row(m: api::Model, rank: Option<usize>, main_down: bool, ops: Ops) -> i
                     <span style=format!("border-radius:2px;flex:{bar_used} 1 0;background:{};min-width:{}", if on { "#F2F2F3" } else { "#85868C" }, if used > 0 { "3px" } else { "0" })></span>
                     <span style=format!("border-radius:2px;flex:{bar_rest} 1 0;background:rgba(242,242,243,{})", if limit.is_some() { ".16" } else { ".06" })></span>
                 </span>
+                {day}
             </span>
             <span style="display: flex; align-items: center; gap: 4px; justify-content: flex-end">
                 <button type="button" class="icn" aria-label=tr("Make main") title=tr("Make main") disabled=move || no_main.get() on:click=move |_| ops.make_main(name_main.clone())>{icon("M5 4h14M12 20V9M7 13l5-5 5 5")}</button>
@@ -320,10 +340,12 @@ pub fn Models() -> impl IntoView {
     let calls = LocalResource::new(|| async { api::get::<api::Calls>("/api/calls").await });
     view! { <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px"><section class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 16px"><div style="display: flex; align-items: center; gap: 10px"><div style="display: flex; flex-direction: column; gap: 2px; margin-right: auto"><h1 style="margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em">{tr("Models and cost")}</h1><span class="t2">{tr("A model turns each captured session into records. They are tried from the top down, and every change is written at once")}</span></div><button type="button" class="btn" disabled=move || ops.busy.get() on:click=move |_| ops.probe(None) style=move || format!("flex:none;white-space:nowrap;{}", if ops.busy.get() { "opacity:.5;cursor:default" } else { "" })>{move || if ops.probing_all.get() { tr("Probing") } else { tr("Probe all") }}</button></div>
     {move || ctx().status.get().map(|r| match r { Err(f) => view!{<Failed failure=f/>}.into_any(), Ok(s) => {
-       let empty = s.models.is_empty();
+       let modelless = s.modelless();
+       let empty = s.models.is_empty() && !modelless;
        let note = chain_note(&s.models, s.capture.waiting);
        view! {
            {note.map(|(color, text)| view! { <div role="status" style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 10px; background: #0E0F11"><span style=format!("width:8px;height:8px;border-radius:2px;flex:none;background:{color}")></span><span>{text}</span></div> })}
+           {modelless.then(|| view! { <crate::screens::model_ops::Unused ops=ops/> })}
            {empty.then(|| view! { <div style="padding: 16px; border-radius: 10px; border: 1px dashed #303136; display: flex; flex-direction: column; gap: 2px"><span>{tr("No model yet")}</span><span class="t2">{tr("Sessions are captured but not turned into records. Add the first model below")}</span></div> })}
        }.into_any() } })}
     <div style="display: flex; flex-direction: column">
