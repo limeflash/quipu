@@ -79,7 +79,8 @@ pub struct Record {
     pub id: String,
     pub short_id: String,
     pub kind: String,
-    /// `captured`, or `agent` for one written by hand.
+    /// `captured`, `agent` for one written by hand, or `agent-note` for one
+    /// the working agent wrote.
     pub origin: String,
     /// `project` or `user`.
     pub scope: String,
@@ -198,6 +199,72 @@ pub struct User {
     pub results: Vec<Record>,
 }
 
+/// `/api/permissions`: what reads like a lasting permission.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Permissions {
+    /// Waiting first, then in force, then refused.
+    pub permissions: Vec<Permission>,
+    /// Saved suggestions that cannot be read.
+    pub damaged: u64,
+}
+
+impl Permissions {
+    pub fn waiting(&self) -> u64 {
+        let waiting = self.permissions.iter().filter(|p| p.state == "waiting");
+        waiting.count() as u64
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Permission {
+    pub id: String,
+    /// `waiting`, `in_force` or `refused`.
+    pub state: String,
+    pub title: String,
+    pub what: String,
+    pub session: String,
+    pub at: String,
+    /// The titles of the rules a yes replaces.
+    pub replaces: Vec<String>,
+}
+
+/// What erasing a record takes, or took (`POST /api/records/erase-plan`,
+/// `/api/records/erase`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ErasePlan {
+    /// What goes; the first is the one asked for.
+    pub records: Vec<EraseItem>,
+    /// What holds the same text and stays.
+    pub beside: Vec<EraseItem>,
+    pub session: Vec<EraseItem>,
+    pub events: u64,
+    pub files: Vec<String>,
+    pub out_of_reach: String,
+    /// Names this plan when it is carried out.
+    pub seen: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct EraseItem {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub project: String,
+    pub versions: u64,
+}
+
+/// Imported records that wait for a translation (`GET /api/import/waiting`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ImportWaiting {
+    pub count: u64,
+    pub command: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Capture {
@@ -266,6 +333,10 @@ pub struct Model {
     pub until: Option<String>,
     pub calls_this_hour: usize,
     pub hourly_limit: Option<usize>,
+    pub calls_today: usize,
+    pub daily_limit: Option<usize>,
+    /// Waiting for a limit of its own to free up, which is no fault.
+    pub resting: bool,
     pub detail: String,
     /// Why it cannot answer: not signed in, or its key refused.
     pub access: Option<Access>,
@@ -284,6 +355,11 @@ impl Status {
             )
     }
 
+    /// The space records without a model, so having none is no fault.
+    pub fn modelless(&self) -> bool {
+        matches!(self.writer.as_str(), "agent" | "exchanges")
+    }
+
     /// Models are set up, and none of them can answer now.
     pub fn none_answers(&self) -> bool {
         !self.models.is_empty() && !self.models.iter().any(Model::usable)
@@ -297,9 +373,10 @@ impl Model {
         self.access.as_ref().filter(|_| self.state != "switched_off")
     }
 
-    /// In use, and able to answer now.
+    /// In use and in order: it can answer now, or rests until its own limit
+    /// frees up.
     pub fn usable(&self) -> bool {
-        self.state == "ready" && self.locked().is_none()
+        (self.state == "ready" || self.resting) && self.locked().is_none()
     }
 }
 
@@ -320,6 +397,20 @@ pub struct Problem {
     /// `security` (leads to that screen), `retry_parked`, `reindex`, or
     /// absent. The buttons of the last two exist, disabled.
     pub action: Option<String>,
+}
+
+/// The captured events that wait by plan: for a model's limit or for the
+/// next round.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Queue {
+    pub events: u64,
+    /// When the oldest of them was captured.
+    pub since: Option<String>,
+    /// When it goes on; absent when nothing waits by plan.
+    pub goes_on: Option<String>,
+    /// It waits for a limit, not for the next round.
+    pub limited: bool,
 }
 
 /// How sync stands for the space.
@@ -360,6 +451,9 @@ pub struct Status {
     pub compression: Compression,
     pub recall: AgentRecall,
     pub models: Vec<Model>,
+    /// Who writes the records: `model`, `labels`, `agent`, `exchanges`.
+    pub writer: String,
+    pub queue: Queue,
     /// Absent when the store cannot be read.
     pub store: Option<Store>,
     /// Absent for a space that stays on this machine.
@@ -844,9 +938,40 @@ pub struct SettingsInfo {
     /// A work space: no second opinion, ever.
     pub work: bool,
     pub language: LanguageInfo,
+    /// Who writes the records: `model`, `labels`, `agent`, `exchanges`.
+    pub writer: Choice,
+    pub pace: Pace,
+    pub start_chars: StartChars,
+    /// What is kept of the commands of helpers: `full`, `short`, `off`.
+    pub helper_commands: Choice,
+    /// A session that moves into another project is given its memory.
+    pub arrival: bool,
     pub second_opinion: SecondOpinionSetting,
     /// The patterns of the repositories kept out of this memory.
     pub deny: Vec<String>,
+}
+
+/// A setting with a few values, as the program reads it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    pub name: String,
+    /// Why the line of the config cannot be used, when it cannot.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Pace {
+    /// 0 is off: a round after every turn.
+    pub minutes: u64,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct StartChars {
+    pub value: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -939,6 +1064,8 @@ pub struct AgentInfo {
     pub hooks: HookCount,
     pub mcp: bool,
     pub paragraph: bool,
+    /// The command that replaces an outdated plugin, when it is one.
+    pub repair: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -991,6 +1118,8 @@ pub struct RecordAudit {
 #[serde(default)]
 pub struct Available {
     pub ollama: KindModels,
+    #[serde(rename = "ollama-local")]
+    pub ollama_local: KindModels,
     pub opencode: KindModels,
     pub claude: KindModels,
     pub codex: KindModels,
@@ -1001,7 +1130,7 @@ pub struct Available {
 #[serde(default)]
 pub struct KindModels {
     pub models: Vec<String>,
-    /// The list came from the provider just now (Ollama Cloud, OpenCode Go).
+    /// The list came from the provider just now (Ollama, OpenCode Go).
     pub live: bool,
 }
 
@@ -1009,6 +1138,8 @@ pub struct KindModels {
 #[serde(default)]
 pub struct Efforts {
     pub ollama: Vec<String>,
+    #[serde(rename = "ollama-local")]
+    pub ollama_local: Vec<String>,
     pub opencode: Vec<String>,
     pub claude: Vec<String>,
     pub codex: Vec<String>,

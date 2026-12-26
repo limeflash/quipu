@@ -18,6 +18,8 @@ pub mod session;
 pub mod sessions;
 pub mod settings;
 pub mod sharing;
+pub mod slider;
 pub mod storage;
 pub mod telegram;
 pub mod user;
+pub mod writing;

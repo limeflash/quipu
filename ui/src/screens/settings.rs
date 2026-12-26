@@ -80,6 +80,7 @@ pub fn Settings() -> impl IntoView {
                 Load::Failed(failure) => view! { <Failed failure=failure/> }.into_any(),
                 Load::Ready => view! {
                     <Memory info=info reload=reload/>
+                    <crate::screens::writing::Writing info=info reload=reload/>
                     <KeptOut info=info reload=reload/>
                 }
                 .into_any(),
@@ -92,7 +93,7 @@ pub fn Settings() -> impl IntoView {
 }
 
 /// The title of a block: its tag and the line under it.
-fn head(tag: &'static str, line: &'static str) -> impl IntoView {
+pub(crate) fn head(tag: &'static str, line: &'static str) -> impl IntoView {
     view! {
         <div style="display: flex; flex-direction: column; gap: 2px; padding: 16px 0 12px">
             <span class="t3 mono" style="font-size: 12px">{tr(tag)}</span>
@@ -142,6 +143,13 @@ fn store_codex_note(state: &str) {
 #[component]
 fn Agents() -> impl IntoView {
     let agents = RwSignal::new(api::AgentsInfo::default());
+    let status = ctx().status;
+    let space = move || {
+        status.with(|s| match s {
+            Some(Ok(s)) => s.space.clone(),
+            _ => String::new(),
+        })
+    };
     // What the last request said when it failed.
     let note = RwSignal::new(None::<String>);
     // The agent a request is running for, and whether it removes.
@@ -213,13 +221,24 @@ fn Agents() -> impl IntoView {
                         let panel_open = open.with(|o| o.as_deref() == Some(agent.id.as_str()));
                         let swatch = if on {
                             square(GREEN)
-                        } else if agent.any {
+                        } else if agent.any || agent.repair.is_some() {
                             square(AMBER)
                         } else {
                             OUTLINE.to_string()
                         };
                         let file = [("file", agent.file.clone())];
-                        let detail = if on {
+                        // The repair of a plugin that belongs to another space
+                        // is a command there; the button installs for this one.
+                        let repair = agent.repair.clone();
+                        let elsewhere = repair.as_ref().is_some_and(|command| {
+                            !command.ends_with(&format!(" --space {}", space()))
+                        });
+                        let detail = if let Some(command) = &repair {
+                            tf(
+                                "The installed OpenCode plugin is not the one this program installs. Run: {command}",
+                                &[("command", command.clone())],
+                            )
+                        } else if on {
                             tf("Hooks, the MCP server and a block in {file}", &file)
                         } else if agent.any {
                             tf(
@@ -249,10 +268,13 @@ fn Agents() -> impl IntoView {
                             Some(true) => (tr("Removing…"), "#85868C"),
                             Some(false) => (tr("Installing…"), "#85868C"),
                             None if on => (tr("Installed for this space"), "#C9CACE"),
+                            None if repair.is_some() => (tr("Outdated plugin"), AMBER),
                             None if agent.any => (tr("Partly installed"), AMBER),
                             None => (tr("Not installed"), "#85868C"),
                         };
-                        let button = if !on {
+                        let button = if repair.is_some() {
+                            tr("Update")
+                        } else if !on {
                             tr("Install")
                         } else if panel_open {
                             tr("Cancel")
@@ -343,7 +365,7 @@ fn Agents() -> impl IntoView {
                                     {quiet}
                                 </span>
                                 <span style=format!("font-size: 12px; white-space: nowrap; color: {state_color}")>{state}</span>
-                                <button type="button" class="btn" disabled=any_busy on:click=go style=button_style>{button}</button>
+                                {(!elsewhere).then(|| view! { <button type="button" class="btn" disabled=any_busy on:click=go style=button_style>{button}</button> })}
                             </div>
                             {strong}
                             {panel}
