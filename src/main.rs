@@ -3,6 +3,7 @@
 mod access;
 mod agent_eval;
 mod agents;
+mod allowed;
 mod answer;
 mod antigravity;
 mod arrival;

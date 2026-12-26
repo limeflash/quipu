@@ -342,7 +342,14 @@ fn command_dir(command: &str, cwd: &Path, escapes: bool) -> Option<PathBuf> {
             trust::program_of(&mut statement.split_whitespace())
                 .is_some_and(|program| trust::is_shell(&program.to_ascii_lowercase()))
         };
-        if !bare.split([';', '&', '|', '\n', '(']).any(runs_shell) {
+        // `X="a b" bash`: a value with a space in it is still one word.
+        let mut flat = bare.clone();
+        for (text, _) in quoted.iter().filter(|(t, _)| !t.contains(['`', '$'])) {
+            for quote in ['"', '\''] {
+                flat = flat.replace(&format!("={quote}{text}{quote}"), "=_");
+            }
+        }
+        if !flat.split([';', '&', '|', '\n', '(']).any(runs_shell) {
             return None;
         }
         let bodies = hook::heredocs(command).into_iter();
@@ -948,7 +955,16 @@ impl Session<'_> {
             {
                 continue;
             }
-            let keep_text = later || richness(&old_text, &text) >= richness(&text, &old_text);
+            // What changed has its last wording, however short: a rule by any
+            // difference, another fact by a word that is new ("port 5433").
+            let changed = if version.project == USER_SCOPE {
+                normalized(&old_text) != normalized(&text)
+            } else {
+                let known = tokenize(&old_text);
+                tokenize(&text).iter().any(|word| !known.contains(word))
+            };
+            let keep_text =
+                later || !changed && richness(&old_text, &text) >= richness(&text, &old_text);
             self.rewrites(&mut version, &old);
             version.seen = old.seen.saturating_add(1);
             let mut sources = old.sources.clone();
@@ -1038,10 +1054,10 @@ impl Session<'_> {
             let query = Query {
                 text: &subject,
                 project: Some(project),
-                limit: MAX_RELATED,
+                limit: 4 * MAX_RELATED,
                 ..Query::default()
             };
-            index
+            let mut found: Vec<Version> = index
                 .ask(|index| index.search(&query))?
                 .into_iter()
                 .filter(|hit| hit.superseded_by.is_none())
@@ -1050,7 +1066,11 @@ impl Session<'_> {
                 // Without a model the exchanges of later sessions are there
                 // already.
                 .filter(|r| r.kind != EXCHANGE || !self.came_later(r, &[]))
-                .collect()
+                .collect();
+            // An exchange takes only the room that decisions leave.
+            found.sort_by_key(|r| r.kind == EXCHANGE);
+            found.truncate(MAX_RELATED);
+            found
         };
         // What is already known about the user, so that a changed rule
         // revises its record instead of standing beside it.
@@ -1174,6 +1194,11 @@ impl Session<'_> {
                         call.note =
                             "a record about the user is lost: its check got no answer".into();
                         self.log_call(USER_SCOPE, &Call::default(), 0, 0, Some(&no.why));
+                        self.append_call_line(&Value::Obj(vec![
+                            ("at".into(), Value::Str(time::iso_utc(self.opts.now))),
+                            ("session".into(), Value::Str(self.id.clone())),
+                            ("lost_rule".into(), Value::Bool(true)),
+                        ]));
                         None
                     }
                     // Nothing of this part is written yet: it waits whole,
@@ -1331,7 +1356,7 @@ impl Session<'_> {
                 let said = said && lasting;
                 call.note = format!("checked a record about the user: {said}");
                 self.log_call(USER_SCOPE, &call, 0, 0, None);
-                Ok((said && self.user_check_agrees(&user)).then_some(allows))
+                Ok((said && self.user_check_agrees(&user)?).then_some(allows))
             }
             Err(no) if no.got == Got::Unusable => Ok(None),
             Err(no) => Err(no),
@@ -1348,24 +1373,35 @@ impl Session<'_> {
 
     /// The space's decision model on the same words and statement, if it
     /// has one: on 98 unseen cases the writing model alone let in one
-    /// one-task request in four. No answer counts as no.
-    fn user_check_agrees(&mut self, user: &str) -> bool {
+    /// one-task request in four. Without its answer the rule waits, as
+    /// without the writing model's; that one works, so no other session does.
+    fn user_check_agrees(&mut self, user: &str) -> Result<bool, NoAnswer> {
         let Some(check) = self.opts.user_check else {
-            return true;
+            return Ok(true);
         };
         let (agrees, note) = match check.doubts_text(user) {
             Ok((doubted, opinion)) => (
-                !doubted,
+                Ok(!doubted),
                 format!("{}: p(rule)={:.2}", check.name, opinion.useful),
             ),
-            Err(why) => (false, format!("{}: no answer: {why}", check.name)),
+            Err(why) => {
+                let why = format!("{}: no answer: {why}", check.name);
+                let got = Got::Empty;
+                (
+                    Err(NoAnswer {
+                        why: why.clone(),
+                        got,
+                    }),
+                    why,
+                )
+            }
         };
         let line = Value::Obj(vec![
             ("at".to_string(), Value::Str(time::iso_utc(self.opts.now))),
             ("session".to_string(), Value::Str(self.id.clone())),
             ("project".to_string(), Value::Str(USER_SCOPE.to_string())),
             ("user_check".to_string(), Value::Str(note)),
-            ("agrees".to_string(), Value::Bool(agrees)),
+            ("agrees".to_string(), Value::Bool(agrees == Ok(true))),
         ]);
         self.append_call_line(&line);
         agrees
@@ -1937,6 +1973,10 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
         }
     }
 
+    let config = match space::read_config(opts.space_dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => space::Config::default(),
+        config => config?,
+    };
     let mut sessions: Vec<(String, Vec<Event>)> = Vec::new();
     for path in spool::list(&spool)? {
         match read_event(&path) {
@@ -2018,6 +2058,27 @@ fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
             if let Some(index) = &mut written
                 && exchanges_written(index, &id, &events)?
             {
+                continue;
+            }
+        }
+
+        // What the space has come to refuse since is not sent, and closes
+        // the session as it would at the hook.
+        match crate::hook::refused_since(events.iter().map(|e| &e.event), &config) {
+            Ok(None) => {}
+            Ok(Some(_)) if opts.dry_run => continue,
+            Ok(Some(rule)) => {
+                crate::hook::refuse(opts.space_dir, &id, &rule);
+                for event in &events {
+                    let day = &time::iso_utc(opts.now)[..10];
+                    move_into(&event.path, &opts.space_dir.join(EVENTS_DIR).join(day))?;
+                }
+                Failures::settle(opts.space_dir, &id);
+                continue;
+            }
+            // The disk did not answer: asked again in the next round.
+            Err(()) => {
+                report.failed += 1;
                 continue;
             }
         }
@@ -2539,9 +2600,23 @@ pub struct Calls {
     pub doubted: u64,
     /// See [`capture::Event::unknown_opening`]: each name and its prompts.
     openings: BTreeMap<String, u64>,
+    /// Records about the user left out because their check gave no answer in
+    /// three rounds.
+    pub lost_rules: u64,
 }
 
 impl Calls {
+    /// Of a week, since nothing else is left of them.
+    pub fn lost_rules(space_dir: &Path, now: u64) -> Option<String> {
+        let since = time::iso_utc(now.saturating_sub(7 * 86_400));
+        let lost = calls_since(space_dir, &since).lost_rules;
+        (lost > 0).then(|| {
+            format!(
+                "{lost} thing(s) you said about yourself or how you work were not recorded in the last 7 days: the model that checks them gave no answer three times. Say them again, or write them with `quipu add`."
+            )
+        })
+    }
+
     pub fn unknown_openings(&self) -> Option<String> {
         let names: Vec<String> = self.openings.keys().map(|n| format!("<{n}>")).collect();
         (!names.is_empty()).then(|| {
@@ -2576,6 +2651,8 @@ pub fn calls_since(space_dir: &Path, since: &str) -> Calls {
             total.doubted += num("doubted");
         } else if let Some(name) = v.str_at("unknown_opening") {
             *total.openings.entry(name.to_string()).or_default() += 1;
+        } else if v.get("lost_rule").is_some() {
+            total.lost_rules += 1;
         } else if v.get("user_check").is_some() {
             continue;
         } else if v.get("error").is_some() {
@@ -2716,6 +2793,7 @@ pub(crate) mod tests {
             "git commit -m @'\nit's done\n'@; Push-Location '../there'; make".to_string(),
             // The shell stands behind other words.
             "CI=1 timeout 60 bash -euxc 'date; cd ../there; make'".to_string(),
+            "X=\"a b\" bash -c 'cd ../there; make'".to_string(),
             "cat <<'EOF' | sudo bash\ncd ../there\nmake\nEOF".to_string(),
             "sudo -u deploy bash -c 'set -e; cd ../there; make'".to_string(),
             "arch -x86_64 zsh -c 'set -e; cd ../there; make'".to_string(),
@@ -2975,6 +3053,63 @@ pub(crate) mod tests {
                 && calls.contains("\"records\":3")
                 && calls.contains("\"backend\":\"fake:1\"")
         );
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn what_was_refused_after_its_capture_is_neither_sent_nor_recorded() {
+        let space = temp_space();
+        turn(&space, "s1", 1);
+        turn(&space, "s2", 11);
+        let work = space.join("work");
+        let file = work.join("a.rs").display().to_string();
+        spool(&space, 5, "s1", "event", "Edit", &file, "+ a", "");
+        fs::write(
+            space.join("config"),
+            format!("deny_paths = {}\n", work.display()),
+        )
+        .unwrap();
+        let dry = drain(&opts(&space, true), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        assert_eq!((dry.sessions, files(&space.join("spool"))), (1, 9));
+        let report = drain(&opts(&space, false), &chain(&space, vec![Ok(REPLY)])).unwrap();
+        assert_eq!((report.sessions, report.failed), (1, 0));
+        assert_eq!(titles(&space), [""; 0]);
+        assert_eq!(files(&space.join("spool")), 0);
+        let closed = crate::hook::closed(&space);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].session, "s1");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn exchanges_of_earlier_sessions_leave_room_for_a_decision() {
+        let space = temp_space();
+        let earlier = |id: u128, kind: &str, title: &str| Version {
+            id: id << 100,
+            hlc: id as u64,
+            machine: 7,
+            kind: kind.into(),
+            title: title.into(),
+            session: "s0".into(),
+            ..Version::default()
+        };
+        let mut records = vec![earlier(
+            1,
+            "decision",
+            "Make the start of the hook fast, the rest may wait",
+        )];
+        records.extend((2..20).map(|id| earlier(id, EXCHANGE, "make the hook fast")));
+        crate::log::append(&space, 7, &records).unwrap();
+        turn(&space, "s1", 1);
+        // Only a record that the model was shown can be replaced.
+        let reply = format!(
+            r#"{{"records":[{{"kind":"decision","title":"The hook goes first","what":"It starts at once.","sources":[1],"supersedes":"{}"}}]}}"#,
+            id_hex(1 << 100)
+        );
+        drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+        let replaced = Index::open(&space).unwrap().superseded().unwrap();
+        let all = titles(&space);
+        assert!(replaced.contains_key(&(1 << 100)), "{replaced:?} {all:?}");
         fs::remove_dir_all(&space).unwrap();
     }
 
@@ -4485,16 +4620,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_user_check_must_also_agree_and_no_answer_is_no() {
+    fn the_user_check_must_also_agree_and_is_waited_for() {
         let space = temp_space();
         let drafted = r#"{"records":[{"kind":"preference","title":"User wants Rust for scripting","what":"The user said they always want Rust."}],"summary":{"goal":"Pick a language"}}"#;
         let said = r#"{"said": true, "lasting": true, "allows": false}"#;
+        let known = || {
+            Index::open(&space)
+                .unwrap()
+                .by_project(USER_SCOPE, 10)
+                .unwrap()
+        };
         for (n, p, kept) in [
             (1, Some(0.3), false),
             (10, None, false),
-            (20, Some(0.9), true),
+            // The same turn again.
+            (0, Some(0.9), true),
         ] {
-            turn(&space, "s1", n);
+            if n > 0 {
+                turn(&space, "s1", n);
+            }
             let check = worth::Judge::scripted(0.65, move |text| {
                 assert!(text.contains("User wants Rust for scripting"), "{text}");
                 p
@@ -4507,7 +4651,9 @@ pub(crate) mod tests {
                 &chain(&space, vec![Ok(drafted), Ok(said)]),
             )
             .unwrap();
-            assert_eq!(report.dropped, usize::from(!kept), "{p:?}");
+            assert_eq!(report.failed, usize::from(p.is_none()), "{p:?}");
+            assert_eq!(report.dropped, usize::from(p == Some(0.3)), "{p:?}");
+            assert_eq!(known().len(), usize::from(kept), "{p:?}");
         }
         let calls = fs::read_to_string(space.join(CALLS_FILE)).unwrap();
         assert_eq!(calls.matches("\"user_check\"").count(), 3);
@@ -4564,6 +4710,12 @@ pub(crate) mod tests {
         assert_eq!(calls_since(&space, "1970").failed, 3, "each time is said");
         let calls = fs::read_to_string(space.join(CALLS_FILE)).unwrap();
         assert_eq!(calls.matches("a record about the user is lost").count(), 1);
+        assert!(
+            Calls::lost_rules(&space, NOW + 9000)
+                .unwrap()
+                .starts_with("1 ")
+        );
+        assert!(Calls::lost_rules(&space, NOW + 9 * 86_400).is_none());
         fs::remove_dir_all(&space).unwrap();
     }
 
@@ -4582,6 +4734,72 @@ pub(crate) mod tests {
         let kept = |session| Index::open(&space).unwrap().by_session(session).unwrap();
         assert!(kept("s1").is_empty(), "it waits whole");
         assert_eq!(kept("s2").len(), 3);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_decision_written_again_with_one_word_changed_has_the_new_wording() {
+        let space = temp_space();
+        let what = "The local server of the project listens on port";
+        for (n, port) in [
+            (1, "5432 by default"),
+            (11, "5433 by default"),
+            (21, "5433"),
+        ] {
+            turn(&space, "s1", n);
+            let reply = format!(
+                r#"{{"records":[{{"kind":"decision","title":"Port of the server","what":"{what} {port}","sources":[1]}}]}}"#
+            );
+            drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+        }
+        let mut all = Index::open(&space).unwrap().by_project("", 50).unwrap();
+        all.retain(|r| r.kind == "decision");
+        assert_eq!(all.len(), 1);
+        // The third says nothing new: the richer text stays.
+        assert!(all[0].what.contains("5433 by default"), "{}", all[0].what);
+        let kept = crate::log::history(&space, all[0].id).unwrap();
+        assert!(kept.iter().any(|v| v.what.contains("5432")));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_rule_written_again_with_one_word_changed_has_the_new_wording() {
+        let space = temp_space();
+        let said = r#"{"said": true, "lasting": true, "allows": false}"#;
+        let rule = |word: &str| {
+            format!(
+                r#"{{"records":[{{"kind":"preference","title":"User wants tests before a push","what":"The user {word} wants the fast tests to run before every push to the shared branch."}}]}}"#
+            )
+        };
+        for (n, word) in [(1, "always"), (11, "never")] {
+            turn(&space, "s1", n);
+            let drafted = rule(word);
+            let answers = chain(&space, vec![Ok(&drafted), Ok(said)]);
+            drain(&opts(&space, false), &answers).unwrap();
+        }
+        let rules = Index::open(&space)
+            .unwrap()
+            .by_project(USER_SCOPE, 10)
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert!(
+            rules[0].what.contains("user never wants"),
+            "{}",
+            rules[0].what
+        );
+        // Changed into a permission it waits, and the rule stands.
+        turn(&space, "s1", 21);
+        let drafted = rule("no longer");
+        let permits = r#"{"said": true, "lasting": true, "allows": true}"#;
+        let answers = chain(&space, vec![Ok(&drafted), Ok(permits)]);
+        drain(&opts(&space, false), &answers).unwrap();
+        let index = Index::open(&space).unwrap();
+        let after = index.by_project(USER_SCOPE, 10).unwrap();
+        assert_eq!((after.len(), &after[0].what), (1, &rules[0].what));
+        assert_eq!(
+            permission::list(&space, &index).unwrap().permissions.len(),
+            1
+        );
         fs::remove_dir_all(&space).unwrap();
     }
 
@@ -4875,10 +5093,11 @@ pub(crate) mod tests {
                 long_turn(&space, "s1", 100 * round + 10);
                 long_turn(&space, "s3", 100 * round + 40);
                 let report = drain(&opts_after(&space, 10 * round as u64), &chain).unwrap();
-                // Whose fault it is shows only behind an answer.
-                let expected = match round {
-                    0 | 1 => (0, 0, true),
-                    4 => (2, 2, false),
+                // Whose fault a refusal is shows only behind an answer; that
+                // of an empty reply a small request tells at once.
+                let expected = match (class, round) {
+                    (Class::Refused, 0 | 1) => (0, 0, true),
+                    (Class::Refused, 4) | (Class::Empty, 2) => (2, 2, false),
                     _ => (2, 0, false),
                 };
                 let parked = report.parked;
@@ -4889,9 +5108,15 @@ pub(crate) mod tests {
             long_turn(&space, "s2", 1000);
             for round in 5..9 {
                 let report = drain(&opts_after(&space, 10 * round), &chain).unwrap();
-                assert!(report.no_model.is_some());
+                assert_eq!(report.no_model.is_some(), class == Class::Refused);
             }
-            assert_eq!(backlog(&space), (4, 2));
+            // The only session there is ends as well.
+            let left = if class == Class::Refused {
+                (4, 2)
+            } else {
+                (0, 3)
+            };
+            assert_eq!(backlog(&space), left);
             fs::remove_dir_all(&space).unwrap();
         }
     }
@@ -4902,11 +5127,15 @@ pub(crate) mod tests {
         for (n, session) in ["s1", "s2", "s3"].into_iter().enumerate() {
             long_turn(&space, session, 1 + 10 * n);
         }
-        let (chain, asked) = fails_at(&space, &["Signed: "], Class::Empty);
-        for (minute, asks) in [(0, 2), (9, 0), (10, 2), (19, 0), (20, 2)] {
+        let (chain, asked) = fails_at(&space, &["Signed: ", "connection test"], Class::Empty);
+        for (minute, asks) in [(0, 3), (9, 0), (10, 3), (19, 0), (20, 3)] {
             let report = drain(&opts_after(&space, minute), &chain).unwrap();
             assert!(report.no_model.is_some());
-            assert_eq!(asked.replace(0), asks, "{minute}: with one repair");
+            assert_eq!(
+                asked.replace(0),
+                asks,
+                "{minute}: with one repair and one small request"
+            );
             for session in ["s1", "s2", "s3"] {
                 assert_eq!(Failures::of(&space, session).tries, 0);
                 assert_eq!(exchanges(&space, session), 1);

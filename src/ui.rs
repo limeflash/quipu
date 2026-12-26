@@ -622,6 +622,9 @@ impl Server {
         if let Some(line) = day.unknown_openings() {
             problem(line, None);
         }
+        if let Some(line) = drain::Calls::lost_rules(&self.dir, now) {
+            problem(line, None);
+        }
         let unfinished = crate::hook::closed(&self.dir)
             .iter()
             .filter(|c| c.why == crate::hook::Why::Unfinished)
@@ -667,7 +670,8 @@ impl Server {
                             "{} part(s) of the log are damaged and were read only in part.",
                             index.damaged
                         ),
-                        Some("reindex"),
+                        // The index may hold the last good copy.
+                        None,
                     );
                 }
                 let (summary, exchange) = (search::kind_hash(SUMMARY), search::kind_hash(EXCHANGE));

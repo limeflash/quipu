@@ -191,7 +191,11 @@ pub fn search(args: &[String]) -> i32 {
         },
         now_ms: time::now_ms(),
     };
-    let hits = match store.ask(|store| store.search(&query)) {
+    let allowed = match crate::allowed::Allowed::here(&dir) {
+        Ok(allowed) => allowed,
+        Err(why) => return fail(&why),
+    };
+    let hits = match store.ask(|store| allowed.search(store, &query)) {
         Ok(hits) => hits,
         Err(e) => return fail(&format!("cannot search: {e}")),
     };
@@ -278,9 +282,13 @@ pub fn get(args: &[String]) -> i32 {
     };
     // Housekeeping is best effort: the index is correct without it.
     let _ = store.maintain();
-    let r = match store.ask(|store| store.by_prefix(wanted)) {
+    let allowed = match crate::allowed::Allowed::here(&dir) {
+        Ok(allowed) => allowed,
+        Err(why) => return fail(&why),
+    };
+    let r = match store.ask(|store| allowed.by_prefix(store, wanted)) {
         Ok(Some(r)) => r,
-        Ok(None) => return fail(&format!("no single record matches {wanted:?}")),
+        Ok(None) => return no_record(wanted),
         Err(e) => return fail(&format!("cannot read the record: {e}")),
     };
     if args.has("json") {
@@ -600,6 +608,9 @@ pub fn status(args: &[String]) -> i32 {
     if let Some(line) = day.unknown_openings() {
         println!("prompts: {line}");
     }
+    if let Some(line) = crate::drain::Calls::lost_rules(&dir, now) {
+        println!("rules: {line}");
+    }
     if let Some(judge) = &health.judge {
         println!(
             "second opinion: {} — {} record(s) judged in the last 24 h, {} doubted",
@@ -875,10 +886,15 @@ pub fn reopen(args: &[String]) -> i32 {
 }
 
 /// The one record an id or the start of one names, or the failure to print.
+/// Also for one that is refused: that it is there is not told either.
+fn no_record(wanted: &str) -> i32 {
+    fail(&format!("no single record matches {wanted:?}"))
+}
+
 fn one_record(index: &Index, wanted: &str) -> Result<Version, i32> {
     match index.by_prefix(wanted) {
         Ok(Some(record)) => Ok(record),
-        Ok(None) => Err(fail(&format!("no single record matches {wanted:?}"))),
+        Ok(None) => Err(no_record(wanted)),
         Err(e) => Err(fail(&format!("cannot read the record: {e}"))),
     }
 }
@@ -900,8 +916,13 @@ pub fn history(args: &[String]) -> i32 {
         Ok(index) => index,
         Err(e) => return fail(&format!("cannot read the log: {e}")),
     };
+    let allowed = match crate::allowed::Allowed::here(&dir) {
+        Ok(allowed) => allowed,
+        Err(why) => return fail(&why),
+    };
     let head = match one_record(&index, wanted) {
-        Ok(head) => head,
+        Ok(head) if allowed.project(&head.project) => head,
+        Ok(_) => return no_record(wanted),
         Err(code) => return code,
     };
     let versions = match log::history(&dir, head.id) {
@@ -972,6 +993,9 @@ pub fn restore(args: &[String]) -> i32 {
     match crate::heads::restore(&dir, head.id, hlc) {
         Ok(restored) => {
             println!("#{} is again: {}", short_id(restored.id), restored.title);
+            for id in &restored.supersedes {
+                println!("  in place of #{}", short_id(*id));
+            }
             crate::sync::start_detached(&dir, args.get("space").unwrap_or(""));
             0
         }
@@ -1015,6 +1039,18 @@ pub fn forget(args: &[String]) -> i32 {
     }
 }
 
+/// The project a person names: a git address, or the key as Quipu writes it
+/// (`host/owner/repo`). That of a repository without a remote ends with its
+/// folder, on Windows `c:/…`, and is no address.
+fn project_key(text: &str) -> Option<String> {
+    let bare = text.trim().trim_matches('/');
+    let is_key = |text: &str| text.split('/').filter(|p| !p.is_empty()).count() >= 3;
+    let local = bare.starts_with(crate::project::LOCAL);
+    let address = || crate::project::normalize_remote(text).filter(|_| !local);
+    address()
+        .or_else(|| (is_key(bare) && (local || !bare.contains(':'))).then(|| bare.to_lowercase()))
+}
+
 /// `quipu move --space <name> --project <key> <session|#record>...`: puts the
 /// records those sessions wrote without a project, and the records named by
 /// id wherever they are, into `key`.
@@ -1026,15 +1062,7 @@ pub fn move_records(args: &[String]) -> i32 {
         Ok(dir) => dir,
         Err(code) => return code,
     };
-    // A git address, or the key as Quipu writes it (`host/owner/repo`).
-    let key = |text: &str| {
-        crate::project::normalize_remote(text).or_else(|| {
-            let text = text.trim().trim_matches('/');
-            (text.split('/').filter(|p| !p.is_empty()).count() >= 3 && !text.contains(':'))
-                .then(|| text.to_lowercase())
-        })
-    };
-    let Some(project) = args.get("project").and_then(key) else {
+    let Some(project) = args.get("project").and_then(project_key) else {
         return fail("--project takes a repository address, as host/owner/repo");
     };
     if args.rest.is_empty() {
@@ -1394,6 +1422,23 @@ fn join_pairing(dir: &std::path::Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_project_is_named_by_its_address_or_its_key() {
+        for (text, key) in [
+            ("git@github.com:Acme/App.git", Some("github.com/acme/app")),
+            ("github.com/Acme/App", Some("github.com/acme/app")),
+            (
+                "local/00ab/C:/Users/me/App",
+                Some("local/00ab/c:/users/me/app"),
+            ),
+            ("local/00ab/users/me/app/", Some("local/00ab/users/me/app")),
+            ("c:/users/me/app", None),
+            ("app", None),
+        ] {
+            assert_eq!(super::project_key(text).as_deref(), key, "{text}");
+        }
+    }
+
     #[test]
     fn a_switch_never_takes_the_next_flag_as_its_value() {
         let words: Vec<String> = ["x.json", "--force", "--map", "m.txt", "--dry-run"]

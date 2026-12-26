@@ -746,6 +746,48 @@ fn check(
     }
 }
 
+/// The rule that refuses one of these waiting events now: it may be younger
+/// than they are. Judged by what was kept of them. The error is that it could
+/// not be told within the time.
+pub(crate) fn refused_since<'a>(
+    events: impl IntoIterator<Item = &'a capture::Event>,
+    config: &space::Config,
+) -> Result<Option<String>, ()> {
+    let (deny, paths) = (&config.deny_remotes, &config.deny_paths);
+    if deny.is_empty() && paths.is_empty() {
+        return Ok(None);
+    }
+    for event in events {
+        let shell = matches!(event.tool.as_str(), "Bash" | "PowerShell" | "shell");
+        let when = |is: bool| {
+            if is {
+                event.input.clone()
+            } else {
+                String::new()
+            }
+        };
+        let raw = capture::Raw {
+            cwd: event.cwd.clone(),
+            command: when(shell),
+            prompt: when(event.kind == capture::Kind::Prompt),
+            ..capture::Raw::default()
+        };
+        match reaches(
+            Path::new(&event.cwd),
+            event,
+            &raw,
+            deny,
+            paths,
+            &Limits::HOOK,
+        ) {
+            Ok(Verdict::Unchecked) => return Err(()),
+            Ok(_) => {}
+            Err(rule) => return Ok(Some(rule)),
+        }
+    }
+    Ok(None)
+}
+
 /// Judges a note the agent wrote as [`check`] judges an edit: by the files it
 /// names and by its text. One that names something refused closes the session.
 pub(crate) fn judge_note(
@@ -892,9 +934,10 @@ impl<'a> Fence<'a> {
 
     /// Whether `path` is in a refused folder or repository.
     fn refuses(&mut self, path: &Path) -> bool {
+        let near = !self.paths.is_empty() && !self.elsewhere(path);
         self.late()
-            || (!self.paths.is_empty() && !self.elsewhere(path) && self.in_folder(path))
-            || (!self.deny.is_empty() && self.in_repository(path))
+            || (near && self.in_folder(path))
+            || ((near || !self.deny.is_empty()) && self.in_repository(path))
     }
 
     /// Whether `path` is on another machine while every refused folder is on
@@ -944,8 +987,9 @@ impl<'a> Fence<'a> {
         verdict
     }
 
-    /// Whether `path` is in a repository `deny` names. Each folder is looked
-    /// at once, and each repository asked once.
+    /// Whether `path` is in a repository `deny` names, or in a worktree of
+    /// one in a refused folder. Each folder is looked at once, and each
+    /// repository asked once.
     fn in_repository(&mut self, path: &Path) -> bool {
         let kind = std::fs::symlink_metadata(path).map(|m| m.file_type()).ok();
         // A file cannot hold a repository: its folder is what counts.
@@ -989,6 +1033,16 @@ impl<'a> Fence<'a> {
                 .find_map(|dir| project::remote_rule(dir, self.deny))
             {
                 self.rule = Some(format!("deny_remotes = {rule}"));
+                return true;
+            }
+            // Only a worktree has a file there; its repository may lie in a
+            // refused folder.
+            let worktree = |dir: &&PathBuf| dir.join(".git").is_file();
+            if holds
+                .iter()
+                .filter(worktree)
+                .any(|dir| self.folder_refused(dir))
+            {
                 return true;
             }
             if !holds.is_empty() {
@@ -2184,6 +2238,29 @@ mod tests {
         assert!(one("shell", "command", argv));
         let input = vec![("command", str("make")), ("workdir", str("acme work"))];
         assert!(denied_call(&space, &code, "shell", input, &[], &paths));
+    }
+
+    #[test]
+    fn a_worktree_outside_a_refused_folder_is_refused_with_its_repository() {
+        let base = crate::newfile::scratch("fence-worktree");
+        let own = base.join("work/api/.git/worktrees/fix");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("commondir"), "../..\n").unwrap();
+        for (name, git) in [
+            ("fix", own),
+            ("mine", base.join("private/.git/worktrees/m")),
+        ] {
+            std::fs::create_dir_all(base.join(name).join("src")).unwrap();
+            let link = format!("gitdir: {}\n", git.display());
+            std::fs::write(base.join(name).join(".git"), link).unwrap();
+        }
+        let paths = [base.join("work").to_string_lossy().into_owned()];
+        let denied = |command: &str| {
+            let input = vec![("command", json::Value::Str(command.into()))];
+            denied_call(&base.join("space"), &base, "Bash", input, &[], &paths)
+        };
+        assert!(!denied("cd mine/src && make"));
+        assert!(denied("cd fix/src && make"));
     }
 
     #[test]

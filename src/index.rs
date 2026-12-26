@@ -497,6 +497,11 @@ impl Index {
         search::superseded(&self.parts())
     }
 
+    /// See [`search::successors`].
+    pub fn successors(&self, id: u128) -> io::Result<Vec<u128>> {
+        search::successors(&self.parts(), id)
+    }
+
     /// The record that the next state of a topic is written to, which may not
     /// be there yet, and the topic's records that were replaced: written to
     /// one of them it would stay hidden. One moved to another project would be
@@ -508,6 +513,18 @@ impl Index {
         loop {
             match self.by_prefix(&id_hex(id))? {
                 Some(moved) if moved.project != project || moved.is_mark() => {}
+                // One moved here from another project keeps its id. What has
+                // replaced the topic's own record is none.
+                None if closed.is_empty() => {
+                    let mut here = self.current_with(&search::topic_term(key))?;
+                    here.retain(|(m, ..)| {
+                        !m.deleted
+                            && m.project == search::project_hash(project)
+                            && !replaced.contains_key(&m.id)
+                    });
+                    let last = here.iter().max_by_key(|(m, ..)| (m.hlc, m.id));
+                    return Ok((last.map_or(id, |(m, ..)| m.id), closed));
+                }
                 _ if replaced.contains_key(&id) => closed.push(id),
                 _ => return Ok((id, closed)),
             }
@@ -592,10 +609,23 @@ impl Index {
     }
 }
 
-/// Removes every run. The next open rebuilds the index from the log.
+/// Removes every run. The next open rebuilds the index from the log. Not
+/// while a part of the log cannot be read whole: the runs may hold the last
+/// good copy of it.
 pub fn clear(space_dir: &Path) -> io::Result<usize> {
+    let runs = list_runs(&space_dir.join(RUNS_DIR))?;
+    let damaged = Index::open_without(space_dir, runs.clone())?.damaged;
+    if damaged > 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{damaged} part(s) of the log cannot be read whole, and the index may hold the \
+                 last good copy of their records; it was left as it is"
+            ),
+        ));
+    }
     let mut removed = 0;
-    for path in list_runs(&space_dir.join(RUNS_DIR))? {
+    for path in runs {
         fs::remove_file(path)?;
         removed += 1;
     }
@@ -1035,6 +1065,25 @@ mod tests {
     }
 
     #[test]
+    fn a_topic_goes_on_in_the_record_that_was_moved_with_it() {
+        let space = temp_space();
+        let id = keyed_id(&["acme", "decision/storage"]);
+        for (hlc, project) in [(1, "acme"), (2, "other")] {
+            let version = Version {
+                project: project.into(),
+                topic_key: "decision/storage".into(),
+                ..record(id, hlc, "storage is sqlite")
+            };
+            log::append(&space, 1, &[version]).unwrap();
+        }
+        let index = Index::open(&space).unwrap();
+        assert_eq!(index.topic("other", "decision/storage").unwrap().0, id);
+        assert_ne!(index.topic("acme", "decision/storage").unwrap().0, id);
+        assert_ne!(index.topic("third", "decision/storage").unwrap().0, id);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
     fn a_topic_goes_on_in_a_new_record_when_its_own_is_closed() {
         let space = temp_space();
         let step = |id: u128, hlc: u64, project: &str, replaced: &[u128]| {
@@ -1096,6 +1145,24 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn the_index_is_not_cleared_while_the_log_is_damaged() {
+        let space = temp_space();
+        append(&space, 1, TAIL_SEGMENTS as u128);
+        Index::open(&space).unwrap().maintain().unwrap();
+        let segment = log::segments(&space).unwrap().remove(0);
+        let whole = fs::read(&segment).unwrap();
+        fs::write(&segment, &whole[..whole.len() - 3]).unwrap();
+        let count = || Index::open(&space).unwrap().current().unwrap().len();
+        let before = count();
+        assert!(clear(&space).is_err());
+        assert_eq!(count(), before, "the run still has the record");
+        fs::write(&segment, &whole).unwrap();
+        assert_eq!(clear(&space).unwrap(), 1);
+        assert_eq!(count(), before);
+        fs::remove_dir_all(&space).unwrap();
     }
 
     #[test]

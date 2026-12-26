@@ -19,6 +19,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::allowed::Allowed;
 use crate::index::Index;
 use crate::json::{self, Value};
 use crate::lookup;
@@ -242,9 +243,10 @@ impl Server {
                 .clamp(1, MAX_LIMIT),
             now_ms: time::now_secs() * 1000,
         };
+        let allowed = self.allowed()?;
         let mut index = self.open()?;
         let hits = index
-            .ask(|index| index.search(&query))
+            .ask(|index| allowed.search(index, &query))
             .map_err(|e| format!("search failed: {e}"))?;
         let scope = project
             .as_deref()
@@ -308,10 +310,16 @@ impl Server {
         }
     }
 
+    /// Asked at every call: the rules can change while the server runs.
+    fn allowed(&self) -> Result<Allowed, String> {
+        Allowed::read(&self.space_dir, self.project.as_deref())
+    }
+
     fn record(&self, index: &mut Index, args: &Value) -> Result<Version, String> {
         let id = arg_str(args, "id").ok_or("id is required")?;
+        let allowed = self.allowed()?;
         index
-            .ask(|index| index.by_prefix(id))
+            .ask(|index| allowed.by_prefix(index, id))
             .map_err(|e| format!("the record cannot be read: {e}"))?
             .ok_or_else(|| {
                 format!(
@@ -350,7 +358,14 @@ impl Server {
             }
             let cursor = arg_str(args, "cursor");
             let limit = arg_num(args, "limit");
-            let page = lookup::page(&self.space_dir, &mut index, session, cursor, limit)?;
+            let page = lookup::page(
+                &self.space_dir,
+                &mut index,
+                &self.allowed()?,
+                session,
+                cursor,
+                limit,
+            )?;
             return Ok(json::to_string(&page));
         }
         let focus = self.record(&mut index, args)?;
@@ -361,12 +376,14 @@ impl Server {
             ));
         }
         let every_project = arg_bool(args, "all_projects");
+        let allowed = self.allowed()?;
         let mut elsewhere = 0;
         let all: Vec<Version> = index
             .ask(|index| index.by_session(&focus.session))
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|r| !r.deleted && r.kind != SUMMARY)
+            .filter(|r| allowed.project(&r.project))
             .filter(|r| {
                 let keep = every_project || r.project == focus.project;
                 elsewhere += usize::from(!keep);
@@ -399,10 +416,12 @@ impl Server {
     }
 
     fn projects(&self) -> Result<String, String> {
-        let projects = self
+        let allowed = self.allowed()?;
+        let mut projects = self
             .open()?
             .ask(|index| index.projects())
             .map_err(|e| e.to_string())?;
+        projects.retain(|(key, _)| allowed.project(key));
         if projects.is_empty() {
             return Ok("The memory has no records yet.".to_string());
         }
@@ -936,6 +955,28 @@ mod tests {
             let text = instructions(&s.space_dir, false);
             assert!(text.contains(&format!("written in {language}.")), "{text}");
         }
+        std::fs::remove_dir_all(&s.space_dir).unwrap();
+    }
+
+    #[test]
+    fn a_project_refused_after_its_records_were_kept_is_not_served() {
+        let s = server();
+        let ask = |tool, args| call(&s, tool, args).0;
+        let search = r#"{"query":"hook","all_projects":true,"limit":1}"#;
+        assert!(ask("mem_projects", "{}").contains("o/other"));
+        let rule = "deny_remotes = github.com/o/other\n";
+        std::fs::write(s.space_dir.join(space::CONFIG_FILE), rule).unwrap();
+        assert!(!ask("mem_projects", "{}").contains("o/other"));
+        let found = ask("mem_search", search);
+        assert!(found.contains("Hook does not fsync"), "{found}");
+        let named = ask(
+            "mem_search",
+            r#"{"query":"hook","project":"github.com/o/other"}"#,
+        );
+        assert!(!named.contains("Elsewhere"), "{named}");
+        assert!(call(&s, "mem_get", r#"{"id":"dddd0000"}"#).1);
+        let around = ask("mem_timeline", r#"{"id":"aaaa0000","all_projects":true}"#);
+        assert!(!around.contains("Side trip"), "{around}");
         std::fs::remove_dir_all(&s.space_dir).unwrap();
     }
 
