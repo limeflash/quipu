@@ -2792,6 +2792,8 @@ pub struct DayCalls {
     pub backend: String,
     pub calls: u64,
     pub input_tokens: u64,
+    /// Of the input tokens, those read from the provider's cache.
+    pub cached_tokens: u64,
     pub output_tokens: u64,
 }
 
@@ -2835,6 +2837,7 @@ pub fn calls_by_day(space_dir: &Path, since: &str) -> Vec<DayCalls> {
         };
         row.calls += 1;
         row.input_tokens += v.num_at("in").unwrap_or(0);
+        row.cached_tokens += v.num_at("cached").unwrap_or(0);
         row.output_tokens += v.num_at("out").unwrap_or(0);
     }
     out.sort_by(|a, b| (&a.day, &a.backend).cmp(&(&b.day, &b.backend)));

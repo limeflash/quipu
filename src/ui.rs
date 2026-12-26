@@ -1077,6 +1077,7 @@ impl Server {
                             ("backend", Value::Str(d.backend)),
                             ("calls", Value::Num(d.calls as f64)),
                             ("input_tokens", Value::Num(d.input_tokens as f64)),
+                            ("cached_tokens", Value::Num(d.cached_tokens as f64)),
                             ("output_tokens", Value::Num(d.output_tokens as f64)),
                         ])
                     })
@@ -2492,7 +2493,7 @@ mod tests {
         fs::write(
             server.dir.join("state/calls.jsonl"),
             format!(
-                "{{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":100,\"out\":10,\"records\":2,\"dry_run\":false}}\n\
+                "{{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":100,\"cached\":40,\"out\":10,\"records\":2,\"dry_run\":false}}\n\
                  {{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":50,\"out\":5,\"records\":1,\"dry_run\":false}}\n\
                  {{\"at\":\"{at}\",\"second_opinion\":\"x\",\"judged\":3,\"doubted\":1,\"in\":9}}\n\
                  {{\"at\":\"{at}\",\"unknown_opening\":\"new-message\"}}\n",
@@ -2527,9 +2528,10 @@ mod tests {
             (
                 day.num_at("calls"),
                 day.num_at("input_tokens"),
+                day.num_at("cached_tokens"),
                 day.num_at("output_tokens")
             ),
-            (Some(2), Some(150), Some(15))
+            (Some(2), Some(150), Some(40), Some(15))
         );
 
         let (_, yes) = get(
