@@ -26,12 +26,6 @@ const OWN_SUMMARY_LIMIT: usize = 1200;
 const OTHER_SUMMARY_LIMIT: usize = 400;
 const MAX_OTHER_SESSIONS: usize = 2;
 const MAX_RECORDS: usize = 12;
-/// Rules about the user that every block had room for before they got a
-/// share of characters, and what the shorter header freed since. At the
-/// default size the rules take no more than the two before the project's
-/// memory is placed, so that none of it is lost.
-const RULES_ALWAYS: usize = 10;
-const HEADER_SAVED: usize = 200;
 /// Traps met in more than one session (DESIGN.md §3.9).
 const MAX_LESSONS: usize = 5;
 /// How many of a project's `learning` records are read to find them.
@@ -364,11 +358,7 @@ fn draw(
     // The rules' first share, then the project's memory, then more rules in
     // what is left.
     let room = budget.saturating_sub(out.chars().count() + CLOSE.len());
-    let before = start_block::rules(&about, room, RULES_ALWAYS)
-        .chars()
-        .count();
-    let share = start_block::RULES_FIRST.min(before + HEADER_SAVED + (budget - BUDGET));
-    let first = start_block::rules(&about, share.min(room), usize::MAX);
+    let first = start_block::rules(&about, start_block::RULES_FIRST.min(room));
     out.push_str(&first);
     let project_at = out.len();
     if !lately.is_empty() {
@@ -455,7 +445,6 @@ fn draw(
     out.push_str(&start_block::rules(
         &about,
         left.min(start_block::RULES_MOST),
-        usize::MAX,
     ));
     out.push_str(&rest);
     out.push_str(CLOSE);
@@ -1137,28 +1126,6 @@ mod tests {
     }
 
     #[test]
-    fn at_the_default_size_more_rules_take_no_room_from_the_project() {
-        let title = |n: u64| format!("Record {n} {}", "x".repeat(150));
-        let records: Vec<Version> = (0..12)
-            .map(|n| record(u128::from(n) << 96, "decision", "agent", &title(n), n))
-            .collect();
-        let rules = |count: u64| -> Vec<Version> {
-            (0..count)
-                .map(|n| record(u128::from(n + 100) << 96, "preference", "agent", "Short", n))
-                .collect()
-        };
-        let shown = |about: &[Version]| {
-            let block = render("p", "s", "startup", &records, about, &never, None, &[], NOW);
-            block.unwrap().matches("[decision] Record").count()
-        };
-        // Ten lines about the user and the longer header there used to be
-        // left room for eleven of these records, however many rules there
-        // were.
-        assert!(shown(&rules(10)) >= 11);
-        assert!(shown(&rules(80)) >= 11);
-    }
-
-    #[test]
     fn rules_get_their_share_first_and_more_only_in_room_left_over() {
         let long = "y".repeat(150);
         let about: Vec<Version> = (0..60)
@@ -1187,6 +1154,9 @@ mod tests {
             let end = to.unwrap_or(block.len() - CLOSE.len());
             (block[from..end].chars().count(), block)
         };
+        // At the default size too the rules' share comes before the project's.
+        let (rules, _) = section(3200, &records);
+        assert!((1700..=1900).contains(&rules), "{rules}");
         // A project that fills its part: the rules keep their first share.
         let (rules, block) = section(4600, &records);
         assert!((1700..=2100).contains(&rules), "{rules}\n{block}");

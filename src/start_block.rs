@@ -32,17 +32,17 @@ pub fn note(setting: &str) -> Option<String> {
     })
 }
 
-/// The section about the user: at most `most` of `lines`, in their order, in
-/// at most `cap` characters. A line that does not fit is skipped, and how
+/// The section about the user: `lines`, in their order, in at most `cap`
+/// characters. A line that does not fit is skipped, and how
 /// many are not shown is said.
-pub fn rules(lines: &[String], cap: usize, most: usize) -> String {
+pub fn rules(lines: &[String], cap: usize) -> String {
     const HEADING: &str = "\n## About the user (holds in every project)\n";
     let more = |n: usize| format!("- {n} more: mem_search(query)\n");
     let take = |cap: usize| {
         let (mut out, mut used, mut shown) = (String::new(), HEADING.len(), 0);
         for line in lines {
             let len = line.chars().count();
-            if shown < most && used + len <= cap {
+            if used + len <= cap {
                 out.push_str(line);
                 used += len;
                 shown += 1;

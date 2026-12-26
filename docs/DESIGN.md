@@ -357,7 +357,7 @@ project card (§8.2), highest-priority entries
 A line that does not fit is skipped, and shorter ones after it are still shown.
 
 - Budget 3,200 chars *(tune)*, or the space's `start_chars`, up to 9,000 (a number outside 3,200–9,000 is brought to the nearer end, anything else is 3,200, and `quipu status` says so); titles, not bodies; recalled text has the closing tag stripped. Claude Code cuts hook text above 10,000 characters and quotes and line breaks count twice there, so a block full of them is made shorter.
-- **The share of the rules and facts about the user:** first up to 1,900 characters, then the project's memory, then more of them in what is left, 4,000 in all. At a budget near 3,200 the first share is smaller where the rules are short: what ten of them take plus 200 characters, so that project memory is not pushed out. **Source:** engram.md §5.5 and §9.1.8 (`inject.go:41-143, 176-190`).
+- **The share of the rules and facts about the user:** first up to 1,900 characters, then the project's memory, then more of them in what is left, 4,000 in all. At 3,200 too: where the rules fill their share, fewer lines of the project are shown. **Source:** engram.md §5.5 and §9.1.8 (`inject.go:41-143, 176-190`).
 - Held records (instruction-like text, §7.1) are left out of every section: records, session summaries, about the user.
 - Record order: agent-written → captured evolving kinds and bugfixes → other captured → imported notes on read code (`inject.go:89-99`).
 - **Change:** candidates are selected by *updated* time. The fork's block still selects by `created_at`, so a long session's summary can fall out of the window (engram.md §9.2.3, `store.go:4806`).
