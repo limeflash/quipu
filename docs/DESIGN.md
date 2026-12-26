@@ -155,6 +155,16 @@ Order (engram.md §2.2 "cleaning order", `capture.go:158-202`): cut `<private>` 
 
 ---
 
+### 2.4 Sessions from before
+
+`quipu import sessions claude` takes past transcripts of the Claude Code folders that belong to the space, started by hand only. Each is read line by line, turned into hook payloads by the converter of §12.0, and goes through the same classification, redaction and fence as a live event; a refused session is left out whole, and so is one whose folder is gone while the space refuses repositories, since its remote cannot be asked. A line longer than a hook payload may be is passed over and counted.
+
+A session that has events or records already is not taken, nor one written in the last ten minutes. One taken is marked, so a run again adds nothing, and a session enters the queue whole or not at all. Events are named by their own time, and the records made from them are dated by it: old work does not pass for the latest, and does not replace what was learned after it.
+
+The queue is apart from the spool. A locked drain moves one part (cut at a turn end) into the spool after a round that went well, so live work waits behind at most one part; a drain makes its usual few rounds, and the rest waits for the next one. `status` counts the sessions waiting. `--dry-run` writes nothing and says sessions, turns, events, size and an estimate of model calls (size over the size of a part of a request, at least one a session).
+
+Codex transcripts are not taken: the form of their messages and tool results is not established here. Files of helper agents beside a Claude Code transcript are not read.
+
 ## 3. Compression
 
 ### 3.1 Where and when it runs

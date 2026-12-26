@@ -166,6 +166,9 @@ pub fn run(args: &[String]) -> i32 {
     let Some(args) = parse(args) else {
         return fail("a flag is missing its value");
     };
+    if args.rest.first().is_some_and(|w| w == "sessions") {
+        return crate::old_sessions::run(&args);
+    }
     let (Some("engram"), Some(file)) = (
         args.rest.first().map(String::as_str),
         args.rest.get(1).map(String::as_str),

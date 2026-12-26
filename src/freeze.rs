@@ -51,7 +51,7 @@ const NOT_RUN: &[&str] = &[
     "[Request interrupted by user",
 ];
 
-struct Session {
+pub(crate) struct Session {
     out: Vec<Value>,
     stats: Stats,
     tool_uses: HashMap<String, (String, Value)>,
@@ -198,26 +198,49 @@ impl Session {
     }
 }
 
-/// Converts a whole transcript (JSON lines) into payloads, in order.
-pub fn freeze(transcript: &str) -> (Vec<Value>, Stats) {
-    let mut session = Session {
-        out: Vec::new(),
-        stats: Stats::default(),
-        tool_uses: HashMap::new(),
-        last_text: String::new(),
-        active: false,
-        id: String::new(),
-        cwd: String::new(),
-        at: 0,
-    };
-    for line in transcript.lines().filter(|l| !l.trim().is_empty()) {
-        match json::parse(line) {
-            Ok(entry) => session.line(&entry),
-            Err(_) => session.stats.unparsed += 1,
+/// A transcript taken line by line, so a large one is never held whole.
+impl Session {
+    pub(crate) fn new() -> Session {
+        Session {
+            out: Vec::new(),
+            stats: Stats::default(),
+            tool_uses: HashMap::new(),
+            last_text: String::new(),
+            active: false,
+            id: String::new(),
+            cwd: String::new(),
+            at: 0,
         }
     }
-    session.end_turn();
-    (session.out, session.stats)
+
+    /// The payloads the line completed, in order.
+    pub(crate) fn push_line(&mut self, line: &str) -> Vec<Value> {
+        if !line.trim().is_empty() {
+            match json::parse(line) {
+                Ok(entry) => self.line(&entry),
+                Err(_) => self.stats.unparsed += 1,
+            }
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    /// The end of the transcript: what closes the last turn.
+    pub(crate) fn finish(mut self) -> (Vec<Value>, Stats) {
+        self.end_turn();
+        (self.out, self.stats)
+    }
+}
+
+/// Converts a whole transcript (JSON lines) into payloads, in order.
+pub fn freeze(transcript: &str) -> (Vec<Value>, Stats) {
+    let mut session = Session::new();
+    let mut out = Vec::new();
+    for line in transcript.lines() {
+        out.extend(session.push_line(line));
+    }
+    let (rest, stats) = session.finish();
+    out.extend(rest);
+    (out, stats)
 }
 
 fn redact_strings(value: Value) -> Value {

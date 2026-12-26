@@ -526,6 +526,9 @@ pub fn status(args: &[String]) -> i32 {
     let health = health_of(&dir);
     let (waiting, parked, chain) = (health.waiting, health.parked, &health.chain);
     println!("capture: {waiting} event(s) waiting in the spool, {parked} session(s) parked");
+    if let Some(line) = crate::old_sessions::status(&dir) {
+        println!("{line}");
+    }
     // Recent sessions the agents wrote but the space never got, or got in
     // part; nothing when all of them arrived whole.
     for line in crate::coverage::lines(&dir, args.get("space").unwrap_or("")) {

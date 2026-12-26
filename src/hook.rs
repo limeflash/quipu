@@ -18,7 +18,7 @@ use crate::{capture, json, project, space, spool};
 /// Hard limit on the hook's lifetime.
 const DEADLINE: Duration = Duration::from_secs(2);
 /// Larger payloads are not read; the event is skipped.
-const MAX_PAYLOAD: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_PAYLOAD: u64 = 32 * 1024 * 1024;
 
 /// How long the process a check is handed to may take: a disk that has not
 /// answered by then is not going to.
@@ -363,9 +363,39 @@ fn capture_once(args: &[String]) -> Option<()> {
     Some(())
 }
 
+/// The fence for an event read from an old transcript, which no hook waits
+/// for. A refusal closes the session as it does live, if `mark` says so.
+pub(crate) fn admits(
+    event: &capture::Event,
+    raw: &capture::Raw,
+    config: &space::Config,
+    space_dir: &Path,
+    mark: bool,
+) -> bool {
+    let (deny, paths) = (&config.deny_remotes, &config.deny_paths);
+    if deny.is_empty() && paths.is_empty() {
+        return true;
+    }
+    let cwd = folder_of(event, raw);
+    // A folder that is gone cannot be asked for its remote.
+    let unknown = cwd.trim().is_empty() || (!deny.is_empty() && !Path::new(cwd).is_dir());
+    if unknown || marker(space_dir, &event.session).exists() {
+        return false;
+    }
+    match reaches(Path::new(cwd), event, raw, deny, paths, &Limits::RECHECK) {
+        Ok(verdict) => matches!(verdict, Verdict::Clean),
+        Err(rule) => {
+            if mark {
+                refuse(space_dir, &event.session, &rule);
+            }
+            false
+        }
+    }
+}
+
 /// Directories that are never captured: every space's data and the eval
 /// corpus beside it.
-fn private_roots() -> Vec<PathBuf> {
+pub(crate) fn private_roots() -> Vec<PathBuf> {
     space::eval_home()
         .into_iter()
         .chain(space::home())

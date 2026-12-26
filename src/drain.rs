@@ -43,7 +43,7 @@ const IDLE_SECS: u64 = 600;
 /// A session with no change and no end is taken as it is after this long.
 const ABANDONED_SECS: u64 = 24 * 3600;
 /// Rendered activity per model call.
-const MAX_BATCH_CHARS: usize = 24_000;
+pub(crate) const MAX_BATCH_CHARS: usize = 24_000;
 const MAX_TOUCHES: usize = 50;
 const MAX_RECORDED_LINES: usize = 40;
 /// Records of earlier sessions shown beside a batch.
@@ -653,7 +653,10 @@ fn links_without_effect(
 
 impl Session<'_> {
     fn next_hlc(&mut self, index: &Index) -> u64 {
-        self.hlc = index.next_hlc(self.opts.now * 1000, None).max(self.hlc + 1);
+        // An imported session's records keep its own time.
+        let (space, now) = (self.opts.space_dir, self.opts.now);
+        let at = crate::old_sessions::dated(space, &self.id, now, self.worked_at);
+        self.hlc = index.next_hlc(at * 1000, None).max(self.hlc + 1);
         self.hlc
     }
 
@@ -2001,11 +2004,17 @@ pub fn run_locked(opts: &Options, chain: &Chain) -> io::Result<Option<Report>> {
     };
     let mut total = Report::default();
     let mut result = Ok(());
-    for _ in 0..MAX_ROUNDS {
+    for n in 0..MAX_ROUNDS {
         match round(opts, chain, true) {
             Ok(report) => {
                 let worked = report.sessions > 0 && report.failed == 0 && report.no_model.is_none();
+                let healthy = report.failed == 0 && report.no_model.is_none();
                 total.add(report);
+                // Old sessions come in one part at a time, behind live work.
+                let more = healthy && !opts.dry_run && n + 1 < MAX_ROUNDS;
+                if more && crate::old_sessions::feed(opts.space_dir) {
+                    continue;
+                }
                 if !worked || opts.dry_run {
                     break;
                 }

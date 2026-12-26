@@ -24,6 +24,7 @@ mod json;
 mod log;
 mod mcp;
 mod newfile;
+mod old_sessions;
 mod project;
 mod prompt;
 mod quality;
@@ -84,6 +85,7 @@ usage: quipu <command>
   uninstall <agent> --space <name> take exactly those out again
   agents --space <name>            which agents are connected
   setup --space <name>             print the settings that connect an agent; changes nothing
+  import sessions claude --space <name> [--since DATE] [--project KEY] [--dry-run]
   import engram <export.json> --space <name> [--map FILE] [--dry-run] [--force] [--reproject]
                                    take the old memory in from its own export
   rotate --space <name> --yes      a new key for the space; the other machines take the new pairing string

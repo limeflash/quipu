@@ -145,6 +145,15 @@ pub fn lines(space_dir: &Path, space_name: &str) -> Vec<String> {
     )
 }
 
+/// Where Claude Code keeps the transcripts that belong to this space.
+pub(crate) fn claude_roots(home: &Path, space_name: &str) -> Vec<PathBuf> {
+    sources(home, space_name)
+        .into_iter()
+        .filter(|s| s.format == Format::Claude)
+        .map(|s| s.root)
+        .collect()
+}
+
 /// The places whose sessions this space should hold: every Claude config
 /// directory and Codex, unless installed into another space (then its
 /// sessions are that space's). One installed nowhere is kept: that is the

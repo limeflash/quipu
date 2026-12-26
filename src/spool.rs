@@ -15,7 +15,12 @@ const EXT: &str = "json";
 /// No fsync: this runs on every tool call, and a flush would cost more than
 /// one event lost to a power cut is worth (DESIGN.md §2.2).
 pub fn write(dir: &Path, body: &str) -> io::Result<()> {
-    newfile::create(dir, &newfile::stem(time::now_nanos()), EXT, |tmp| {
+    write_at(dir, time::now_nanos(), body)
+}
+
+/// [`write`] for an event of another time, which its name then says.
+pub fn write_at(dir: &Path, nanos: u128, body: &str) -> io::Result<()> {
+    newfile::create(dir, &newfile::stem(nanos), EXT, |tmp| {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
