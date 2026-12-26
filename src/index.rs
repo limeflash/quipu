@@ -34,7 +34,7 @@ use crate::run::{self, Run};
 use crate::search::{self, Found, Meta, Part, Query, Stage, id_range};
 use crate::store::Store;
 
-const RUNS_DIR: &str = "index/runs";
+pub const RUNS_DIR: &str = "index/runs";
 /// The tail is written out as a run once it spans this many segments.
 const TAIL_SEGMENTS: usize = 4;
 /// Runs of similar size are merged when there are this many of them.
@@ -72,6 +72,19 @@ pub struct Index {
     unreadable: Vec<PathBuf>,
     /// Log segments that were cut short or damaged.
     pub damaged: usize,
+    /// The log's generation from before anything was read.
+    generation: String,
+}
+
+/// Removes the runs that name one of `ids` and those that do not open: they
+/// may hold the text of an erased record. Readers take the log instead.
+pub fn drop_runs(_alone: &log::Alone, space_dir: &Path, ids: &HashSet<u128>) -> io::Result<()> {
+    for path in list_runs(&space_dir.join(RUNS_DIR))? {
+        if Run::open(&path).is_err() || log::names_any(&fs::read(&path)?, ids) {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
 }
 
 /// The name a run uses for an original log segment: a hash of
@@ -111,6 +124,7 @@ impl Index {
     }
 
     fn open_without(space_dir: &Path, unreadable: Vec<PathBuf>) -> io::Result<Index> {
+        let generation = log::generation(space_dir);
         let mut found = Vec::new();
         let mut stale = Vec::new();
         let mut paths = list_runs(&space_dir.join(RUNS_DIR))?;
@@ -197,6 +211,7 @@ impl Index {
             redundant,
             unreadable,
             damaged,
+            generation,
         })
     }
 
@@ -240,6 +255,15 @@ impl Index {
     }
 
     fn tidy(&mut self) -> io::Result<()> {
+        // What this index holds may have been erased since it was opened,
+        // and must not be written back.
+        let Some(_shared) = log::Shared::take(&self.space_dir)? else {
+            return Ok(());
+        };
+        if log::generation(&self.space_dir) != self.generation {
+            let unreadable = std::mem::take(&mut self.unreadable);
+            *self = Index::open_without(&self.space_dir, unreadable)?;
+        }
         let dir = self.space_dir.join(RUNS_DIR);
         if self.tail_segments.len() >= TAIL_SEGMENTS {
             let path = run::write(&dir, self.tail.records().to_vec(), &self.tail_segments)?;
@@ -483,13 +507,22 @@ impl Index {
         let mut id = keyed_id(&[project, key]);
         loop {
             match self.by_prefix(&id_hex(id))? {
-                Some(moved) if moved.project != project => {}
+                Some(moved) if moved.project != project || moved.is_mark() => {}
                 _ if replaced.contains_key(&id) => closed.push(id),
                 _ => return Ok((id, closed)),
             }
             number += 1;
             id = keyed_id(&[project, key, &number.to_string()]);
         }
+    }
+
+    /// The id `parts` name, or where that record was erased the next one.
+    pub fn unerased(&self, parts: &[&str]) -> io::Result<u128> {
+        let mut id = keyed_id(parts);
+        while self.by_prefix(&id_hex(id))?.is_some_and(|v| v.is_mark()) {
+            id = keyed_id(&[&id_hex(id), crate::record::ERASED]);
+        }
+        Ok(id)
     }
 
     /// The current version of every record whose current version has

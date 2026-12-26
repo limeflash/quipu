@@ -89,12 +89,14 @@ impl Intake {
                     .ok_or("another import into this space is running")?,
             )
         };
-        let known: HashSet<u128> = Index::open(dir)
+        let mut known: HashSet<u128> = Index::open(dir)
             .and_then(|mut index| index.ask(|index| index.current()))
             .map_err(|e| format!("cannot read the log: {e}"))?
             .iter()
             .map(|entry| entry.meta.id)
             .collect();
+        // What was erased here does not come back from another memory.
+        known.extend(log::erased(dir).map_err(|e| format!("cannot read the log: {e}"))?);
         let mut waiting = translate::load(dir).map_err(|e| e.to_string())?;
         // A run that ended between the log and this file left both.
         waiting.retain(|_, v| !known.contains(&v.id));

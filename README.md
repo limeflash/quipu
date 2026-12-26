@@ -111,7 +111,7 @@ Records travel as sealed packs through any S3-compatible bucket or a shared fold
 
 Also:
 
-- **History, not overwrites.** Records are versioned: `quipu history` lists every version, `quipu restore` brings one back, `quipu forget` takes a record out of every answer on every machine.
+- **History, not overwrites.** Records are versioned: `quipu history` lists every version, `quipu restore` brings one back, `quipu forget` takes a record out of every answer on every machine and keeps its text in the history; `quipu erase` removes the text itself, for good.
 - **Work and personal apart by construction.** A *space* is its own directory, key, store and model chain. A process opens exactly one, and every command takes `--space` with no default. Deny lists (`deny_remotes`, `deny_paths`) drop events from repositories that must not be there, before disk.
 - **Closed sessions.** A session that names a refused folder or repository is closed: it gets nothing from the memory and is not recorded, whatever it does next. `quipu status` lists closed sessions with the time and the rule. A call that could not be checked in time closes its session only until a process of its own has checked it, seconds as a rule. A new session has the memory at once; to open a closed one, its owner presses *Open session* on the Security page, or runs `quipu reopen --space <name> <session>` in a terminal. Away from the computer it can be done from a phone: connect a Telegram bot of your own on the same page, and it writes when a session is closed and opens it when you say so. No path, project or text of the work goes to Telegram.
 - **Zero crates in the memory.** Storage, index, full-text search, JSON, the MCP server and the HTTP server behind the page are written here on `std`. HTTPS goes through the system `curl`.
@@ -241,6 +241,7 @@ Every command takes `--space <name>`. `quipu` with no arguments prints the full 
 | `search [--project K] [--strict] [--limit N] [--json] <query>` | search records; says how each hit was found |
 | `get <id>` · `history <id>` | one record in full; every version of it |
 | `restore <id> [--version N]` · `forget <id>` | make an earlier version current; take a record out of every answer |
+| `erase <id> [--keep ID,ID]` | remove a record's text for good: its versions, the exchanges, summaries and stored events that hold it, here, in the shared store and on the other machines. Shows everything first and asks at a terminal. It cannot reach backups or the agents' own transcripts |
 | `add --kind … --title … --what …` | write one record by hand (redacted like any other) |
 | `move --project <host/owner/repo> <session>…` | file a session's project-less records under a project |
 | `sync` · `store check` | publish and take packs; test the store |

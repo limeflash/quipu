@@ -998,7 +998,7 @@ impl Session<'_> {
             .into_iter()
             .filter(|r| r.origin == CAPTURED && (r.project == project || r.project == USER_SCOPE))
             .collect();
-        let summary_id = record::keyed_id(&[&self.id, project, SUMMARY]);
+        let summary_id = index.ask(|index| index.unerased(&[&self.id, project, SUMMARY]))?;
         let previous = mine
             .iter()
             .find(|r| r.id == summary_id)
@@ -2099,14 +2099,23 @@ const LOCK_FILE: &str = "state/drain.lock";
 /// while the spool was being read is not left for the next trigger.
 const MAX_ROUNDS: usize = 5;
 
+/// Holds the space's drain lock. `None` when a drain holds it now.
+pub fn exclusive(space_dir: &Path) -> io::Result<Option<Lock>> {
+    Lock::take(&space_dir.join(LOCK_FILE))
+}
+
 /// Runs [`drain`] unless another drain of this space is running. The lock
 /// keeps several processes from calling the model at once and tells a drain
 /// that the claims it finds are orphans. Returns `None` when another drain
 /// holds the lock.
 pub fn run_locked(opts: &Options, chain: &Chain) -> io::Result<Option<Report>> {
-    let Some(_lock) = Lock::take(&opts.space_dir.join(LOCK_FILE))? else {
+    let Some(_lock) = exclusive(opts.space_dir)? else {
         return Ok(None);
     };
+    // Not over events that an erasure has still to remove.
+    if !crate::erase::caught_up(opts.space_dir, crate::sync::exclusive)? {
+        return Ok(None);
+    }
     let mut total = Report::default();
     let mut result = Ok(());
     for _ in 0..MAX_ROUNDS {

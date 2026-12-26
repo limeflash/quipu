@@ -289,7 +289,7 @@ A captured record about the user that lets an agent do something hard to take ba
 
 **Decision: our own files on `std::fs`** — an append-only log of record versions as the source of truth, and derived indexes beside it.
 
-- **Log.** `log/<machine_id>/<hlc>-<pid>.seg`. Each writer process writes a whole segment (one drain batch, one import chunk) to a temp file, fsyncs, renames. A segment is immutable once named. Records are length-prefixed and checksummed; a torn or corrupt segment is skipped and reported, never half-read. Other machines' segments arrive through sync into their own `log/<their id>/`.
+- **Log.** `log/<machine_id>/<hlc>-<pid>.seg`. Each writer process writes a whole segment (one drain batch, one import chunk) to a temp file, fsyncs, renames. A segment is immutable once named; only erasing (below) replaces one. Records are length-prefixed and checksummed; a torn or corrupt segment is skipped and reported, never half-read. Other machines' segments arrive through sync into their own `log/<their id>/`.
 - **Compaction** (`log::compact`, built 2026-12-21). Many small segments of one machine become one, so that the number of files stops growing with the number of drains.
   - *What is merged.* Whole segments at least an hour old and under 1 MiB, oldest first. They go into outputs of up to 4 MiB. A group is written only when it has at least 32 inputs. A damaged segment is never an input: it stays where it is, reported by every reader, and is never declared covered. The rest of its group is compacted without it.
   - *Nothing is claimed or moved.* Claiming by rename, as first planned, would hide the inputs from readers before their output exists. The steps are:
@@ -313,6 +313,27 @@ A captured record about the user that lets an agent do something hard to take ba
     - Segments under an hour old are not touched, so a normal push happens before its inputs are merged.
   - *Retention is still not built.* Compaction keeps every version, which is what `history` and sync read. Dropping versions beyond §1.3 is a later step.
   - Who runs it: a drain, once per round, under the drain lock. That is the one process that runs often and long.
+- **Erasing** (`src/erase.rs`, `quipu erase`). `forget` hides a record and keeps its text in the log. `erase` takes the text off this machine and out of the shared store, and cannot be undone. It is the only operation that takes anything out of a segment.
+  - *What goes.* All versions of the record; the exchanges and summaries that share a passage with one of them (about 40 letters in a row, or a whole short title or field); the stored events the record cites or that share such a passage, in the spool, the archive and among the parked and set-aside ones; suggested permissions and other files with such a passage that Quipu keeps in the space or left in its scratch folders or among its copies of the agents' settings. If the person gives a word or phrase (a leaked password), every record and event that holds it goes too, also a record of an import that still waits for a translation. The whole list is shown first. `--keep` leaves a record out of it. Records of other kinds that share a passage are shown and stay, and so are the other exchanges and summaries of the session, which may tell the same in other words.
+  - *Who can do it.* The person: at a terminal, by typing `erase`, or on the page, by typing the record's title. It is not an MCP tool. What was shown carries a check: if the memory has changed since in a way that changes the list, nothing is erased and the list is shown again.
+  - *What stays.* A **mark** for each record: a version with the kind `erased`, the deletion flag, the id and the clock, and no text and no project. An earlier version of the program reads it as a deletion. The id is closed for good: it is in the list `log/erased`, and no writer can append another version of it. What has a derived id (a topic, a session's summary) goes on under a new one.
+  - *Locks.* Erasing holds the drain lock (compaction runs under it) and the sync lock, both taken without waiting. While it changes the log it also holds `state/log.lock` alone. Every append and every write of an index run holds that one shared and checks, under it, the list and whether the log changed since the index was opened. So a process that still has the text in memory cannot write it back.
+  - *The steps, and what a kill leaves at each.*
+
+    | Step | Killed before it is done |
+    |---|---|
+    | 1. The job is written to `state/erase/<n>.job` (temporary file, flush, rename): the ids, the marks' clock, the names of the event files and of the other files. No text | The old state. Nothing has been touched |
+    | 2. The marks are appended to the log as one segment | A job. The record may be gone from the answers or not yet |
+    | 3. The ids go into `log/erased` (replaced whole) | A job. The marks may be there twice, which is one version |
+    | 4. Each segment that names an id is replaced by one without those versions, under the same name (temporary file, flush, rename). The other frames are copied byte for byte, also the ones that this program cannot read | A job. Each segment is the old one or the new one, whole |
+    | 5. Index runs that name an id or do not open, and half-written files in the log and the index, are removed; `log/generation` changes | A job. The index is short of runs, which readers replace by reading the log |
+    | 6. The event files, the lines of waiting records and the other files are removed | A job. A file that is gone already is no error |
+    | 7. `state/erase/store` is written: the store has to be cleaned | A job |
+    | 8. The job file is removed | A job, whose steps change nothing any more |
+
+    A job is finished from step 2 on by the next drain or sync cycle, before it does anything else; one that cannot have both locks does not run. Every step may be repeated. A segment keeps its name because covers files, index runs and the list of sent segments speak of it by name; one left with no version stays as an empty segment until compaction.
+  - *A damaged segment* keeps its unreadable rest, since other records may be in it. If an id is still named there, `quipu status` says so.
+  - *Out of reach*, and said before the person confirms: Time Machine and other backups, snapshots and old versions kept by the disk or by the provider of the store, the agents' own transcripts, what was already sent to a model, files the person made (an export, an evaluation set), and a machine that does not sync again. A leaked password has to be changed all the same.
 - **Index** (`index/`, never synced, rebuildable with `quipu reindex`): an id map (latest version → segment, offset), immutable sorted full-text runs merged in the background (dictionary + postings; read with seek, since `std` has no mmap), and one small `head` file per project holding what the session-start block needs. A run is flushed to disk before it is renamed into place. A run that cannot be read for a question (a search, the session-start block, a drain, housekeeping) is removed, or left out while it cannot be, its segments are read from the log, and the question is asked again. When the log itself is damaged, a search says so: a record may be missing.
 - **Source:** DEPENDENCIES.md row 1 already says so; lessons.md "own the code"; the rename pattern is the one the fork measured in production.
 - **Rejected: the system SQLite through `extern`** (engram.md §9.3 q1).
@@ -512,6 +533,12 @@ Measured on a stand-in for a bucket that the tests run on this machine (objects 
 - **A repository without a remote is `local/<machine>/<root path>`,** as §1.2 always said: its records had no project at all, and so were synced. Its files are its own even when the session sits in another repository.
 - **A shell command is placed by its own `cd`,** not by the first command seen in that folder.
 
+**Erased records.** The marks (§4.1) travel like any version.
+
+- *This machine's packs.* The first cycle after an erasure opens each pack this machine has in the store. One that holds an erased version is replaced: the rest of it is stored under a new number, the list of sent segments is changed to that number, and then the old pack is deleted. Killed in between, the rest is in the store twice, which changes nothing. `state/erase/store` holds the numbers already looked at and goes when all have been; a pack that does not open is tried again every cycle and reported.
+- *The other machines.* A machine that takes a mark writes a job for itself before the mark enters its log, and finishes it in the same cycle, or in the next drain if one is running. It finds its own stored events by the versions it holds. It erases only the records that are marked: others of its own that tell the same are not shown to anybody there, so they stay. Then it cleans its own packs. A machine writes only under its own name, so the packs of one that never syncs again stay; `quipu rotate` writes everything anew without what was erased.
+- *Coming late.* Versions of an erased record are not taken from a pack, whatever their clock says.
+
 Not built: acknowledgements and compaction, the server, `local_only` for a named project.
 
 ### 6.5 Work stays out, by construction
@@ -690,7 +717,7 @@ The text of a failed call is cleaned before it is stored: the keys that call use
 
 ### 10.2 CLI
 
-`hook`, `context`, `mcp`, `drain [--dry-run]`, `search`, `get`, `status`, `doctor`, `probe`, `sync`, `pair show|join`, `rotate`, `init`, `install`, `uninstall`, `import`, `export`, `reindex`, `eval …`.
+`hook`, `context`, `mcp`, `drain [--dry-run]`, `search`, `get`, `forget`, `restore`, `erase`, `status`, `doctor`, `probe`, `sync`, `pair show|join`, `rotate`, `init`, `install`, `uninstall`, `import`, `export`, `reindex`, `eval …`.
 
 - `install` writes the hooks and the MCP entry for one agent and one space, and a marked block of instructions into that agent's instruction file; `uninstall` removes exactly what `install` wrote. **Source:** lessons.md LightRAG — a rule kept pointing agents at a tool that no longer existed. The OpenCode plugin is a file that an update of the program does not rewrite: `status`, `agents` and the page say when the installed one is not the text `install` would write for the program path and space it holds, and name the command that repairs it.
 - `import` reads quipu-archive's data through its own export command, never by opening `~/.engram`; imported records get `origin=imported` and pass through the redactor. The space's `deny_remotes` and `deny_paths` apply: an old project whose own folder or resolved repository is refused, and any session that ran in a refused folder, is left out. `--reproject` does not move or remove records imported earlier.
@@ -832,6 +859,8 @@ A fake backend returns, in turn: empty content, text in the wrong field, invalid
 | 4 writers × 10 rounds | 919 | 0 | 0 | 0 / 300 | 0 | 23 |
 | 8 × 60 | 6,315 | 0 | 0 | 0 / 300 | 0 | 220 |
 | 8 × 40, after the fixes below | 4,545 | 0 | 0 | 0 / 300 | 0 | 173 |
+
+**Kill during an erasure (2026-12-26, this Mac, debug build, `QUIPU_TEST_KILLS=200 cargo test kills_at_random`).** Each round fills a space, starts an erasure in a process of its own, appends records from another one meanwhile and kills the first at a random moment; in every other round only after its job is written. 200 rounds: 46 left the old state, 125 a job, 29 had finished. After the job was finished as the next drain would, the erased text was in no file of the space, and every version of every other record was there with the same content. A second test stops the erasure at each of its steps in turn, and once more while it is finished. Not yet run on Windows.
 
 Not yet run on Windows. The temporary files are what killed writers leave under `log/` and `index/runs/`. They were never read and never removed; a drain now removes those older than an hour.
 

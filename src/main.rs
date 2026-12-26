@@ -15,6 +15,7 @@ mod cli;
 mod context;
 mod coverage;
 mod drain;
+mod erase;
 mod eval;
 mod freeze;
 mod grounding;
@@ -83,6 +84,10 @@ usage: quipu <command>
                                    make an earlier version current again; nothing is removed
   forget --space <name> <id>       take a record out of every answer, on every machine;
                                    restore brings it back
+  erase --space <name> <id> [--keep <id>,<id>]
+                                   remove a record's text for good, with the exchanges, summaries
+                                   and stored events that hold it, here, in the shared store and
+                                   on the other machines; shows all of it and asks, at a terminal
   move --space <name> --project <host/owner/repo> <session|#record>...
                                    put records those sessions wrote with no project into it,
                                    and records named by id from whatever project they are in
@@ -199,6 +204,7 @@ fn main() {
         Some("history") => cli::history(&args[1..]),
         Some("restore") => cli::restore(&args[1..]),
         Some("forget") => cli::forget(&args[1..]),
+        Some("erase") => erase::command(&args[1..]),
         Some("move") => cli::move_records(&args[1..]),
         Some("install") => cli::agent_change(&args[1..], true),
         Some("uninstall") => cli::agent_change(&args[1..], false),
