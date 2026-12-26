@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use crate::drain::{self, Lock};
 use crate::index::{self, Index};
 use crate::json::{self, Value};
+use crate::old_sessions;
 use crate::record::{EXCHANGE, SUMMARY, Version, fnv64, id_hex, parse_id};
 use crate::{log, newfile, space, sync, time};
 
@@ -232,6 +233,10 @@ fn event_files(space_dir: &Path) -> io::Result<Vec<PathBuf>> {
     for dir in [space::SPOOL_DIR, drain::EVENTS_DIR, drain::PARKED_DIR] {
         files_under(&space_dir.join(dir), 1, &mut out)?;
     }
+    // Old sessions that wait to be fed to the drain, or are being read.
+    for dir in [old_sessions::QUEUE_DIR, old_sessions::TMP_DIR] {
+        files_under(&space_dir.join(dir), 3, &mut out)?;
+    }
     Ok(out)
 }
 
@@ -314,6 +319,18 @@ fn erase_waiting(space_dir: &Path, ids: &HashSet<u128>) -> io::Result<()> {
     } else {
         newfile::replace_private(&path, &lines.concat())
     }
+}
+
+/// Closes the sessions of what goes to a later import of their transcripts,
+/// before the events that name some of them are removed.
+fn bar_sessions<'a>(
+    space_dir: &Path,
+    records: impl Iterator<Item = &'a str>,
+    events: &BTreeSet<String>,
+) -> io::Result<()> {
+    let mut named = event_files(space_dir)?;
+    named.retain(|path| events.contains(&name_of(path)));
+    old_sessions::bar(space_dir, records, &named)
 }
 
 fn cited(versions: &[Version]) -> HashSet<&str> {
@@ -444,6 +461,8 @@ pub fn run(space_dir: &Path, request: &Request, seen: &str) -> Result<Plan, Stri
             .map_err(text)?
             .ok_or(BUSY)?,
     );
+    // One that reads old sessions would queue what is being erased.
+    let _old = old_sessions::hold(space_dir).map_err(text)?.ok_or(BUSY)?;
     finish_all(space_dir).map_err(|e| format!("an earlier erasure cannot be finished: {e}"))?;
     let machine = space::read_config(space_dir).map_err(text)?.machine_id;
     if machine == 0 {
@@ -465,6 +484,8 @@ pub fn run(space_dir: &Path, request: &Request, seen: &str) -> Result<Plan, Stri
         events: plan.events.clone(),
         files: plan.files.clone(),
     };
+    let records = plan.records.iter().map(|f| f.record.session.as_str());
+    bar_sessions(space_dir, records, &job.events).map_err(text)?;
     let path = job.write(space_dir).map_err(text)?;
     finish(space_dir, &path).map_err(|e| {
         format!(
@@ -497,6 +518,7 @@ pub fn received(space_dir: &Path, marks: &[Version]) -> io::Result<()> {
     } else {
         files_with(space_dir, &Wanted::of(&held, ""), &cited(&held))?
     };
+    bar_sessions(space_dir, held.iter().map(|v| v.session.as_str()), &events)?;
     let job = Job {
         ids,
         mark: None,
@@ -693,6 +715,8 @@ fn finish(space_dir: &Path, path: &Path) -> io::Result<()> {
             remove(&file)?;
         }
     }
+    step()?;
+    old_sessions::drop_barred(space_dir)?;
     step()?;
     erase_waiting(space_dir, &job.ids)?;
     for id in &job.ids {

@@ -17,14 +17,17 @@ use crate::drain::{
 };
 use crate::index::Index;
 use crate::{
-    agents, coverage, freeze, helper_commands, hook, newfile, project, record, space, spool, time,
+    agents, coverage, freeze, helper_commands, hook, log, newfile, project, record, space, spool,
+    time,
 };
 
-const QUEUE_DIR: &str = "state/old-sessions/queue";
+pub const QUEUE_DIR: &str = "state/old-sessions/queue";
+/// Sessions something of was erased, a name each: never taken again.
+const ERASED_FILE: &str = "state/old-sessions/erased";
 /// A file for each session gone through: the end of its last turn, then the
 /// lines it held.
 const DONE_DIR: &str = "state/old-sessions/done";
-const TMP_DIR: &str = "state/old-sessions/tmp";
+pub const TMP_DIR: &str = "state/old-sessions/tmp";
 const LOCK_FILE: &str = "state/old-sessions/lock";
 /// A part ends at the first turn end past this many events, and a turn that
 /// never ends is cut at five times as many.
@@ -61,6 +64,9 @@ struct Found {
     live: usize,
     refused: usize,
     running: usize,
+    /// Left out whole.
+    forgotten: usize,
+    erased: usize,
     /// Lines over the hook's limit for one payload, or not text.
     lines_skipped: usize,
     unreadable: usize,
@@ -135,6 +141,12 @@ pub fn run(args: &Args) -> i32 {
         "left out: {} taken before, {} captured live, {} refused by the space, {} maybe still running",
         found.taken, found.live, found.refused, found.running
     );
+    if found.forgotten + found.erased > 0 {
+        println!(
+            "left out whole: {} session(s) with a forgotten record, {} with something erased",
+            found.forgotten, found.erased
+        );
+    }
     if found.lines_skipped + found.unreadable > 0 {
         println!(
             "not read: {} transcript line(s) too long or not text, {} transcript(s) that could not be read",
@@ -169,13 +181,15 @@ struct Known {
     /// records were made of.
     times: Vec<u64>,
     records: bool,
-    /// One of its records was forgotten: none of it may come back.
+    /// One of its records was forgotten, or something of it erased: none of
+    /// it may come back.
     forgotten: bool,
+    erased: bool,
 }
 
 impl Known {
     fn any(&self) -> bool {
-        self.records || !self.times.is_empty()
+        self.records || self.erased || self.forgotten || !self.times.is_empty()
     }
 
     /// Whether the turn from `start` to `end` is in the memory. Before
@@ -187,7 +201,9 @@ impl Known {
         let last = self.times.iter().max();
         let inside = first.is_some_and(|t| *t <= start) && last.is_some_and(|t| *t >= end);
         // Records that say nothing of their time: the whole session.
-        (self.records && self.times.is_empty())
+        self.forgotten
+            || self.erased
+            || (self.records && self.times.is_empty())
             || self.times.iter().any(near)
             || (end < horizon && inside)
     }
@@ -205,6 +221,23 @@ fn times_in(dir: &Path, out: &mut HashMap<String, Known>) {
             out.entry(event.session).or_default().times.push(event.at);
         }
     }
+}
+
+/// The sessions with a record that is forgotten now. The index does not give
+/// these out, so the log is read.
+fn forgotten(space_dir: &Path) -> io::Result<HashSet<String>> {
+    let mut newest: HashMap<u128, ((u64, u64), bool, String)> = HashMap::new();
+    log::visit(space_dir, &|_| false, &mut |_, read| {
+        for v in log::decode(&read?).0 {
+            let at = v.identity();
+            if newest.get(&v.id).is_none_or(|(seen, ..)| *seen < at) {
+                newest.insert(v.id, (at, v.deleted, v.session));
+            }
+        }
+        Ok(())
+    })?;
+    let gone = newest.into_values().filter(|(_, deleted, _)| *deleted);
+    Ok(gone.map(|(.., session)| session).collect())
 }
 
 /// A session's marker.
@@ -326,6 +359,8 @@ impl Take<'_> {
             }
         }
         let mut index = Index::open(self.dir)?;
+        let erased = barred(self.dir)?;
+        let forgotten = forgotten(self.dir)?;
         let mut files = Vec::new();
         for file in roots
             .iter()
@@ -340,9 +375,10 @@ impl Take<'_> {
             };
             let id = id.to_string();
             let mut held: Known = known.remove(&id).unwrap_or_default();
+            held.erased = erased.contains(&space::safe_name(&id));
+            held.forgotten = forgotten.contains(&id);
             for record in index.ask(|i| i.by_session(&id))? {
                 held.records = true;
-                held.forgotten |= record.deleted;
                 let times = record.sources.iter().filter_map(|s| captured_at(s));
                 held.times.extend(times.map(|nanos| nanos / 1_000_000_000));
             }
@@ -366,8 +402,6 @@ impl Take<'_> {
                 .is_some_and(|d| d.until > 0 && changed <= d.written);
             if same || queued.contains(&name) {
                 found.taken += 1;
-            } else if held.forgotten {
-                found.live += 1;
             } else if SystemTime::now()
                 .duration_since(changed)
                 .is_ok_and(|age| age < RUNNING)
@@ -447,7 +481,17 @@ impl Take<'_> {
         if pass.refused {
             found.refused += 1;
         } else if wanted && pass.last >= self.since {
-            if pass.events > 0 {
+            // Erased while it was read: none of it enters.
+            if pass.events > 0 && barred(self.dir)?.contains(&session.name) {
+                found.erased += 1;
+                let _ = fs::remove_dir_all(tmp);
+                return Ok(());
+            }
+            if session.known.erased {
+                found.erased += 1;
+            } else if session.known.forgotten {
+                found.forgotten += 1;
+            } else if pass.events > 0 {
                 found.sessions += 1;
                 found.turns += pass.turns;
                 found.events += pass.events;
@@ -574,9 +618,63 @@ impl Take<'_> {
     }
 }
 
+/// The lock of whoever reads old sessions, `None` while one does.
+pub fn hold(space_dir: &Path) -> io::Result<Option<Lock>> {
+    Lock::take(&space_dir.join(LOCK_FILE))
+}
+
+/// A list that cannot be read stops an import: it may name anything.
+fn barred(space_dir: &Path) -> io::Result<HashSet<String>> {
+    match fs::read_to_string(space_dir.join(ERASED_FILE)) {
+        Ok(text) => Ok(text.lines().map(str::to_string).collect()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Notes the sessions `ids` and those of the event files as erased from. Only
+/// their names are kept.
+pub fn bar<'a>(
+    space_dir: &Path,
+    ids: impl Iterator<Item = &'a str>,
+    events: &[PathBuf],
+) -> io::Result<()> {
+    let mut all = barred(space_dir)?;
+    let before = all.len();
+    let of_events = events.iter().filter_map(|path| {
+        let text = fs::read_to_string(path).ok()?;
+        Some(capture::Event::from_json(&text)?.session)
+    });
+    let ids = ids.map(str::to_string).chain(of_events);
+    all.extend(
+        ids.filter(|id| !id.is_empty())
+            .map(|id| space::safe_name(&id)),
+    );
+    if all.len() == before {
+        return Ok(());
+    }
+    fs::create_dir_all(space_dir.join(QUEUE_DIR))?;
+    let body: String = all.iter().map(|name| format!("{name}\n")).collect();
+    newfile::replace_private(&space_dir.join(ERASED_FILE), &body)
+}
+
+/// Takes what waits of the erased sessions out of the queue.
+pub fn drop_barred(space_dir: &Path) -> io::Result<()> {
+    let barred = barred(space_dir)?;
+    let queued = entries(&space_dir.join(QUEUE_DIR));
+    let reading = entries(&space_dir.join(TMP_DIR));
+    let of_barred = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        queued_session(path).is_some_and(|s| barred.contains(&s)) || barred.contains(&*name)
+    };
+    for path in queued.iter().chain(&reading).filter(|p| of_barred(p)) {
+        fs::remove_dir_all(path)?;
+    }
+    Ok(())
+}
+
 fn take_lock(space_dir: &Path) -> io::Result<Lock> {
-    Lock::take(&space_dir.join(LOCK_FILE))?
-        .ok_or_else(|| io::Error::other("another import of this space is running"))
+    hold(space_dir)?.ok_or_else(|| io::Error::other("another import of this space is running"))
 }
 
 /// The session a folder of the queue holds.
@@ -662,6 +760,7 @@ mod tests {
     use crate::chain::tests::Scripted;
     use crate::drain::Options;
     use crate::json::{self, Value};
+    use crate::record::Version;
 
     fn quoted(text: &str) -> String {
         json::to_string(&Value::Str(text.to_string()))
@@ -906,6 +1005,124 @@ mod tests {
             writer: Default::default(),
             pace: Default::default(),
         }
+    }
+
+    /// The sentence each made-up turn ends with.
+    const TOLD: &str = "The staging server listens on 8443 now; the old port is closed";
+
+    fn remembered(dir: &Path, session: &str) -> Version {
+        let record = Version {
+            id: 9,
+            hlc: 9,
+            machine: 7,
+            kind: "decision".into(),
+            session: session.into(),
+            title: "Where staging listens".into(),
+            what: TOLD.into(),
+            ..Version::default()
+        };
+        crate::log::append(dir, 7, std::slice::from_ref(&record)).unwrap();
+        record
+    }
+
+    fn holds(dir: &Path, text: &str) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for path in entries(dir) {
+            if path.is_dir() {
+                out.extend(holds(&path, text));
+            } else if fs::read(&path)
+                .unwrap()
+                .windows(text.len())
+                .any(|w| w == text.as_bytes())
+            {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn what_was_erased_leaves_the_queue_and_does_not_come_back() {
+        let base = crate::newfile::scratch("old-sessions-erase");
+        let dir = space::init_in(&base, "personal").unwrap();
+        let (root, cwd) = (base.join("claude"), base.join("acme"));
+        fs::create_dir_all(&cwd).unwrap();
+        transcript(&root, "s1", &cwd, "2026-03-01");
+        let config = space::read_config(&dir).unwrap();
+        let roots = [root];
+        take(&dir, &config, false).all(&roots).unwrap();
+        remembered(&dir, "elsewhere");
+        assert!(!holds(&dir, TOLD).is_empty());
+
+        let request = crate::erase::Request {
+            id: 9,
+            ..Default::default()
+        };
+        let plan = crate::erase::plan(&dir, &request).unwrap();
+        crate::erase::run(&dir, &request, &plan.seen).unwrap();
+
+        assert_eq!(status(&dir), None);
+        assert_eq!(holds(&dir, TOLD), Vec::<PathBuf>::new());
+        // The marker would skip it unread: as after a cancel.
+        fs::remove_dir_all(dir.join(DONE_DIR)).unwrap();
+        let again = take(&dir, &config, false).all(&roots).unwrap();
+        assert_eq!((again.sessions, again.erased), (0, 1));
+        assert_eq!(holds(&dir, TOLD), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn a_mark_from_another_machine_closes_the_session_and_a_forgotten_one_is_counted() {
+        let base = crate::newfile::scratch("old-sessions-mark");
+        let dir = space::init_in(&base, "personal").unwrap();
+        let (root, cwd) = (base.join("claude"), base.join("acme"));
+        fs::create_dir_all(&cwd).unwrap();
+        transcript(&root, "s1", &cwd, "2026-03-01");
+        transcript(&root, "s2", &cwd, "2026-03-02");
+        let config = space::read_config(&dir).unwrap();
+        remembered(&dir, "s1");
+        let gone = Version {
+            id: 11,
+            deleted: true,
+            session: "s2".into(),
+            ..remembered(&dir, "s1")
+        };
+        crate::log::append(&dir, 7, &[gone]).unwrap();
+
+        crate::erase::received(&dir, &[Version::mark(9, 99, 7)]).unwrap();
+        let found = take(&dir, &config, false).all(&[root]).unwrap();
+
+        assert_eq!((found.sessions, found.erased, found.forgotten), (0, 1, 1));
+    }
+
+    #[test]
+    fn with_a_pace_the_backlog_moves_once_in_each_interval() {
+        let (dir, root, cwd) = space_and_folder("old-sessions-pace");
+        let config = space::Config::default();
+        let roots = [root];
+        transcript(&roots[0], "s1", &cwd, "2026-03-01");
+        take(&dir, &config, false).all(&roots).unwrap();
+        let script = vec![Ok(r#"{"records":[]}"#); 8];
+        let model = Box::new(Scripted::new("fake:1", script));
+        let chain = Chain::new(vec![model], &dir);
+        let paced = |now: u64| {
+            let mut opts = options(&dir);
+            opts.now = now;
+            opts.pace = crate::pace::Pace {
+                minutes: 60,
+                waits: true,
+            };
+            crate::drain::run_locked(&opts, &chain).unwrap();
+        };
+        let now = time::now_secs();
+
+        paced(now);
+        assert_eq!(status(&dir), None);
+        transcript(&roots[0], "s2", &cwd, "2026-03-02");
+        take(&dir, &config, false).all(&roots).unwrap();
+        paced(now + 60);
+        assert!(status(&dir).is_some(), "not before the next round is due");
+        paced(now + 61 * 60);
+        assert_eq!(status(&dir), None);
     }
 
     #[test]
