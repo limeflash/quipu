@@ -55,6 +55,11 @@ pub fn offered(config: &space::Config) -> bool {
     Writer::from_config(&config.writer) == Ok(Writer::Agent)
 }
 
+/// The same of the space in `dir`; one whose config cannot be read lets nobody.
+pub fn offered_in(dir: &Path) -> bool {
+    space::read_config(dir).is_ok_and(|config| offered(&config))
+}
+
 /// Where and for whom a note is written.
 pub struct Desk<'a> {
     pub space_dir: &'a Path,

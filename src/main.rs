@@ -36,6 +36,7 @@ mod mcp;
 mod newfile;
 mod note;
 mod opencode;
+mod outdated;
 mod pace;
 mod permission;
 mod project;

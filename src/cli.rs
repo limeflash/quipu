@@ -573,11 +573,14 @@ pub fn status(args: &[String]) -> i32 {
         use_cli: false,
         claude_dir: None,
     };
-    if let Some(outdated) = crate::agents::standing("opencode", &roots).outdated {
-        println!(
-            "agents: the OpenCode plugin is not the one this program installs; run `{}`",
-            outdated.repair(args.get("space").unwrap_or(""))
-        );
+    for (id, name, _) in crate::agents::AGENTS {
+        if let Some(outdated) = crate::outdated::of(id, &roots) {
+            println!(
+                "agents: {name}: {}; run `{}`",
+                outdated.says(),
+                outdated.repair(args.get("space").unwrap_or(""))
+            );
+        }
     }
     if let Some(line) = crate::arrival::status_line(&dir) {
         println!("{line}");
@@ -1169,8 +1172,12 @@ pub fn agents(args: &[String]) -> i32 {
     };
     for (id, name, _) in crate::agents::AGENTS {
         let s = crate::agents::standing(id, &roots);
-        let state = if let Some(outdated) = &s.outdated {
-            format!("outdated; run `{}`", outdated.repair(space))
+        let state = if let Some(outdated) = crate::outdated::of(id, &roots) {
+            format!(
+                "outdated: {}; run `{}`",
+                outdated.says(),
+                outdated.repair(space)
+            )
         } else if s.installed() {
             "installed".into()
         } else if s.any() {

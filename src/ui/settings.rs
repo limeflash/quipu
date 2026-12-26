@@ -314,11 +314,15 @@ impl Server {
             .iter()
             .map(|(id, name, file)| {
                 let st = crate::agents::standing(id, &self.agents);
+                let outdated = crate::outdated::of(id, &self.agents);
                 obj(vec![
                     ("id", s(id)),
                     ("name", s(name)),
                     ("file", s(file)),
-                    ("installed", Value::Bool(st.installed())),
+                    (
+                        "installed",
+                        Value::Bool(st.installed() && outdated.is_none()),
+                    ),
                     ("any", Value::Bool(st.any())),
                     (
                         "hooks",
@@ -326,10 +330,14 @@ impl Server {
                     ),
                     ("mcp", Value::Bool(st.mcp)),
                     ("paragraph", Value::Bool(st.paragraph)),
-                    // The command that replaces an outdated plugin.
+                    // What is behind in it, and the command that repairs it.
+                    (
+                        "outdated",
+                        outdated.as_ref().map_or(Value::Null, |o| s(&o.says())),
+                    ),
                     (
                         "repair",
-                        st.outdated
+                        outdated
                             .as_ref()
                             .map_or(Value::Null, |o| s(&o.repair(&self.space))),
                     ),
