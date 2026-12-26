@@ -226,6 +226,8 @@ struct Failures {
     tries: u32,
     /// Unix seconds of that part, or of the last failure, counted or not.
     last_at: u64,
+    /// How often the size of a part has been halved for this session.
+    halvings: u32,
 }
 
 impl Failures {
@@ -240,12 +242,13 @@ impl Failures {
         Failures {
             tries: next() as u32,
             last_at: next(),
+            halvings: next() as u32,
         }
     }
 
     fn save(&self, space_dir: &Path, session: &str) {
         if fs::create_dir_all(space_dir.join(ATTEMPTS_DIR)).is_ok() {
-            let numbers = format!("{} {}", self.tries, self.last_at);
+            let numbers = format!("{} {} {}", self.tries, self.last_at, self.halvings);
             let _ = fs::write(Failures::file(space_dir, session), numbers);
         }
     }
@@ -437,9 +440,9 @@ struct Part {
 }
 
 impl Part {
-    /// The first of `events` that fit into [`MAX_BATCH_CHARS`], and at least
+    /// The first of `events` that fit into `most` characters, and at least
     /// one.
-    fn of(events: &[&Event]) -> Part {
+    fn of(events: &[&Event], most: usize) -> Part {
         let mut part = Part::default();
         let mut size = 0;
         for event in events {
@@ -462,7 +465,7 @@ impl Part {
                 prompt::event(part.activity.len() + 1, &heading, &body)
             };
             size += rendered.len();
-            if part.events > 0 && size > MAX_BATCH_CHARS {
+            if part.events > 0 && size > most {
                 break;
             }
             part.events += 1;
@@ -567,7 +570,12 @@ impl Cause {
 
     /// Whether the round was a failed try of the session.
     fn counts(self) -> bool {
-        self.model_works() || matches!(self, Cause::CutOff)
+        self.model_works() || matches!(self, Cause::CutOff | Cause::Model(Got::TooMuch))
+    }
+
+    /// Whether less at once may help.
+    fn shrinks(self) -> bool {
+        matches!(self, Cause::Model(Got::Empty | Got::TooMuch))
     }
 
     /// Whether a model was asked for this session and failed it.
@@ -1498,6 +1506,7 @@ impl Session<'_> {
         // What is finished is not done again, and failed tries are counted
         // from there.
         let now = self.opts.now;
+        let halvings = Failures::of(space_dir, &session).halvings;
         let done = |events: &[&Event], all: bool| {
             if dry_run {
                 return;
@@ -1511,6 +1520,7 @@ impl Session<'_> {
                 let begun = Failures {
                     tries: 0,
                     last_at: now,
+                    halvings,
                 };
                 begun.save(space_dir, &session);
             }
@@ -1682,7 +1692,7 @@ impl Session<'_> {
             let main = *project == about;
             let mut rest = events.as_slice();
             loop {
-                let part = Part::of(rest);
+                let part = Part::of(rest, MAX_BATCH_CHARS >> halvings.min(3));
                 let (taken, later) = rest.split_at(part.events);
                 self.chunk(
                     project,
@@ -1822,6 +1832,7 @@ fn exchanges_written(index: &mut Index, session: &str, events: &[Event]) -> io::
 fn set_back(opts: &Options, report: &mut Report, id: &str, claim: &Path, fail: &Fail) {
     let mut past = Failures::of(opts.space_dir, id);
     past.tries += u32::from(fail.cause.counts());
+    past.halvings += u32::from(past.tries == 2 && fail.cause.shrinks());
     if fail.cause.asked() {
         past.last_at = opts.now;
     }
@@ -2227,7 +2238,11 @@ pub fn unpark(space_dir: &Path) -> io::Result<usize> {
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Some((session, at)) = name.rsplit_once('-') {
                 let last_at = at.parse().unwrap_or(0);
-                Failures { tries: 0, last_at }.save(space_dir, session);
+                Failures {
+                    last_at,
+                    ..Failures::default()
+                }
+                .save(space_dir, session);
             }
             let _ = fs::remove_file(dir.join("why.txt"));
             release(&dir, &spool);
@@ -4795,6 +4810,30 @@ mod tests {
             assert_eq!((report.failed, report.parked), (1, 0));
         }
         assert_eq!(Failures::of(&space, "s1").tries, 1, "since the last part");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn what_is_too_much_for_a_local_model_is_halved_and_then_parked() {
+        let space = temp_space();
+        long_turn(&space, "s1", 1);
+        long_turn(&space, "s2", 11);
+        let (chain, asked) = fails_at(&space, &["Signed: s1."], Class::TooMuch);
+        let round = |n: u64| drain(&opts_after(&space, 3 * n), &chain).unwrap();
+        assert_eq!((round(0).failed, asked.get()), (2, 1), "s2 waits a round");
+        assert_eq!((round(1).failed, asked.get()), (1, 3), "s2 is answered");
+        let past = Failures::of(&space, "s1");
+        assert_eq!((past.tries, past.halvings), (2, 1));
+        assert_eq!((round(2).parked, asked.get()), (1, 4));
+
+        // Half the size: each of two changes is a part of its own.
+        let big = "x".repeat(MAX_BATCH_CHARS / 3);
+        for (n, file) in ["/nowhere/a", "/nowhere/b"].iter().enumerate() {
+            spool(&space, 31 + n, "s3", "event", "Edit", file, &big, "");
+        }
+        spool(&space, 39, "s3", "turn_end", "", "", "", "Done.");
+        past.save(&space, "s3");
+        assert_eq!((round(3).failed, asked.get()), (0, 6));
         fs::remove_dir_all(&space).unwrap();
     }
 

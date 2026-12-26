@@ -5,11 +5,11 @@ use std::io;
 use std::path::Path;
 
 use crate::capture::{Event, Kind};
-use crate::chain::{Call, Chain, Got, NoAnswer};
+use crate::chain::{Call, Chain, Got};
 use crate::drain::{MIN_EXCHANGE, Options};
 use crate::index::Index;
 use crate::record::{Version, id_hex};
-use crate::{clean, log, redact};
+use crate::{clean, keywords, log, redact};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Writer {
@@ -214,19 +214,6 @@ fn follow(old: Version, hlc: u64, machine: u64) -> Version {
     }
 }
 
-/// The search words of one exchange, from a model of the chain. The caller
-/// logs the call and writes the words; an error leaves the exchange as it is.
-fn keywords(
-    _chain: &Chain,
-    _exchange: &Version,
-    _now: u64,
-) -> Result<(Vec<String>, Call), NoAnswer> {
-    Err(NoAnswer {
-        why: "search words are not made by this version".into(),
-        got: Got::NotAsked,
-    })
-}
-
 /// Asks for the search words of those of `ids` that have none, and writes
 /// each as the next version of its record. The exchanges are on disk by then
 /// and stay whole without the words. After an error that is not the reply's
@@ -246,7 +233,7 @@ pub fn label(
         if old.deleted || !old.keywords.is_empty() {
             continue;
         }
-        match keywords(chain, &old, opts.now) {
+        match keywords::ask(chain, &old, opts.now) {
             Ok((words, call)) => {
                 if !words.is_empty() {
                     let hlc = index.next_hlc(opts.now * 1000, None);
@@ -460,6 +447,42 @@ mod tests {
         let report = round(&dir, NOW);
         assert_eq!((report.failed, report.no_model), (0, None));
         assert_eq!((waiting(&dir), records(&dir).len()), (0, 1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn labels_add_search_words_and_no_record() {
+        let dir = space_with("labels");
+        let answer = |part: &str| {
+            format!(
+                "The {part} renames the file and no longer flushes it, which took most of its time before."
+            )
+        };
+        put(&dir, 1, prompt("make the hook fast"));
+        put(&dir, 2, end(&answer("hook")));
+        put(&dir, 3, prompt("and the drain"));
+        put(&dir, 4, end(&answer("drain")));
+        let script = vec![
+            Ok(r#"{"keywords": ["hook"], "records": [{"title": "x"}]}"#),
+            Ok(r#"{"keywords": ["drain"]}"#),
+        ];
+        let model = crate::chain::tests::Scripted::new("fake:1", script);
+        let chain = Chain::new(vec![Box::new(model)], &dir);
+        let health = Health::of(&dir);
+        let opts = health.options(&dir, false, NOW).unwrap();
+        let report = run_locked(&opts, &chain).unwrap().unwrap();
+        assert_eq!((report.failed, report.calls, waiting(&dir)), (0, 2, 0));
+        let mut found: Vec<(String, Vec<String>)> = records(&dir)
+            .into_iter()
+            .map(|r| (r.title, r.keywords))
+            .collect();
+        found.sort();
+        let with = |title: &str, word: &str| (title.to_string(), vec![word.to_string()]);
+        let wanted = [
+            with("and the drain", "drain"),
+            with("make the hook fast", "hook"),
+        ];
+        assert_eq!(found, wanted);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

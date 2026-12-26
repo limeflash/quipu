@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 use crate::json::{self, Value};
 
+pub mod local;
+
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
 /// An agent's own sign-in check is local and quick; a hung one tells nothing.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,6 +62,9 @@ pub enum Class {
     Refused,
     /// Network, 5xx, timeout: try again soon.
     Transient,
+    /// The request is too much for a model on this machine: it did not end in
+    /// its time, or does not fit into its context.
+    TooMuch,
     /// The backend answered, but not with a model's reply.
     Output,
     /// The model replied with no text.
@@ -124,6 +129,9 @@ pub enum Got {
     NotAsked,
     /// No word of a model: none could be reached, or its limit is used up.
     Silence,
+    /// The request is too much for a model on this machine, and no other
+    /// backend waits out a limit.
+    TooMuch,
     /// A refusal, or no text also when asked again, from a backend that has
     /// just answered another request, when no other backend waits out a
     /// limit: the fault is this one's. Else it is [`Got::Silence`].
@@ -182,6 +190,10 @@ impl Chain {
 
     pub fn is_empty(&self) -> bool {
         self.backends.is_empty()
+    }
+
+    pub fn has_provider(&self, provider: &str) -> bool {
+        self.backends.iter().any(|b| b.provider() == provider)
     }
 
     fn load(&self) -> HashMap<String, BackendState> {
@@ -377,6 +389,10 @@ impl Chain {
                                 );
                             }
                             Class::Refused if works => got = got.max(Got::Empty),
+                            Class::TooMuch => {
+                                got = got.max(Got::TooMuch);
+                                st.blocked_until = now + TRANSIENT_BLOCK;
+                            }
                             Class::Refused | Class::Transient | Class::Output | Class::Empty => {
                                 st.blocked_until = now + TRANSIENT_BLOCK
                             }
@@ -405,7 +421,7 @@ impl Chain {
         }
         self.save(&state);
         // That one may still take what the others gave nothing for.
-        if one_is_limited && got == Got::Empty {
+        if one_is_limited && matches!(got, Got::Empty | Got::TooMuch) {
             got = Got::Silence;
         }
         let why = if reasons.is_empty() {
@@ -1048,22 +1064,27 @@ impl Backend for Ollama {
             ),
         ]);
         let reply = post_json(&self.url, &self.key, &[], &body, &self.scratch)?;
-        let text = reply
-            .get("message")
-            .and_then(|m| m.str_at("content"))
-            .unwrap_or("")
-            .to_string();
-        if text.trim().is_empty() {
-            return Err(Failure::new(Class::Empty, "empty reply"));
-        }
-        let num = |key: &str| reply.num_at(key).unwrap_or(0);
-        Ok(Reply {
-            text,
-            input_tokens: num("prompt_eval_count"),
-            cached_tokens: 0,
-            output_tokens: num("eval_count"),
-        })
+        ollama_reply(&reply)
     }
+}
+
+/// The text and the token counts of an answer in Ollama's own format.
+fn ollama_reply(reply: &Value) -> Result<Reply, Failure> {
+    let text = reply
+        .get("message")
+        .and_then(|m| m.str_at("content"))
+        .unwrap_or("")
+        .to_string();
+    if text.trim().is_empty() {
+        return Err(Failure::new(Class::Empty, "empty reply"));
+    }
+    let num = |key: &str| reply.num_at(key).unwrap_or(0);
+    Ok(Reply {
+        text,
+        input_tokens: num("prompt_eval_count"),
+        cached_tokens: 0,
+        output_tokens: num("eval_count"),
+    })
 }
 
 fn message(role: &str, content: &str) -> Value {
@@ -1073,14 +1094,49 @@ fn message(role: &str, content: &str) -> Value {
     ])
 }
 
-/// One JSON request to a provider through the system `curl`, answered in
-/// JSON. The body goes through a private file and the key through stdin, so
-/// neither is visible in the process list. `headers` are whole header lines
-/// of our own making.
+/// One JSON request to a provider, answered in JSON. The key goes through
+/// stdin, so it is not visible in the process list. `headers` are whole
+/// header lines of our own making.
 fn post_json(
     url: &str,
     key: &str,
     headers: &[String],
+    body: &Value,
+    scratch: &Path,
+) -> Result<Value, Failure> {
+    let mut config = format!(
+        "header = \"Authorization: Bearer {}\"\n",
+        key.replace(['"', '\\', '\n'], "")
+    );
+    for header in headers {
+        config.push_str(&format!(
+            "header = \"{}\"\n",
+            header.replace(['"', '\\', '\n'], "")
+        ));
+    }
+    let line = Line {
+        args: &["--proto", "=https"],
+        timeout: CALL_TIMEOUT,
+        late: Class::Transient,
+    };
+    send(&line, url, &config, body, scratch)
+}
+
+/// How a request travels.
+struct Line<'a> {
+    /// What `curl` is told of the way.
+    args: &'a [&'a str],
+    timeout: Duration,
+    /// What it means when the time is up.
+    late: Class,
+}
+
+/// Sends a request through the system `curl`: the body through a private
+/// file, `config` through stdin.
+fn send(
+    line: &Line,
+    url: &str,
+    config: &str,
     body: &Value,
     scratch: &Path,
 ) -> Result<Value, Failure> {
@@ -1093,38 +1149,23 @@ fn post_json(
     crate::newfile::write_private(&file, &json::to_string(body))
         .map_err(|e| Failure::new(Class::Transient, e.to_string()))?;
     let mut curl = Command::new("curl");
-    curl.args([
-        "-q",
-        "-sS",
-        "--proto",
-        "=https",
-        "--max-time",
-        "180",
-        "-K",
-        "-",
-        "-H",
-        "Content-Type: application/json",
-        "--data-binary",
-    ])
-    .arg(format!("@{}", file.display()))
-    .args(["-w", "\n%{http_code}", url]);
-    let mut config = format!(
-        "header = \"Authorization: Bearer {}\"\n",
-        key.replace(['"', '\\', '\n'], "")
-    );
-    for header in headers {
-        config.push_str(&format!(
-            "header = \"{}\"\n",
-            header.replace(['"', '\\', '\n'], "")
-        ));
-    }
-    let result = run(curl, config.as_bytes(), CALL_TIMEOUT);
+    curl.args(["-q", "-sS"])
+        .args(line.args)
+        .arg("--max-time")
+        .arg(line.timeout.as_secs().to_string())
+        .args(["-K", "-", "-H", "Content-Type: application/json"])
+        .arg("--data-binary")
+        .arg(format!("@{}", file.display()))
+        .args(["-w", "\n%{http_code}", url]);
+    let result = run(curl, config.as_bytes(), line.timeout);
     let _ = fs::remove_file(&file);
     let (code, out, err) =
         result.map_err(|e| Failure::new(Class::Transient, format!("curl: {e}")))?;
     if code != Some(0) {
+        // Ended by us, or by `curl` itself with its code for a time-out.
+        let late = matches!(code, None | Some(28));
         return Err(Failure::new(
-            Class::Transient,
+            if late { line.late } else { Class::Transient },
             format!("curl failed: {}", err.trim()),
         ));
     }
@@ -1713,6 +1754,7 @@ impl Backend for Program {
 /// ```text
 /// backend = ollama deepseek-v4.1-flash
 /// backend = ollama glm-5.3-flash think
+/// backend = ollama-local <model> timeout=600
 /// backend = codex <model> low hourly=20
 /// backend = claude claude-sonnet-5-5 high hourly=20 config_dir=/path
 /// backend = codex <model> low program=C:\tools\codex.exe
@@ -1763,6 +1805,10 @@ pub fn from_config_with(
                     scratch: space_dir.join("state/scratch"),
                 })),
                 None => problems.push(format!("{name}: no OLLAMA_API_KEY in the environment or in the space's credentials file, backend skipped")),
+            },
+            local::KIND => match local::Local::new(model, options, space_dir) {
+                Ok(local) => backends.push(Box::new(local)),
+                Err(problem) => problems.push(problem),
             },
             "opencode" => match lookup("OPENCODE_API_KEY") {
                 Some(key) => backends.push(Box::new(OpenCode {
