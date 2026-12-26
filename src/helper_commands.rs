@@ -145,6 +145,8 @@ fn replay(mode: Mode, frozen: &str) -> std::io::Result<Run> {
             now,
             judge: None,
             user_check: None,
+            writer: crate::writer::Writer::default(),
+            pace: crate::pace::Pace::default(),
         };
         let report = crate::drain::drain(&options, &chain)?;
         run.calls += report.calls;

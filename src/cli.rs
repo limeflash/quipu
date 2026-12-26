@@ -17,6 +17,7 @@ pub(crate) struct Args {
 const SWITCHES: &[&str] = &[
     "yes",
     "force",
+    "own",
     "reproject",
     "strict",
     "dry-run",
@@ -574,6 +575,10 @@ pub fn status(args: &[String]) -> i32 {
     }
 
     for line in closed_lines(&crate::hook::closed(&dir)) {
+        println!("{line}");
+    }
+    if let Some(line) = crate::import::translate::status_line(&dir, args.get("space").unwrap_or(""))
+    {
         println!("{line}");
     }
     if let Some(line) = crate::telegram::status_line(&dir) {

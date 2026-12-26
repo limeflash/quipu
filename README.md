@@ -246,6 +246,9 @@ Every command takes `--space <name>`. `quipu` with no arguments prints the full 
 | `pair show` · `pair join` · `rotate --yes` | let another machine join the space; issue a new key |
 | `reindex` | rebuild the search index from the log |
 | `import engram <export.json>` | take an engram memory in from its own export |
+| `import recallium [--map FILE] [--dry-run]` | take over the memories of a Recallium that runs on this machine ([guide for an agent](docs/MOVE-FROM-RECALLIUM.md)) |
+| `import translate --next <n>` · `--apply <file>` · `--keep <id>…` | records not in the space's language wait for a translation: a batch of them, the way back, and letting some in as they are |
+| `export --out <file>` · `import quipu <file> [--own]` | the current records as a plain-text file, one per line, and back; `--own` keeps what you wrote by hand as yours |
 | `hook <agent>` · `context` · `mcp` · `remind` | what the agents call: capture, the session-start block, the MCP server (stdio), an optional prompt hint |
 | `drain [--dry-run]` | turn spooled events into records (normally starts by itself) |
 | `eval …` | the measurement harness: latency, redaction, quality, recall, cost |

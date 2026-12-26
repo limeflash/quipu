@@ -25,6 +25,7 @@ mod import;
 mod index;
 mod json;
 mod keywords;
+mod language;
 mod log;
 mod lookup;
 mod mcp;
@@ -102,6 +103,16 @@ usage: quipu <command>
   setup --space <name>             print the settings that connect an agent; changes nothing
   import engram <export.json> --space <name> [--map FILE] [--dry-run] [--force] [--reproject]
                                    take the old memory in from its own export
+  import quipu <file> --space <name> [--own] [--dry-run]
+                                   take the records of an export in; --own: it is your own export,
+                                   and what you wrote by hand stays so
+  import recallium --space <name> [--map FILE] [--port N] [--dry-run]
+                                   take over the memories of a Recallium that runs on this machine
+  import translate --space <name> --next <n> | --apply <file> | --keep <id>…
+                                   records in another language wait: give a batch, take translations,
+                                   or let records in as they are
+  export --space <name> --out <file>
+                                   write the current records to a file, one per line, in plain text
   rotate --space <name> --yes      a new key for the space; the other machines take the new pairing string
   store check --space <name>       try the space's store: reach, keys, write, read, list, delete
   pair show --space <name>         print the string that lets another machine join this space
@@ -204,6 +215,7 @@ fn main() {
         Some("pair") => cli::pair(&args[1..]),
         Some("store") => cli::store(&args[1..]),
         Some("rotate") => cli::rotate(&args[1..]),
+        Some("export") => import::backup::export(&args[1..]),
         Some("import") => import::run(&args[1..]),
         Some("ui") => ui::run(&args[1..]),
         Some("context") => {
