@@ -1,7 +1,7 @@
 //! `arrival = on`: the memory of a project a session moves into
 //! (docs/DESIGN.md §5.4). The answer of the tool hook carries it, once per
-//! session and project. The session-start block has only the project the
-//! session began in.
+//! session, agent and project. The session-start block has only the project
+//! the session began in.
 
 use std::fs;
 use std::io::Write;
@@ -18,6 +18,8 @@ use crate::{context, drain, project, search, space};
 const LIMIT: usize = 1600;
 const MAX_TRAPS: usize = 4;
 const MAX_DECISIONS: usize = 6;
+/// How often an index that could not be read in the hook's time is tried.
+const TRIES: u64 = 3;
 /// What a session was given is forgotten after this long.
 const KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
 const DIR: &str = "arrival";
@@ -27,6 +29,27 @@ pub fn status_line(space_dir: &Path) -> Option<&'static str> {
     space::read_config(space_dir).ok()?.arrival.then_some(
         "arrival: on — the memory of a project moved into reaches Claude Code only; Codex, OpenCode and Mistral Vibe are not given it",
     )
+}
+
+/// Called by the start hook. After a compaction or a clear what was given is
+/// gone from the context, so it may be given again. Where each agent began
+/// is kept.
+pub fn started(space_dir: &Path, payload: &Value) {
+    if !matches!(payload.str_at("source"), Some("compact" | "clear")) {
+        return;
+    }
+    let session = space::safe_name(payload.str_at("session_id").unwrap_or(""));
+    if session.is_empty() {
+        return;
+    }
+    let ours = format!("{session}@");
+    let files = fs::read_dir(space_dir.join(DIR));
+    for entry in files.into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&ours) && name.contains('+') {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Called for every event the hook took; prints the hook's answer, if any.
@@ -54,16 +77,22 @@ fn answer(
     if !config.arrival || agent != "claude" || session.is_empty() {
         return None;
     }
+    // A helper shares its session's id and has a context of its own.
+    let agent_id = space::safe_name(payload.str_at("agent_id").unwrap_or(""));
+    let who = format!("{session}@{agent_id}");
     let dir = space_dir.join(DIR);
-    let home = match fs::read_to_string(dir.join(&session)) {
+    let home = match fs::read_to_string(dir.join(&who)) {
         // Still being written by another event's hook.
         Ok(home) => home.strip_suffix('\n')?.to_string(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let cwd = Path::new(payload.str_at("cwd")?);
             let home = project::key_for(cwd).project(config.machine_id);
             fs::create_dir_all(&dir).ok()?;
-            prune(&dir);
-            create(&dir.join(&session), &format!("{home}\n"));
+            // Once a session, not once for every helper.
+            if agent_id.is_empty() {
+                prune(&dir);
+            }
+            create(&dir.join(&who), &format!("{home}\n"));
             home
         }
         Err(_) => return None,
@@ -76,7 +105,7 @@ fn answer(
     if key.is_empty() || key == home {
         return None;
     }
-    let mark = dir.join(format!("{session}+{:08x}", search::kind_hash(&key)));
+    let mark = dir.join(format!("{who}+{:08x}", search::kind_hash(&key)));
     if mark.exists()
         || project::fenced(&at, &config.deny_remotes, &config.deny_paths)
         || project::key_refused(&key, &config.deny_remotes)
@@ -84,7 +113,15 @@ fn answer(
     {
         return None;
     }
-    // A memory that cannot be read now is asked again at the next event.
+    // Noted before the index is opened: the hook's deadline may end this
+    // process there, and the next event must not go on trying for ever.
+    let tries = mark.with_extension("tries");
+    if fs::metadata(&tries).is_ok_and(|m| m.len() >= TRIES) {
+        return None;
+    }
+    let mut note = fs::OpenOptions::new();
+    let note = note.create(true).append(true).open(&tries);
+    note.and_then(|mut note| note.write_all(b".")).ok()?;
     let text = Index::open(space_dir)
         .and_then(|mut index| index.ask(|index| text(index, &key, config)))
         .ok()?;
@@ -94,6 +131,7 @@ fn answer(
     if !create(&mark, &format!("{chars}\n")) {
         return None;
     }
+    let _ = fs::remove_file(&tries);
     let out = |key: &str, value: Value| (key.to_string(), value);
     Some(json::to_string(&Value::Obj(vec![out(
         "hookSpecificOutput",
@@ -185,6 +223,7 @@ Search: mem_search(query, project=\"{name}\"); open one: mem_get(id).\n",
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::Kind;
     use std::path::PathBuf;
 
     fn repo(base: &Path, name: &str) -> PathBuf {
@@ -193,6 +232,13 @@ mod tests {
         let origin = format!("[remote \"origin\"]\n\turl = https://example.com/acme/{name}.git\n");
         fs::write(dir.join(".git/config"), origin).unwrap();
         dir
+    }
+
+    fn told(answer: Option<String>, name: &str) -> String {
+        let said = json::parse(&answer.unwrap()).unwrap();
+        let said = said.get("hookSpecificOutput").unwrap();
+        assert_eq!(said.str_at("hookEventName"), Some(name));
+        said.str_at("additionalContext").unwrap().to_string()
     }
 
     fn record(id: u128, project: &str, kind: &str, title: &str) -> Version {
@@ -212,46 +258,89 @@ mod tests {
     fn a_project_moved_into_is_told_of_once() {
         let base = crate::newfile::scratch("arrival");
         let dir = space::init_in(&base.join("home"), "personal").unwrap();
-        let [app, lib, empty, work] = ["app", "lib", "empty", "work"].map(|n| repo(&base, n));
+        let [app, lib, empty, work, walled] =
+            ["app", "lib", "empty", "work", "walled"].map(|n| repo(&base, n));
         let mut records = vec![
             record(1, "app", "decision", "Home decision"),
             record(3, "work", "decision", "Refused decision"),
+            record(4, "walled", "decision", "Walled decision"),
         ];
         records.extend((10..40).map(|i| record(i, "lib", "decision", &"long title ".repeat(20))));
         records.push(record(90, "lib", "decision", "Newest decision"));
         crate::log::append(&dir, 1, &records).unwrap();
         let mut config = space::read_config(&dir).unwrap();
         config.deny_remotes = vec!["example.com/acme/work".into()];
+        config.deny_paths = vec![walled.to_string_lossy().into_owned()];
 
-        let ask = |config: &space::Config, session: &str, file: &Path| {
+        let ask = |config: &space::Config, session: &str, agent: &str, file: &Path| {
+            let name = match agent {
+                "" => "PostToolUse",
+                _ => "PostToolUseFailure",
+            };
             let event = Event {
+                kind: Kind::Touch,
                 session: session.into(),
                 cwd: app.to_string_lossy().into_owned(),
                 tool: "Read".into(),
                 target: file.join("a.rs").to_string_lossy().into_owned(),
                 ..Event::default()
             };
-            let payload = Value::Obj(vec![
+            let mut payload = vec![
                 ("cwd".into(), Value::Str(event.cwd.clone())),
-                ("hook_event_name".into(), Value::Str("PostToolUse".into())),
-            ]);
-            answer("claude", &dir, config, &event, &payload)
+                ("hook_event_name".into(), Value::Str(name.into())),
+            ];
+            if !agent.is_empty() {
+                payload.push(("agent_id".into(), Value::Str(agent.into())));
+            }
+            answer("claude", &dir, config, &event, &Value::Obj(payload))
         };
-        assert_eq!(ask(&config, "off", &lib), None);
+        assert_eq!(ask(&config, "off", "", &lib), None);
         config.arrival = true;
-        assert_eq!(ask(&config, "s", &app), None);
-        let said = ask(&config, "s", &lib).unwrap();
-        let said = json::parse(&said).unwrap();
-        let said = said.get("hookSpecificOutput").unwrap();
-        let said = said.str_at("additionalContext").unwrap();
+        assert_eq!(ask(&config, "s", "", &app), None);
+        // A helper first: the main agent is still told, each of them once.
+        told(ask(&config, "s", "helper", &lib), "PostToolUseFailure");
+        let said = told(ask(&config, "s", "", &lib), "PostToolUse");
         assert!(
             said.contains("Newest decision") && said.contains("31 record(s)"),
             "{said}"
         );
         assert!(said.chars().count() <= LIMIT && said.ends_with("</quipu-memory>"));
-        assert_eq!(ask(&config, "s", &lib), None);
-        assert!(ask(&config, "other", &lib).is_some());
-        assert_eq!(ask(&config, "s", &empty), None);
-        assert_eq!(ask(&config, "s", &work), None);
+        assert_eq!(ask(&config, "s", "", &lib), None);
+        assert_eq!(ask(&config, "s", "helper", &lib), None);
+        assert!(ask(&config, "other", "", &lib).is_some());
+        assert_eq!(ask(&config, "s", "", &empty), None);
+        assert_eq!(ask(&config, "s", "", &work), None);
+        assert_eq!(ask(&config, "s", "", &walled), None);
+
+        // A resume keeps what was given. After a compaction it is told again,
+        // and the session still began in `app`.
+        let start = |source: &str| {
+            let payload = vec![
+                ("session_id".into(), Value::Str("s".into())),
+                ("source".into(), Value::Str(source.into())),
+            ];
+            started(&dir, &Value::Obj(payload));
+        };
+        start("resume");
+        assert_eq!(ask(&config, "s", "", &lib), None);
+        start("compact");
+        assert_eq!(ask(&config, "s", "", &app), None);
+        assert!(ask(&config, "s", "", &lib).is_some());
+
+        // An index that cannot be opened is tried three times, then left.
+        let (log, aside) = (dir.join("log"), dir.join("log-aside"));
+        fs::rename(&log, &aside).unwrap();
+        fs::write(&log, "not a folder").unwrap();
+        for _ in 0..5 {
+            assert_eq!(ask(&config, "slow", "", &lib), None);
+        }
+        let mark = format!(
+            "slow@+{:08x}.tries",
+            search::kind_hash("example.com/acme/lib")
+        );
+        assert_eq!(fs::metadata(dir.join(DIR).join(mark)).unwrap().len(), TRIES);
+        fs::remove_file(&log).unwrap();
+        fs::rename(&aside, &log).unwrap();
+        assert_eq!(ask(&config, "slow", "", &lib), None);
     }
 }
