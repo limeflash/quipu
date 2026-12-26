@@ -410,35 +410,19 @@ impl Server {
         }
         let account_roots = account.map(|a| crate::agents::Roots::claude_config(a.dir));
         let (agent, roots) = match &account_roots {
-            Some(roots) => {
-                // One account, one space: another space's install is changed
-                // only from that space's page.
-                if let Some(other) = crate::agents::claude_spaces(roots)
-                    .into_iter()
-                    .find(|x| *x != self.space)
-                {
-                    return Err(Problem(
-                        409,
-                        format!(
-                            "this account is installed for the space {other}; change it from that space's page"
-                        ),
-                    ));
-                }
-                ("claude-code", roots)
-            }
+            Some(roots) => ("claude-code", roots),
             None => (agent, &self.agents),
         };
-        // OpenCode loads one plugin file: writing this space's would end the
-        // capture into the other without a word.
-        if agent == "opencode"
-            && let Some(other) = crate::agents::spaces(agent, roots)
-                .into_iter()
-                .find(|x| *x != self.space)
+        // An agent works for one space: writing this one's install would end
+        // the capture into the other without a word.
+        if let Some(other) = crate::agents::spaces(agent, roots)
+            .into_iter()
+            .find(|x| *x != self.space)
         {
             return Err(Problem(
                 409,
                 format!(
-                    "OpenCode's plugin is installed for the space {other}; change it from that space's page"
+                    "this agent is installed for the space {other}; change it from that space's page"
                 ),
             ));
         }
@@ -725,23 +709,26 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_of_another_space_is_not_replaced() {
-        let server = server("ui-opencode-other", "personal");
+    fn an_agent_installed_for_another_space_is_not_changed() {
+        let server = server("ui-agents-other", "personal");
         let binary = std::env::current_exe().unwrap();
         let backups = server.dir.join("backups");
-        crate::agents::install("opencode", &server.agents, &binary, "work", &backups).unwrap();
-        let plugin = server.agents.opencode_plugin();
-        let before = fs::read_to_string(&plugin).unwrap();
-        for change in ["install", "uninstall"] {
-            let path = format!("/api/agents/{change}");
-            let (status, answer) = post(&server, &path, ",\"agent\":\"opencode\"");
-            assert_eq!(status, 409, "{change}");
-            assert!(json::to_string(&answer).contains("the space work"));
-            assert_eq!(fs::read_to_string(&plugin).unwrap(), before);
+        for (agent, ..) in crate::agents::AGENTS {
+            let roots = &server.agents;
+            let named = |space: &str| crate::agents::spaces(agent, roots) == [space];
+            crate::agents::install(agent, roots, &binary, "work", &backups).unwrap();
+            for change in ["install", "uninstall"] {
+                let path = format!("/api/agents/{change}");
+                let (status, answer) = post(&server, &path, &format!(",\"agent\":\"{agent}\""));
+                assert_eq!(status, 409, "{agent} {change}");
+                assert!(json::to_string(&answer).contains("the space work"));
+                assert!(named("work"), "{agent} {change}");
+            }
+            crate::agents::uninstall(agent, roots, &backups).unwrap();
+            let install = format!(",\"agent\":\"{agent}\"");
+            assert_eq!(post(&server, "/api/agents/install", &install).0, 200);
+            assert!(named("personal"), "{agent}");
         }
-        crate::agents::install("opencode", &server.agents, &binary, "personal", &backups).unwrap();
-        let install = post(&server, "/api/agents/install", ",\"agent\":\"opencode\"");
-        assert_eq!(install.0, 200);
     }
 
     #[test]
