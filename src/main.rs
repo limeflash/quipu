@@ -31,6 +31,7 @@ mod newfile;
 mod note;
 mod opencode;
 mod pace;
+mod permission;
 mod project;
 mod prompt;
 mod quality;
@@ -86,6 +87,9 @@ usage: quipu <command>
   drain --space <name> [--dry-run] turn spooled events into records (dry run: show, write nothing)
   reopen --space <name> <session>  give a closed session the memory back (`status` lists them);
                                    for the owner of the memory: asks at a terminal
+  permissions --space <name> [<id>]
+                                   what an agent may do without asking, as captured: list it, or
+                                   answer one with yes or no; for the owner: asks at a terminal
   probe --space <name>             send one tiny request to every model backend
   status --space <name>            what is waiting, what was written, which models are ready
   context --space <name>           SessionStart hook: print the memory block for a new session
@@ -187,6 +191,7 @@ fn main() {
         Some("reindex") => cli::reindex(&args[1..]),
         Some("drain") => cli::drain(&args[1..]),
         Some("reopen") => cli::reopen(&args[1..]),
+        Some("permissions") => cli::permissions(&args[1..]),
         Some("probe") => cli::probe(&args[1..]),
         Some("status") => cli::status(&args[1..]),
         Some("setup") => cli::setup(&args[1..]),

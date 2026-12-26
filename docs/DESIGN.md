@@ -22,7 +22,7 @@ One binary, `quipu`, std only. Everything is files under one directory per **spa
   log/<machine_id>/          append-only record segments: the source of truth; the unit of sync
   index/                     derived, rebuildable: id map, full-text runs, per-project heads
   sync/                      cursors, acks
-  state/                     model-chain state, call log, parked batches
+  state/                     model-chain state, call log, parked batches, permissions that wait
 ```
 
 ```
@@ -249,6 +249,17 @@ One record per turn that ends with a final message of 80 characters or more: kin
 A `learning` record is a trap the agent itself fell into while working: a command, tool or environment that behaved unexpectedly, a wrong assumption, a test its own change broke. It is written as the lesson, what goes wrong and what to do instead. When a `learning` record from an earlier session (shown to the writer with the related records) tells of the same trap, the writer puts its id in `updates`: the record gets a new version with the merged lesson and `seen + 1`. The writer often does not see the earlier lesson (the related records are found by the subject of the work, not by the trap), so a lesson is also taken for one met again without the model: a `learning`, `bugfix` or `discovery` record without a topic key, of another session in the same project, whose title has a token-set likeness of 0.35 or more to the lesson's (among the top five search hits for the lesson's title); it becomes the lesson, with `seen + 1` (in a replay of seven real stretches the same trap in other words scored 0.38–0.65 and the closest different lesson 0.22). Naming it in `updates` is the one case where `updates` may name a record of another session (step 1 of §3.4), and only from a `learning` draft to a `learning`, `bugfix` or `discovery` record of the same project without a topic key, never one written by hand. Before this kind was used for lessons, a trap was kept as a bugfix or a discovery (the earlier halves of the repeats in §12.15 are such records), so one met again becomes the lesson.
 
 The session-start block shows up to five `learning` records of the project met again at least once (`seen ≥ 1`; a new record has `seen = 0`), most often met first, in a section of their own, whatever their age: a trap met in two sessions is likely to be met in a third. Reason (§12.15): in 300 real bugfix records, one agent mistake in seven repeated one whose cause was already in memory, most of them traps of the environment (a shell writing a BOM, a build cache without access, a test that only fails on Windows), weeks apart; search with the mistake's own words found the earlier record at rank 2–4, but the agent had not searched before acting. Only those met again, because a first lesson is often specific to one task and the section must stay short; a first lesson is still found by search.
+
+### 3.10 Permissions wait for a yes
+
+A captured record about the user that lets an agent do something hard to take back without asking (push, merge, publish, deploy, send, pay, delete, overwrite, force, skip a check) does not become a rule by itself: "you may push to main", said during one task, would be read by every agent in every project. A record that forbids such a thing or wants to be asked first is stored as before, and one written by hand is never touched.
+
+- **Two ways to recognise one, either is enough.** The second call of §3.7 answers a third question, whether the statement is such a permission; a reply without that answer cannot be read. The word list `src/data/permissions.tsv` (English, Russian, Spanish, Turkish, Chinese, Japanese, Korean, Persian) is the net under it: an action counts when the nearest word before it allows it, or, with none before it, one after it.
+- **Held outside the log**, one file each in `state/permissions`, readable by the owner alone. Search, `mem_get`, the session-start block, the writer's prompt and sync read the log, so none of them can take a suggestion for a rule. What the draft would have replaced stands until the yes. The exchange (§3.8) still holds the words as they were said.
+- **Only the person answers**: on the page, with its token, or with `quipu permissions --space S <id>`, which asks at a terminal and takes no answer from a flag or a pipe. No MCP tool answers. This keeps out an agent that follows its tools, not a program of the same user that imitates a terminal.
+- **A yes** writes the record with the mark `agreed`. The yes was to those words: a draft that rewrites the record loses the mark, and one that allows something waits again. Nothing merges into an agreed record because it reads alike.
+- **A no is remembered** on this machine. A draft that says the same nearly word for word, or allows no other action under the same topic key, is dropped; so is one like a suggestion that waits or a rule agreed to. A no can be changed to a yes later.
+- **Rules already in force.** A captured permission in the log without the mark, from before this or from another machine's earlier version, stays in force. `quipu status` and the page name those the word list finds, and the same answer settles them: a yes sets the mark, a no forgets the record.
 
 ---
 
