@@ -58,6 +58,8 @@ pub struct Ctx {
     /// Counts up when a project is pinned or unpinned anywhere, so that the
     /// map and the Projects screen read the pins again.
     pub pins: RwSignal<u32>,
+    /// How many permissions wait for the person's yes or no.
+    pub asks: RwSignal<u64>,
     /// The last answer of `/api/status`; `None` until the first one.
     pub status: RwSignal<Option<Result<Status, Failure>>>,
 }
@@ -237,7 +239,7 @@ fn health(status: &Option<Result<Status, Failure>>) -> (&'static str, bool, Stri
             false,
             tn("{n} problem|{n} problems", s.locked() as u64),
         ),
-        Some(Ok(s)) if s.models.is_empty() => {
+        Some(Ok(s)) if s.models.is_empty() && !s.modelless() => {
             (ORANGE, false, tr("Capturing, not compressing").to_string())
         }
         Some(Ok(s)) if s.store.as_ref().is_none_or(|st| st.records == 0) => {
@@ -260,9 +262,11 @@ pub fn App() -> impl IntoView {
         project_card: RwSignal::new(None),
         map_focus: RwSignal::new(None),
         pins: RwSignal::new(0),
+        asks: RwSignal::new(0),
         status: RwSignal::new(None),
     };
     provide_context(shared);
+    crate::screens::permissions::count(shared);
 
     let ask = move || {
         leptos::task::spawn_local(async move {
@@ -302,6 +306,10 @@ pub fn App() -> impl IntoView {
     });
 
     let counts = move |label: &str| -> String {
+        if label == "About you" {
+            let asks = shared.asks.get();
+            return if asks > 0 { asks.to_string() } else { String::new() };
+        }
         shared.status.with(|s| {
             let Some(Ok(s)) = s else {
                 return String::new();
@@ -394,7 +402,7 @@ pub fn App() -> impl IntoView {
                                                     <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis" title=tr(label)>{tr(label)}</span>
                                                     <span style=move || format!(
                                                         "font-size: 12px; font-variant-numeric: tabular-nums; color: {}",
-                                                        if label == "Overview" { "#FF6B6B" } else { "#85868C" },
+                                                        match label { "Overview" => "#FF6B6B", "About you" => "#F5C518", _ => "#85868C" },
                                                     )>{move || counts(label)}</span>
                                                 </button>
                                             }

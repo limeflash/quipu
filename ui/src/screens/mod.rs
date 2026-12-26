@@ -8,6 +8,7 @@ pub mod model_ops;
 pub mod model_second;
 pub mod models;
 pub mod overview;
+pub mod permissions;
 pub mod privacy;
 pub mod project;
 pub mod projects;
