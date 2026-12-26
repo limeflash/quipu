@@ -390,13 +390,16 @@ impl Server {
             parked,
             chain,
             problems,
+            writer,
             ..
         } = drain::Health::of(&self.space_dir);
         let mut out = format!(
             "Space {}: {waiting} event(s) waiting to be turned into records, {parked} session(s) parked.\n",
             self.space
         );
-        if chain.is_empty() {
+        if let Some(line) = writer.status() {
+            out.push_str(&format!("Writer: {line}.\n"));
+        } else if chain.is_empty() {
             out.push_str("No model is configured: events are captured, but only what was asked and answered is recorded.\n");
         }
         let coverage = crate::coverage::lines(&self.space_dir, &self.space);

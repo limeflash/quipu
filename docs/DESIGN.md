@@ -251,6 +251,24 @@ The session-start block shows up to five `learning` records of the project met a
 
 ---
 
+### 3.10 Who writes the records
+
+`writer` in a space's config (`src/writer.rs`) says who turns events into records. A missing line is `model`; a value that is not in the table is reported by `quipu status`, and the space works as with `model`.
+
+| Value | What is recorded | Model calls |
+|---|---|---|
+| `model` | everything in this section | as in §9.1 |
+| `labels` | exchanges with what the turn did; a model of the chain adds search words | for the words only |
+| `agent` | exchanges with what the turn did; notes the working agent writes itself | none |
+| `exchanges` | exchanges with what the turn did | none |
+
+- **What the turn did** is added to its exchange (§3.8) in the three modes without a writing model: the changed files in `where` (the last 50, inside the session's folder named from there) and at the end of `what` the failed shell commands, each once, with their errors (the last 10, cut to 300 and 400 characters). A list that leaves some out says how many. Files changed by a shell command are not in it: no event names them. A turn whose last message is shorter than 80 characters, or that has none, gets an exchange too: no model reads the user's words afterwards, and "always answer in Russian" is often answered with "Done." Left out is only a turn that did nothing and has no words, or a prompt of at most 5 characters ("yes", "go on") and such a short answer. All of it stands under the project most of the turn's changes were in.
+- **When.** At the turn's end, never in parts. What comes after the last end (a helper that works on) waits for the next one; work that never ends is recorded after a day as it is.
+- **The queue empties** and nothing counts as a failed round. Events that wait are no fault then, and no warning is shown. The chain is empty for `agent` and `exchanges` whatever `backend` lines there are, so nothing can call a model, the daily probe (§9.4) and the second opinion included.
+- **Switching** from `model` works off what waited for a model: an exchange already written gets what its turn did as its next version. Switching back does not redo those turns.
+- **Search words** (`labels`) are written as the next version of an exchange that is on disk already. When the model gives none, the exchange stays without them and the queue empties all the same.
+- **What is lost:** no decisions, lessons, rules about the user or summaries are drawn from the work. `quipu status` says so.
+
 ## 4. Storage and search
 
 ### 4.1 Storage
@@ -586,13 +604,13 @@ A card is a keyed record: ≤ 40 entries of ≤ 200 chars, each `IDENTITY:` / `A
 | Step | Model? |
 |---|---|
 | Capture, redaction, attribution, dedup ladder, indexing, search, session-start block, sync, deterministic card | **No** |
-| Compression of a batch into records and a summary | Yes — the main cost |
+| Compression of a batch into records and a summary | Yes — the main cost; not with another `writer` (§3.10) |
 | Consolidation and the written part of cards (v2) | Yes — gated, bounded |
 | Eval: answering and judging | Yes — outside the product, counted separately |
 
 ### 9.2 Chain
 
-- Configured per space, in the space's one config file; no default chain. A space with no chain captures and says "not compressing" in its health line.
+- Configured per space, in the space's one config file; no default chain. A space with no chain captures and says "not compressing" in its health line, unless its `writer` needs none (§3.10).
 - Starting chain for `personal` = the fork's: Ollama Cloud `deepseek-v4.1-flash` → `glm-5.3-flash` → `codex exec` → `claude -p` (lessons.md; engram.md §3.4). **Changed by the owner on 2026-11-23:** the Codex backend is GPT 6.1 Terra at *low* reasoning effort; `gpt-6-luna` at `max`, which the fork used (`runner.go:25-44`), is no longer used. The exact model id is to be confirmed by `quipu probe` when the chain exists. Model names are configuration that expires (lessons.md: 4 days unwritten after a retired tag).
 - Ollama through `curl` to the native chat endpoint with thinking switched off, since the compatible endpoint returned empty content (`ollama.go:52-108`; lessons.md agentmemory row 2). Subscription CLIs run with tools, hooks, MCP and session persistence disabled and a scrubbed environment (`claude.go:45-110`, `codex.go:50-90`). Codex is first asked, with an empty `CODEX_HOME`, which features it lists and whether `exec` takes `--no-subagents`; only what it knows is switched off (`--disable <name>`, `-c web_search=disabled`), because an unknown name ends the run. Its environment loses other programs' sessions and anything named like a secret; `CODEX_HOME` and `OPENAI_*` stay. Checked on codex-cli 0.179.0 (2026-12-22): no shell and no web search is left; a code-mode model keeps a JavaScript tool with `apply_patch` (writes stopped by the read-only sandbox) and MCP resource tools (no server is configured). A codex that cannot list its features runs with the read-only sandbox alone.
 - OpenCode Go (`backend = opencode <model>`, key `OPENCODE_API_KEY`) through `curl` to `https://opencode.ai/inference/go/openai/v1`: `/chat/completions`, or `/responses` for a line that ends in `api=responses`. Which of the two a model speaks is read from the service's public list (`/inference/go/v1/models`) when the page adds the model; models that speak only the messages or interactions formats are not called. The page does not offer a model the list marks as trained on what it is sent, since a session's text is not ours to give away; its name can still be typed. Each call sends `User-Agent: quipu/<version>` and a fresh `x-opencode-session`, as the service asks of a client; an effort word on the line goes out as the reasoning effort. Without one a model reasons as its provider sets it; `none` switches reasoning off where the model allows it (measured 2026-12-14 on `deepseek-v4.1-flash`: 4 output tokens in 1.2 s against about 60 in 2.2 s), and a model that does not allow it answers HTTP 400. The service describes the plan as meant for coding agents, so whether a memory writer is welcome on it is the owner's call for each space.
