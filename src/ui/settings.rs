@@ -260,6 +260,13 @@ impl Server {
                     ),
                     ("mcp", Value::Bool(st.mcp)),
                     ("paragraph", Value::Bool(st.paragraph)),
+                    // The command that replaces an outdated plugin.
+                    (
+                        "repair",
+                        st.outdated
+                            .as_ref()
+                            .map_or(Value::Null, |o| s(&o.repair(&self.space))),
+                    ),
                 ])
             })
             .collect();
