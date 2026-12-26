@@ -174,14 +174,19 @@ const USAGE: &str =
     "usage: quipu import engram <export.json> --space <name> [--map <file>] [--dry-run] [--force]
        quipu import quipu <file> --space <name> [--own] [--dry-run]
        quipu import recallium --space <name> [--map <file>] [--port <n>] [--dry-run]
-       quipu import translate --space <name> --next <n> | --apply <file>";
+       quipu import translate --space <name> --next <n> | --apply <file> | --keep <id>…";
 
 pub fn run(args: &[String]) -> i32 {
     let Some(args) = parse(args) else {
         return fail("a flag is missing its value");
     };
     let source = args.rest.first().map(String::as_str);
-    let file = args.rest.get(1).map(Path::new);
+    // `translate --keep` takes several ids, the words after the first.
+    let file = args
+        .rest
+        .get(1)
+        .map(Path::new)
+        .filter(|_| !args.has("keep"));
     if !matches!(
         (source, file),
         (Some("engram" | "quipu"), Some(_)) | (Some("recallium" | "translate"), None)

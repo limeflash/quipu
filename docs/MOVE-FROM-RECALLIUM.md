@@ -110,7 +110,8 @@ batches (`--next 5`). Give the helper this task:
 > Answer only with: how many were taken, how many still wait, and the ids and reasons of those.
 
 `quipu import translate` always gives the oldest that wait. If the same few are refused every time,
-ask for a larger batch to get past them, and tell the person about the ones that are left.
+ask for a larger batch to get past them, and give the person the ids and reasons of the ones that are
+left. What becomes of those is for the person to decide, not for you or the helper.
 
 The check looks at form: numbers, paths, names in code marks, quotes, the language. It cannot see a
 wrong sense. The original is kept in each record under its translation. Open three to five records

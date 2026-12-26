@@ -4,7 +4,9 @@
 //!
 //! `quipu import translate --next N` gives a batch, `--apply FILE` takes the
 //! translations. A translation that changes a number, a path, a name in code
-//! marks or a quote is not taken, and the record goes on waiting.
+//! marks or a quote is not taken, and the record goes on waiting. `--keep` lets
+//! in as it is what was wrongly taken for another language: the person's
+//! decision, so the text for whoever translates does not name it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,7 +17,7 @@ use super::intake::{Intake, Waiting};
 use crate::cli::Args;
 use crate::json::{self, Value};
 use crate::language::{self, Language, Parts};
-use crate::record::{Version, id_hex};
+use crate::record::{MIN_ID_PREFIX, Version, id_hex};
 use crate::{newfile, space};
 
 /// Records in one batch, when `--next` is given more.
@@ -75,13 +77,13 @@ pub fn status_line(dir: &Path, space: &str) -> Option<String> {
 }
 
 pub fn run(dir: &Path, args: &Args) -> Result<(), String> {
-    match (args.get("next"), args.get("apply")) {
-        (Some(n), None) => {
+    match (args.get("next"), args.get("apply"), args.get("keep")) {
+        (Some(n), None, None) => {
             let n: usize = n.parse().map_err(|_| "--next is a number")?;
             println!("{}", batch(dir, n)?);
             Ok(())
         }
-        (None, Some(path)) => {
+        (None, Some(path), None) => {
             let text = fs::read_to_string(path)
                 .map_err(|e| format!("the translations cannot be read: {e}"))?;
             for line in apply(dir, &text)? {
@@ -89,7 +91,17 @@ pub fn run(dir: &Path, args: &Args) -> Result<(), String> {
             }
             Ok(())
         }
-        _ => Err("usage: quipu import translate --space <name> --next <n> | --apply <file>".into()),
+        (None, None, Some(first)) => {
+            let ids = std::iter::once(first).chain(args.rest[1..].iter().map(String::as_str));
+            for line in keep(dir, ids)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        _ => Err(
+            "usage: quipu import translate --space <name> --next <n> | --apply <file> | --keep <id>…"
+                .into(),
+        ),
     }
 }
 
@@ -169,6 +181,31 @@ fn apply(dir: &Path, text: &str) -> Result<Vec<String>, String> {
     }
     intake.take(ready)?;
     said.extend(intake.report());
+    said.push(format!("{} still waiting", intake.waiting.len()));
+    Ok(said)
+}
+
+/// Lets waiting records in as they are: all that are named, or none.
+fn keep<'a>(dir: &Path, ids: impl Iterator<Item = &'a str>) -> Result<Vec<String>, String> {
+    let mut intake = Intake::open(dir, MAX_TEXT, false)?;
+    intake.any_language = true;
+    let mut chosen = Vec::new();
+    for id in ids {
+        let id = id.trim_start_matches('#').to_lowercase();
+        let named = |v: &&Version| id.len() >= MIN_ID_PREFIX && id_hex(v.id).starts_with(&id);
+        let mut found = intake.waiting.iter().filter(|(_, v)| named(v));
+        match (found.next(), found.next()) {
+            (Some((key, _)), None) => chosen.push(*key),
+            (None, _) => return Err(format!("no waiting record is #{id}; nothing was changed")),
+            _ => return Err(format!("#{id} names several records; nothing was changed")),
+        }
+    }
+    let records = chosen
+        .iter()
+        .filter_map(|key| intake.waiting.remove(key))
+        .collect();
+    intake.take(records)?;
+    let mut said = intake.report();
     said.push(format!("{} still waiting", intake.waiting.len()));
     Ok(said)
 }
@@ -374,6 +411,32 @@ mod tests {
         assert_eq!(new.keywords, ["порт", "port"]);
         assert_eq!((new.hlc, new.kind.as_str()), (1_700_000_000_001, "bugfix"));
         assert!(apply(&dir, &answer(1, "Port taken", GOOD)).unwrap()[0].contains("does not wait"));
+    }
+
+    #[test]
+    fn the_person_can_let_a_waiting_record_in_as_it_is() {
+        let dir = space::init_in(&newfile::scratch("translate-keep"), "personal").unwrap();
+        let mut intake = Intake::open(&dir, 1000, false).unwrap();
+        let old = [1, 2, 3].map(|n: u128| record(n << 96, "bugfix", "Порт занят", FOREIGN));
+        intake.take(old.to_vec()).unwrap();
+        drop(intake);
+        let id = |n: usize| id_hex(old[n].id);
+        assert!(keep(&dir, [id(0).as_str(), "ffffffff"].into_iter()).is_err());
+        assert!(
+            keep(&dir, ["0000"].into_iter()).is_err(),
+            "too short to name one"
+        );
+        assert_eq!(load(&dir).unwrap().len(), 3, "all or none");
+        let ids = [format!("#{}", &id(0)[..8]), id(1), id(1)];
+        keep(&dir, ids.iter().map(String::as_str)).unwrap();
+        assert_eq!(load(&dir).unwrap().len(), 1);
+        let all = entered(&dir);
+        assert_eq!(all.len(), 2);
+        assert!(
+            all.iter()
+                .all(|v| v.what == FOREIGN && v.origin == "imported")
+        );
+        assert!(!batch(&dir, 10).unwrap().contains("--keep"));
     }
 
     #[test]
