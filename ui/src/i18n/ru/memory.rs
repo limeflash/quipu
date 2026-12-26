@@ -121,8 +121,8 @@ pub const TABLE: &[(&str, &str)] = &[
     ("waiting", "ожидает"),
     ("turn not ended", "ход не завершён"),
     (
-        "The agent stopped before its turn ended and changed no file. It is recorded as it is a day after its last event.",
-        "Агент остановился до конца хода и не изменил ни одного файла. Сессия будет записана как есть через сутки после последнего события.",
+        "The last turn has not ended. What still waits is recorded as it is, a day after its last event.",
+        "Последний ход не закончен. То, что ещё ждёт, будет записано как есть через сутки после последнего события.",
     ),
     ("done", "готова"),
     ("parked", "отложена"),

@@ -16,7 +16,11 @@ const CONTENT_LIMIT: usize = 4096;
 const TARGET_LIMIT: usize = 300;
 /// A session id or a tool name.
 pub(crate) const NAME_LIMIT: usize = 128;
-const PROMPT_LIMIT: usize = 2048;
+/// The person's prompt, and a report where an exchange keeps it.
+pub(crate) const PROMPT_LIMIT: usize = 2048;
+/// A prompt that a program wrote: a helper's findings are what is left of
+/// its work.
+const REPORT_LIMIT: usize = 8192;
 /// See [`redacted_strings`].
 const ARGS_EDGE: usize = 128 * 1024;
 const TRANSCRIPT_TAIL: u64 = 512 * 1024;
@@ -33,7 +37,7 @@ pub enum Kind {
     Change,
     /// A tool call that only read: its target is kept, its content is not.
     Touch,
-    /// What the user wrote.
+    /// What was handed to the agent as a prompt (see [`Event::program`]).
     Prompt,
     /// The agent's turn ended; carries its final message.
     TurnEnd,
@@ -79,6 +83,14 @@ pub struct Event {
     /// Its command reaches outside this machine, by all of its text: what is
     /// kept of a long one may not show it.
     pub outside: bool,
+    /// A prompt that a program wrote, not the person (see [`by_program`];
+    /// OpenCode's plugin says it).
+    /// A field and not a kind: a reader that does not know it still takes
+    /// the event.
+    pub program: bool,
+    /// A tool call that failed: `input` is what was tried, not what was
+    /// done, and `output` is the error.
+    pub failed: bool,
     /// Unix seconds.
     pub at: u64,
 }
@@ -108,8 +120,36 @@ impl Event {
         if self.outside {
             members.push(("outside".to_string(), Value::Bool(true)));
         }
+        if self.program {
+            members.push(("program".to_string(), Value::Bool(true)));
+        }
+        if self.failed {
+            members.push(("failed".to_string(), Value::Bool(true)));
+        }
         members.push(("at".to_string(), Value::Str(crate::time::iso_utc(self.at))));
         json::to_string(&Value::Obj(members))
+    }
+
+    /// The task that the main agent gave to a helper whose session this is.
+    /// No word of the person's, but what the whole session is about, where
+    /// any other prompt of a program is a report, read once.
+    pub fn is_task(&self) -> bool {
+        self.program && self.agent == "opencode"
+    }
+
+    /// The name of the tag that the person's prompt begins with, if it has a
+    /// hyphen: a program may have written it, in a form not listed yet in
+    /// [`PROGRAM_OPENINGS`].
+    pub fn unknown_opening(&self) -> Option<&str> {
+        let end = self.input.find(|c: char| c == '>' || c.is_whitespace())?;
+        let name = self.input[..end].strip_prefix('<')?;
+        let typed = self.kind == Kind::Prompt && !self.program && self.agent == "claude";
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        let tag = name.len() <= 40
+            && name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name.contains('-')
+            && name.bytes().all(plain);
+        (typed && tag).then_some(name)
     }
 
     /// Whether `text` is an event written by a newer version of this
@@ -139,10 +179,42 @@ impl Event {
             input: field("input"),
             output: field("output"),
             outside: v.get("outside") == Some(&Value::Bool(true)),
+            program: v.get("program") == Some(&Value::Bool(true)),
+            failed: v.get("failed") == Some(&Value::Bool(true)),
             at: crate::time::parse_iso_utc(v.str_at("at")?)?,
         };
         (!event.session.is_empty()).then_some(event)
     }
+}
+
+/// How the prompts begin that Claude Code hands to the agent by itself: the
+/// reports of helper agents and commands, messages of other sessions.
+const PROGRAM_OPENINGS: &[&str] = &[
+    "<task-notification>",
+    "<agent-message",
+    "<cross-session-message",
+    "Another Claude session sent a message:",
+    "<bash-input>",
+];
+
+/// Whether a prompt of Claude Code was written by a program. Its payload
+/// does not say who wrote it, so the text's opening tells.
+fn by_program(prompt: &str) -> bool {
+    PROGRAM_OPENINGS.iter().any(|p| prompt.starts_with(p))
+}
+
+/// A prompt of Claude Code without the notes that the program it runs in
+/// (the desktop app, the SDK) puts in front of the person's words.
+pub fn without_notes(prompt: &str) -> &str {
+    let mut rest = prompt.trim_start();
+    // A program closes its notes: an opening that nothing closes was typed.
+    while let Some((_, after)) = rest
+        .strip_prefix("<system-reminder>")
+        .and_then(|note| note.split_once("</system-reminder>"))
+    {
+        rest = after.trim_start();
+    }
+    rest
 }
 
 /// The payload's own words, as the fences look at them: before `clean` cuts
@@ -157,14 +229,17 @@ pub struct Raw {
     pub command: String,
     /// Other arguments, as text.
     pub text: String,
+    /// A prompt with the notes in front of it: the answer may be about a
+    /// file that only a note names.
+    pub prompt: String,
 }
 
 /// One payload, read.
 pub struct Captured {
     pub event: Event,
     pub raw: Raw,
-    /// About the memory's own files: never written. The caller still learns
-    /// what else the call touched.
+    /// About the memory's own files, or a prompt of notes alone: never
+    /// written. The caller still learns what else the call touched.
     pub private: bool,
 }
 
@@ -221,12 +296,26 @@ pub fn read_payload(
     };
     match payload.str_at("hook_event_name")? {
         "UserPromptSubmit" => {
-            let prompt = payload.str_at("prompt")?;
+            let mut prompt = payload.str_at("prompt")?;
             if prompt.trim().is_empty() {
                 return None;
             }
+            raw.prompt = prompt.to_string();
+            if agent == "claude" {
+                prompt = without_notes(prompt);
+                event.program = by_program(prompt);
+            }
+            // The plugin knows whether the session is a helper's.
+            if agent == "opencode" {
+                event.program = payload.get("by_program") == Some(&Value::Bool(true));
+            }
             event.kind = Kind::Prompt;
-            event.input = clean(prompt, PROMPT_LIMIT);
+            let limit = if event.program && !event.is_task() {
+                REPORT_LIMIT
+            } else {
+                PROMPT_LIMIT
+            };
+            event.input = clean(prompt, limit);
         }
         "Stop" => {
             event.kind = Kind::TurnEnd;
@@ -248,7 +337,9 @@ pub fn read_payload(
         "StopFailure" | "Interrupt" => {
             event.kind = Kind::TurnEnd;
         }
-        "PostToolUse" => {
+        // A failed call is reported by the second and not by the first.
+        name @ ("PostToolUse" | "PostToolUseFailure") => {
+            event.failed = name == "PostToolUseFailure";
             if agent == "opencode" {
                 tool_event(&mut event, &mut raw, &normalize_opencode(payload)?)?;
             } else {
@@ -257,7 +348,8 @@ pub fn read_payload(
         }
         _ => return None,
     }
-    let private = touches_private(&event, &raw, private_roots);
+    let private = touches_private(&event, &raw, private_roots)
+        || (event.kind == Kind::Prompt && event.input.is_empty());
     // After the checks that need the paths as they were. A file name can
     // hold a secret and a patch header can be made to; nothing else in the
     // event reaches the disk unredacted or unbounded either.
@@ -421,6 +513,10 @@ fn normalize_opencode(payload: &Value) -> Option<Value> {
             "tool_response".into(),
             payload.get("tool_response").cloned().unwrap_or(Value::Null),
         ),
+        (
+            "error".into(),
+            payload.get("error").cloned().unwrap_or(Value::Null),
+        ),
     ]))
 }
 
@@ -503,7 +599,12 @@ fn tool_event(event: &mut Event, raw: &mut Raw, payload: &Value) -> Option<()> {
     let tool = payload.str_at("tool_name")?;
     let empty = Value::Null;
     let input = payload.get("tool_input").unwrap_or(&empty);
-    let response = payload.get("tool_response").unwrap_or(&empty);
+    let response = if event.failed {
+        payload.get("error")
+    } else {
+        payload.get("tool_response")
+    }
+    .unwrap_or(&empty);
     let arg = |key: &str| input.str_at(key).unwrap_or("");
     event.tool = tool.to_string();
 
@@ -641,6 +742,10 @@ fn tool_event(event: &mut Event, raw: &mut Raw, payload: &Value) -> Option<()> {
     } else {
         clean(&content, CONTENT_LIMIT)
     };
+    // The error of a file tool may quote the file.
+    if event.failed && !sensitive {
+        event.output = clean(&text_of(response), CONTENT_LIMIT);
+    }
     Some(())
 }
 
@@ -689,7 +794,7 @@ fn patch_paths(patch: &str, cwd: &str) -> Vec<String> {
 
 /// Flattens a tool response into text: plain strings, `stdout`/`stderr`
 /// objects, and lists of content blocks.
-fn text_of(value: &Value) -> String {
+pub(crate) fn text_of(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::Str(s) => s.clone(),
@@ -814,9 +919,7 @@ fn touches_private(event: &Event, raw: &Raw, roots: &[PathBuf]) -> bool {
         .collect();
     // The same place written through the home directory: `~/.quipu` and
     // `$HOME/.quipu` name it as surely as the full path does.
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|h| norm(&h.to_string_lossy()));
+    let home = crate::space::user_home().map(|h| norm(&h.to_string_lossy()));
     let roots: Vec<String> = roots
         .iter()
         .map(|root| norm(&root.to_string_lossy()))
@@ -1006,11 +1109,171 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_says_whether_a_program_wrote_it() {
+        let handed = |agent: &str, prompt: &str| {
+            let payload = format!(
+                r#"{{"session_id":"s","cwd":"/r","hook_event_name":"UserPromptSubmit","prompt":"{prompt}"}}"#
+            );
+            let e = from_payload(agent, &json::parse(&payload).unwrap(), &[], 5).unwrap();
+            assert_eq!(Event::from_json(&e.to_json()).as_ref(), Some(&e));
+            (e.kind, e.program, e.to_json().contains("\"program\""))
+        };
+        for text in [
+            "<task-notification>done",
+            "\\n<agent-message from='a'>done",
+            "<cross-session-message>hi",
+            "Another Claude session sent a message: hi",
+            "<bash-input>ls",
+            "<system-reminder>a file changed</system-reminder>\\n<task-notification>done",
+        ] {
+            assert_eq!(handed("claude", text), (Kind::Prompt, true, true), "{text}");
+        }
+        for text in ["<b> is not closed", "what is a <task-notification>?"] {
+            assert_eq!(
+                handed("claude", text),
+                (Kind::Prompt, false, false),
+                "{text}"
+            );
+        }
+        // The openings are Claude Code's; elsewhere they are only text.
+        assert!(!handed("codex", "<task-notification>done").1);
+    }
+
+    #[test]
+    fn a_report_is_kept_longer_than_a_prompt() {
+        let kept = |opening: &str| {
+            let words = "tests took 14 s. ".repeat(600);
+            let payload = format!(
+                r#"{{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"{opening}{words}"}}"#
+            );
+            let input = event(&payload).unwrap().input;
+            assert!(input.contains("chars omitted"));
+            input.chars().count()
+        };
+        let marker = 40;
+        assert!((PROMPT_LIMIT..PROMPT_LIMIT + marker).contains(&kept("")));
+        let report = kept("<task-notification>");
+        assert!((REPORT_LIMIT..REPORT_LIMIT + marker).contains(&report));
+    }
+
+    #[test]
+    fn opencode_says_which_prompts_are_orders_to_a_helper() {
+        let program = |agent: &str, mark: &str| {
+            let payload = format!(
+                r#"{{"session_id":"s","cwd":"/r","hook_event_name":"UserPromptSubmit","prompt":"find the slow test"{mark}}}"#
+            );
+            from_payload(agent, &json::parse(&payload).unwrap(), &[], 5)
+                .unwrap()
+                .program
+        };
+        assert!(program("opencode", r#","by_program":true"#));
+        assert!(!program("opencode", r#","by_program":false"#));
+        // An older plugin does not say.
+        assert!(!program("opencode", ""));
+        assert!(!program("codex", r#","by_program":true"#));
+    }
+
+    #[test]
+    fn a_failed_call_of_opencode_is_read_like_a_successful_one() {
+        let failed = |tool: &str, input: &str| {
+            let payload = format!(
+                r#"{{"session_id":"s","cwd":"/r","hook_event_name":"PostToolUseFailure","tool_name":"{tool}","tool_input":{input},"error":"not found: DB_PASSWORD=mN8vBq2LxZ7w"}}"#
+            );
+            from_payload("opencode", &json::parse(&payload).unwrap(), &[], 5)
+        };
+        let edit = |file: &str| {
+            let input = format!(r#"{{"path":"{file}","oldString":"before","newString":"after"}}"#);
+            failed("edit", &input).unwrap()
+        };
+        let e = edit("/r/a.rs");
+        assert_eq!(
+            (e.kind, e.failed, e.tool.as_str(), e.target.as_str()),
+            (Kind::Change, true, "Edit", "/r/a.rs")
+        );
+        assert!(e.input.contains("before") && e.output.starts_with("not found"));
+        assert!(!e.output.contains("mN8vBq2LxZ7w"), "{}", e.output);
+        let secret = edit("/r/.env");
+        assert_eq!(
+            (secret.input.as_str(), secret.output.as_str()),
+            (WITHHELD, "")
+        );
+        assert!(failed("quipu_mem_search", "{}").is_none());
+    }
+
+    #[test]
+    fn notes_in_front_of_a_prompt_are_not_the_persons_words() {
+        let note = format!(
+            "<system-reminder>\n{}\n</system-reminder>",
+            "x".repeat(3000)
+        );
+        let words = "keep the old format, too. ".repeat(60);
+        for (prompt, words) in [
+            // The limit is on the words, not on what stands before them.
+            (format!("{note}\n\n{note}\n{words}"), words.as_str()),
+            (
+                "why is <system-reminder>a</system-reminder> here?".to_string(),
+                "why is <system-reminder>a</system-reminder> here?",
+            ),
+            // A picture without a word.
+            (note.clone(), ""),
+            (
+                format!("{note}\n<system-reminder> tags end up in my exports"),
+                "<system-reminder> tags end up in my exports",
+            ),
+        ] {
+            let payload = Value::Obj(
+                [
+                    ("session_id", "s"),
+                    ("hook_event_name", "UserPromptSubmit"),
+                    ("prompt", &prompt),
+                ]
+                .map(|(k, v)| (k.to_string(), Value::Str(v.to_string())))
+                .to_vec(),
+            );
+            let event = from_payload("claude", &payload, &[], 5);
+            assert_eq!(event.map_or(String::new(), |e| e.input), words);
+        }
+    }
+
+    #[test]
     fn write_command_keeps_output() {
         let e = event(r#"{"session_id":"s","cwd":"/r","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cargo test"},"tool_response":{"stdout":"ok","stderr":"warn"}}"#).unwrap();
         assert_eq!(
             (e.kind, e.input.as_str(), e.output.as_str()),
             (Kind::Change, "cargo test", "ok\nwarn")
+        );
+    }
+
+    #[test]
+    fn a_failed_call_keeps_its_error_and_says_that_it_failed() {
+        let failed = |tool: &str, input: &str| {
+            event(&format!(
+                r#"{{"session_id":"s","cwd":"/r","hook_event_name":"PostToolUseFailure","tool_name":"{tool}","tool_input":{input},"error":"Exit code 1: DB_PASSWORD=mN8vBq2LxZ7w"}}"#
+            ))
+            .unwrap()
+        };
+        let e = failed("Bash", r#"{"command":"npm test"}"#);
+        assert_eq!((e.kind, e.failed), (Kind::Change, true));
+        assert!(e.output.starts_with("Exit code 1"), "{}", e.output);
+        assert!(!e.output.contains("mN8vBq2LxZ7w"), "{}", e.output);
+        assert_eq!(Event::from_json(&e.to_json()), Some(e));
+
+        let edit = |file: &str| {
+            let input = format!(r#"{{"file_path":"{file}","old_string":"a","new_string":"b"}}"#);
+            failed("Edit", &input)
+        };
+        assert!(edit("/r/a.rs").failed && edit("/r/a.rs").output.starts_with("Exit code 1"));
+        // The error is withheld with the content.
+        let secret = edit("/r/.env");
+        assert_eq!(
+            (secret.failed, secret.input.as_str(), secret.output.as_str()),
+            (true, WITHHELD, "")
+        );
+        // Of a read only the target is kept, as ever.
+        let read = failed("Read", r#"{"file_path":"/r/a.rs"}"#);
+        assert_eq!(
+            (read.kind, read.failed, read.output.as_str()),
+            (Kind::Touch, true, "")
         );
     }
 

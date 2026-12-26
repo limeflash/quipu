@@ -649,7 +649,7 @@ mod tests {
         assert_eq!(a.get("mcp"), Some(&Value::Bool(true)));
         assert_eq!(a.get("paragraph"), Some(&Value::Bool(true)));
         let settings = fs::read_to_string(mine.join("settings.json")).unwrap();
-        assert_eq!(settings.matches("hook claude --space personal").count(), 6);
+        assert_eq!(settings.matches("hook claude --space personal").count(), 7);
         assert!(settings.contains("context --space personal"));
         let claude_json = fs::read_to_string(mine.join(".claude.json")).unwrap();
         assert!(claude_json.contains("me@example.com") && claude_json.contains("\"quipu\""));

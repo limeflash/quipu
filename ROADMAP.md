@@ -33,5 +33,5 @@ Short and honest. Nothing here is a promise or a date; the order can change with
 ## Known limits
 
 - A crash between writing records and archiving their events replays those events; the result can be a duplicate record.
-- An index file damaged by a power cut makes searches that touch it fail until `quipu reindex`.
+- An index file has no checksum: one that cannot be read is rebuilt from the log by the next search or drain, but damage that still reads as valid data goes unnoticed until `quipu reindex`.
 - Log segments are never compacted, and a few state files grow without rotation.

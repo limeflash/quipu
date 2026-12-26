@@ -100,8 +100,8 @@ pub const TABLE: &[(&str, &str)] = &[
     ("waiting", "منتظر"),
     ("turn not ended", "نوبت تمام نشده"),
     (
-        "The agent stopped before its turn ended and changed no file. It is recorded as it is a day after its last event.",
-        "عامل پیش از پایان نوبتش متوقف شد و هیچ فایلی را تغییر نداد. یک روز پس از آخرین رویداد، همان‌طور که هست ثبت می‌شود.",
+        "The last turn has not ended. What still waits is recorded as it is, a day after its last event.",
+        "آخرین نوبت هنوز تمام نشده است. آنچه هنوز منتظر است یک روز پس از آخرین رویداد، همان‌طور که هست ثبت می‌شود.",
     ),
     ("done", "انجام شد"),
     ("parked", "کنار گذاشته شد"),

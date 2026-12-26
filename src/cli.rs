@@ -87,11 +87,9 @@ pub fn add(args: &[String]) -> i32 {
         Ok(dir) => dir,
         Err(code) => return code,
     };
-    let (Some(kind), Some(title), Some(what)) =
-        (args.get("kind"), args.get("title"), args.get("what"))
-    else {
+    if ["kind", "title", "what"].iter().any(|f| !args.has(f)) {
         return fail("--kind, --title and --what are required");
-    };
+    }
     let machine = match space::read_config(&dir) {
         Ok(config) if config.machine_id != 0 => config.machine_id,
         Ok(_) => return fail("the space's config has no machine_id"),
@@ -103,35 +101,11 @@ pub fn add(args: &[String]) -> i32 {
     };
     // Housekeeping is best effort: the index is correct without it.
     let _ = store.maintain();
-    // Every door into the log goes through the redactor (DESIGN.md §2.3).
-    let clean = |text: Option<&str>| redact::redact(text.unwrap_or(""));
-    let project = args.get("project").unwrap_or("").to_lowercase();
-    let topic_key = args.get("topic").unwrap_or("").to_lowercase();
-    let id = if topic_key.is_empty() {
-        record::random_id()
-    } else {
-        record::keyed_id(&[&project, &topic_key])
+    let version = match by_hand(&args, &mut store, machine) {
+        Ok(version) => version,
+        Err(e) => return fail(&format!("cannot read the record: {e}")),
     };
-    // Under a topic key this replaces the record that is there, knowingly.
-    let based_on = match store.by_prefix(&id_hex(id)) {
-        Ok(Some(old)) if !topic_key.is_empty() => Some(old.identity()),
-        _ => None,
-    };
-    let version = Version {
-        id,
-        based_on,
-        hlc: store.next_hlc(time::now_ms(), based_on),
-        machine,
-        kind: kind.to_lowercase(),
-        origin: BY_HAND.to_string(),
-        project,
-        title: clean(Some(title)),
-        what: clean(Some(what)),
-        why: clean(args.get("why")),
-        place: clean(args.get("where")),
-        topic_key,
-        ..Version::default()
-    };
+    let id = version.id;
     match log::append(&dir, machine, &[version]) {
         Ok(_) => {
             println!("{}", id_hex(id));
@@ -139,6 +113,43 @@ pub fn add(args: &[String]) -> i32 {
         }
         Err(e) => fail(&format!("cannot write the record: {e}")),
     }
+}
+
+/// The record that the flags of `quipu add` describe.
+fn by_hand(args: &Args, store: &mut Index, machine: u64) -> std::io::Result<Version> {
+    // Every door into the log goes through the redactor (DESIGN.md §2.3).
+    let clean = |text: Option<&str>| redact::redact(text.unwrap_or(""));
+    let project = args.get("project").unwrap_or("").to_lowercase();
+    let topic_key = args.get("topic").unwrap_or("").to_lowercase();
+    // Under a topic key this replaces the record that is there, knowingly.
+    // What that one replaced stays replaced.
+    let (id, closed, old) = if topic_key.is_empty() {
+        (record::random_id(), Vec::new(), None)
+    } else {
+        store.ask(|store| {
+            let (id, closed) = store.topic(&project, &topic_key)?;
+            Ok((id, closed, store.by_prefix(&id_hex(id))?))
+        })?
+    };
+    let based_on = old.as_ref().map(Version::identity);
+    let live = old.filter(|old| !old.deleted);
+    let supersedes = live.map_or(closed, |old| old.supersedes);
+    Ok(Version {
+        id,
+        based_on,
+        hlc: store.next_hlc(time::now_ms(), based_on),
+        machine,
+        kind: args.get("kind").unwrap_or("").to_lowercase(),
+        origin: BY_HAND.to_string(),
+        project,
+        title: clean(args.get("title")),
+        what: clean(args.get("what")),
+        why: clean(args.get("why")),
+        place: clean(args.get("where")),
+        topic_key,
+        supersedes,
+        ..Version::default()
+    })
 }
 
 /// An origin as a person is told it. The stored word for a record written
@@ -178,7 +189,7 @@ pub fn search(args: &[String]) -> i32 {
         },
         now_ms: time::now_ms(),
     };
-    let hits = match store.search(&query) {
+    let hits = match store.ask(|store| store.search(&query)) {
         Ok(hits) => hits,
         Err(e) => return fail(&format!("cannot search: {e}")),
     };
@@ -265,7 +276,7 @@ pub fn get(args: &[String]) -> i32 {
     };
     // Housekeeping is best effort: the index is correct without it.
     let _ = store.maintain();
-    let r = match store.by_prefix(wanted) {
+    let r = match store.ask(|store| store.by_prefix(wanted)) {
         Ok(Some(r)) => r,
         Ok(None) => return fail(&format!("no single record matches {wanted:?}")),
         Err(e) => return fail(&format!("cannot read the record: {e}")),
@@ -533,6 +544,9 @@ pub fn status(args: &[String]) -> i32 {
         "compression, last 24 h: {} record(s) from {} call(s), {} input tokens ({} from cache), {} failed round(s)",
         day.records, day.calls, day.input_tokens, day.cached_tokens, day.failed
     );
+    if let Some(line) = day.unknown_openings() {
+        println!("prompts: {line}");
+    }
     if let Some(judge) = &health.judge {
         println!(
             "second opinion: {} — {} record(s) judged in the last 24 h, {} doubted",
@@ -1145,15 +1159,12 @@ pub fn setup(args: &[String]) -> i32 {
         "1. Claude Code — add to the \"hooks\" object of its settings.json (~/.claude/settings.json, or the settings of the instance this space belongs to):\n"
     );
     println!("{{\n  \"hooks\": {{");
-    println!(
-        "{},",
-        hook(
-            "PostToolUse",
-            "^(Edit|MultiEdit|Write|NotebookEdit|Bash|PowerShell|Read|NotebookRead|Grep|Glob|LS|WebFetch|WebSearch|mcp__.+)$",
-            "hook claude",
-            false
-        )
-    );
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        println!(
+            "{},",
+            hook(event, crate::agents::TOOLS, "hook claude", false)
+        );
+    }
     println!("{},", hook("UserPromptSubmit", "", "hook claude", false));
     println!("{},", hook("Stop", "", "hook claude", false));
     // Other ways a turn ends: an API error, Esc (Claude Code 2.1 and later).
@@ -1203,5 +1214,45 @@ mod tests {
         assert!(args.has("force") && args.has("dry-run"));
         assert_eq!(args.get("map"), Some("m.txt"));
         assert_eq!(args.rest, ["x.json"]);
+    }
+
+    #[test]
+    fn a_record_revised_by_hand_keeps_what_it_replaced() {
+        let dir = crate::newfile::scratch("cli-add");
+        let words = ["--topic", "store", "--title", "Files"].map(String::from);
+        let args = super::parse(&words).unwrap();
+        let open = || crate::index::Index::open(&dir).unwrap();
+        let revised = || super::by_hand(&args, &mut open(), 1).unwrap();
+        let write = |version: &super::Version| {
+            crate::log::append(&dir, 1, std::slice::from_ref(version)).unwrap();
+        };
+        let first = super::Version {
+            supersedes: vec![9],
+            ..revised()
+        };
+        write(&first);
+        let second = revised();
+        assert_eq!((second.id, &second.supersedes), (first.id, &vec![9]));
+
+        // Replaced by another record, the topic goes on beside that one.
+        write(&super::Version {
+            id: 10,
+            supersedes: vec![first.id],
+            ..first.clone()
+        });
+        for id in [11, 12] {
+            write(&super::Version {
+                id,
+                ..Default::default()
+            });
+        }
+        open().maintain().unwrap();
+        crate::index::damage_runs(&dir);
+        let third = revised();
+        assert_ne!(third.id, first.id, "also from a damaged index");
+        assert_eq!(third.supersedes, [first.id]);
+        write(&third);
+        assert_eq!(revised().id, third.id);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

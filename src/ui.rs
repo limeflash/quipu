@@ -525,6 +525,12 @@ impl Server {
         Index::open(&self.dir)
     }
 
+    /// An answer from the index, which is repaired when a file of it is
+    /// damaged (see [`Index::ask`]).
+    fn reading(&self, mut answer: impl FnMut(&Index) -> Answer) -> Answer {
+        self.index()?.ask_or(|index| answer(index))
+    }
+
     /// Every live record, newest first.
     fn live(index: &Index) -> io::Result<Vec<Entry>> {
         let mut entries = index.current()?;
@@ -581,7 +587,7 @@ impl Server {
         if health.waiting > 0 && models.is_empty() {
             problem(
                 format!(
-                    "No model is connected, so {} captured event(s) are waiting and nothing is being recorded.",
+                    "No model is connected, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
                     health.waiting
                 ),
                 None,
@@ -589,7 +595,7 @@ impl Server {
         } else if health.waiting > 0 && none_ready {
             problem(
                 format!(
-                    "No model can be reached, so {} captured event(s) are waiting and nothing is being recorded.",
+                    "No model can be reached, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
                     health.waiting
                 ),
                 None,
@@ -605,6 +611,9 @@ impl Server {
             );
         }
 
+        if let Some(line) = day.unknown_openings() {
+            problem(line, None);
+        }
         let unfinished = crate::hook::closed(&self.dir)
             .iter()
             .filter(|c| c.why == crate::hook::Why::Unfinished)
@@ -618,9 +627,11 @@ impl Server {
             );
         }
 
-        let store = match self.index() {
-            Ok(index) => {
-                let live = Self::live(&index)?;
+        let store = match self.index().and_then(|mut index| {
+            let live = index.ask(|index| Self::live(index))?;
+            Ok((index, live))
+        }) {
+            Ok((mut index, live)) => {
                 let mut projects: Vec<u64> = live
                     .iter()
                     .map(|e| e.meta.project)
@@ -629,7 +640,7 @@ impl Server {
                 projects.sort_unstable();
                 projects.dedup();
                 let (runs, tail) = index.shape();
-                if let Ok(open) = crate::heads::open(&self.dir, &index)
+                if let Ok(open) = index.ask(|index| crate::heads::open(&self.dir, index))
                     && !open.is_empty()
                 {
                     problem(
@@ -816,8 +827,7 @@ impl Server {
         ]))
     }
 
-    fn projects(&self) -> Answer {
-        let index = self.index()?;
+    fn projects(&self, index: &Index) -> Answer {
         let names: HashMap<u64, String> = index
             .projects()?
             .into_iter()
@@ -827,7 +837,7 @@ impl Server {
         let exchange = search::kind_hash(EXCHANGE);
         // key → (records, sessions, newest clock)
         let mut found: HashMap<u64, (usize, usize, u64)> = HashMap::new();
-        for e in Self::live(&index)? {
+        for e in Self::live(index)? {
             if e.meta.kind == exchange {
                 continue;
             }
@@ -866,8 +876,7 @@ impl Server {
     /// `[project, kind, machine, written, flags, id]`, where the first three
     /// are places in the lists beside it, `written` is Unix seconds, and
     /// `flags` is 1 for out of date plus 2 for doubted. Oldest first.
-    fn map(&self) -> Answer {
-        let index = self.index()?;
+    fn map(&self, index: &Index) -> Answer {
         let replaced = index.superseded()?;
         let names: HashMap<u64, String> = index
             .projects()?
@@ -876,7 +885,7 @@ impl Server {
             .collect();
         let summary = search::kind_hash(SUMMARY);
         let kinds: Vec<u32> = record::KINDS.iter().map(|k| search::kind_hash(k)).collect();
-        let mut entries = Self::live(&index)?;
+        let mut entries = Self::live(index)?;
         let exchange = search::kind_hash(EXCHANGE);
         entries.retain(|e| e.meta.kind != summary && e.meta.kind != exchange);
         entries.reverse();
@@ -950,22 +959,19 @@ impl Server {
     /// `quipu context` builds it, with how much of its budget it uses.
     fn block(&self, request: &Request) -> Answer {
         let project = request.param("project").unwrap_or("").to_lowercase();
-        let index = self.index()?;
-        let records = if project.is_empty() {
-            Vec::new()
-        } else {
-            index.by_project(&project, crate::context::CANDIDATES)?
-        };
-        let about_user = index.by_project(USER_SCOPE, crate::context::CANDIDATES)?;
-        let replaced = index.superseded()?;
+        let config = space::read_config(&self.dir)?;
+        let found = self
+            .index()?
+            .ask(|index| crate::context::gather(index, &project, &config))?;
         let block = crate::context::render(
             &project,
             "",
             "",
-            &records,
-            &about_user,
-            &|id| replaced.contains_key(&id),
+            &found.records,
+            &found.about_user,
+            &|id| found.superseded.contains_key(&id),
             None,
+            &found.lately,
             time::now_secs(),
         );
         Ok(obj(vec![
@@ -980,12 +986,11 @@ impl Server {
     /// squares on the Sessions screen. `hours` are `[hour, machine,
     /// records]`, the hour as Unix seconds of its start; a page lays them
     /// out in its own time zone.
-    fn activity(&self) -> Answer {
-        let index = self.index()?;
+    fn activity(&self, index: &Index) -> Answer {
         let since = time::now_secs().saturating_sub(ACTIVITY_DAYS * 86_400);
         let mut machines: Vec<u64> = Vec::new();
         let mut hours: Vec<(u64, usize, usize)> = Vec::new();
-        for e in Self::live(&index)? {
+        for e in Self::live(index)? {
             let at = e.meta.hlc / 1000;
             if at < since {
                 break;
@@ -1075,12 +1080,11 @@ impl Server {
     /// `GET /api/closed`: what the space refuses, and the sessions the fence
     /// has closed for it, newest first,
     /// each with its reason and the last thing the memory has of it.
-    fn closed(&self) -> Answer {
+    fn closed(&self, index: &Index) -> Answer {
         use crate::hook::Why;
         let closed = crate::hook::closed(&self.dir);
         let config = space::read_config(&self.dir)?;
         let rules = |list: &[String]| Value::Arr(list.iter().map(|r| s(r)).collect());
-        let index = self.index()?;
         let ids = closed.iter().take(CLOSED_SHOWN);
         let ids = ids.map(|c| c.session.as_str()).collect();
         let origins = crate::coverage::origins(&self.agents.home, &self.space, &ids);
@@ -1180,7 +1184,7 @@ impl Server {
             now_ms: time::now_ms(),
         };
         let keep_replaced = request.param("include_replaced") == Some("true");
-        let hits = self.index()?.search(&query)?;
+        let hits = self.index()?.ask(|index| index.search(&query))?;
         let views: Vec<View> = hits
             .iter()
             .filter(|h| keep_replaced || h.superseded_by.is_none())
@@ -1193,8 +1197,7 @@ impl Server {
         Ok(crate::view::search_json(text, query.project, &views))
     }
 
-    fn record(&self, wanted: &str) -> Answer {
-        let index = self.index()?;
+    fn record(&self, index: &Index, wanted: &str) -> Answer {
         let missing = || Problem(404, format!("no single record matches {wanted:?}"));
         if wanted.len() < record::MIN_ID_PREFIX {
             return Err(missing());
@@ -1264,8 +1267,7 @@ impl Server {
     /// record with `"version"` (what `quipu restore --version` takes) and
     /// `"current"`; and whether two of them were written without knowledge
     /// of each other and nobody has settled it.
-    fn history(&self, wanted: &str) -> Answer {
-        let index = self.index()?;
+    fn history(&self, index: &Index, wanted: &str) -> Answer {
         let missing = || Problem(404, format!("no single record matches {wanted:?}"));
         if wanted.len() < record::MIN_ID_PREFIX {
             return Err(missing());
@@ -1290,7 +1292,7 @@ impl Server {
                 Value::Obj(members)
             })
             .collect();
-        let two_heads = crate::heads::open(&self.dir, &index)?
+        let two_heads = crate::heads::open(&self.dir, index)?
             .iter()
             .any(|pair| pair.id == head.id);
         Ok(obj(vec![
@@ -1300,8 +1302,7 @@ impl Server {
         ]))
     }
 
-    fn records(&self, request: &Request) -> Answer {
-        let index = self.index()?;
+    fn records(&self, index: &Index, request: &Request) -> Answer {
         let replaced = index.superseded()?;
         let keep_replaced = request.param("include_replaced") == Some("true");
         let project = request
@@ -1311,7 +1312,7 @@ impl Server {
         let summary = search::kind_hash(SUMMARY);
         let exchange = search::kind_hash(EXCHANGE);
 
-        let mut entries = Self::live(&index)?;
+        let mut entries = Self::live(index)?;
         entries.retain(|e| {
             e.meta.kind != summary
                 && e.meta.kind != exchange
@@ -1339,10 +1340,7 @@ impl Server {
             ("count", n(shown.len())),
             ("total", n(entries.len())),
             ("kinds", Value::Arr(kinds)),
-            (
-                "results",
-                Value::Arr(Self::views(&index, shown, &replaced)?),
-            ),
+            ("results", Value::Arr(Self::views(index, shown, &replaced)?)),
             ("next_before", next.map_or(Value::Null, at)),
         ]))
     }
@@ -1412,13 +1410,12 @@ impl Server {
         ]))
     }
 
-    fn sessions(&self, request: &Request) -> Answer {
-        let index = self.index()?;
+    fn sessions(&self, index: &Index, request: &Request) -> Answer {
         let now = time::now_secs();
         let project = request.param("project").map(str::to_lowercase);
         let hash = project.as_deref().map(search::project_hash);
         let summary = search::kind_hash(SUMMARY);
-        let mut entries = Self::live(&index)?;
+        let mut entries = Self::live(index)?;
         entries.retain(|e| e.meta.kind == summary && hash.is_none_or(|p| e.meta.project == p));
         let limit = positive(request, "limit", DEFAULT_PAGE, MAX_PAGE)?;
         let cut = before(request)?;
@@ -1434,7 +1431,7 @@ impl Server {
                 .filter(|p| p.session == record.session)
                 .collect();
             out.push(Self::session(
-                &index,
+                index,
                 &record.session,
                 Some(&record),
                 &own,
@@ -1463,7 +1460,7 @@ impl Server {
                 let own: Vec<&drain::Pending> =
                     pending.iter().filter(|p| p.session == id).collect();
                 let last = own.iter().map(|p| p.last_at).max().unwrap_or(0);
-                head.push((last, Self::session(&index, id, None, &own, now)?));
+                head.push((last, Self::session(index, id, None, &own, now)?));
             }
             head.sort_by_key(|(last, _)| std::cmp::Reverse(*last));
             out.splice(0..0, head.into_iter().map(|(_, session)| session));
@@ -1474,8 +1471,7 @@ impl Server {
         ]))
     }
 
-    fn one_session(&self, id: &str) -> Answer {
-        let index = self.index()?;
+    fn one_session(&self, index: &Index, id: &str) -> Answer {
         let replaced = index.superseded()?;
         let records: Vec<Version> = index
             .by_session(id)?
@@ -1491,7 +1487,7 @@ impl Server {
         Ok(obj(vec![
             (
                 "session",
-                Self::session(&index, id, summary, &own, time::now_secs())?,
+                Self::session(index, id, summary, &own, time::now_secs())?,
             ),
             (
                 "records",
@@ -1513,12 +1509,11 @@ impl Server {
         ]))
     }
 
-    fn user(&self) -> Answer {
-        let index = self.index()?;
+    fn user(&self, index: &Index) -> Answer {
         let replaced = index.superseded()?;
         let scope = search::project_hash(USER_SCOPE);
         let rule = search::kind_hash(record::USER_KINDS[0]);
-        let mut entries = Self::live(&index)?;
+        let mut entries = Self::live(index)?;
         entries.retain(|e| e.meta.project == scope && !replaced.contains_key(&e.meta.id));
         // Rules first; inside each group the order stays newest first.
         entries.sort_by_key(|e| e.meta.kind != rule);
@@ -1526,7 +1521,7 @@ impl Server {
             ("count", n(entries.len())),
             (
                 "results",
-                Value::Arr(Self::views(&index, &entries, &replaced)?),
+                Value::Arr(Self::views(index, &entries, &replaced)?),
             ),
         ]))
     }
@@ -1535,10 +1530,10 @@ impl Server {
         let parts: Vec<&str> = request.path.split('/').filter(|p| !p.is_empty()).collect();
         match parts[1..] {
             ["status"] => self.status(),
-            ["projects"] => self.projects(),
-            ["map"] => self.map(),
+            ["projects"] => self.reading(|index| self.projects(index)),
+            ["map"] => self.reading(|index| self.map(index)),
             ["block"] => self.block(request),
-            ["activity"] => self.activity(),
+            ["activity"] => self.reading(|index| self.activity(index)),
             ["calls"] => self.calls(),
             ["refused"] => self.refused(request),
             ["about"] => self.about(),
@@ -1547,16 +1542,16 @@ impl Server {
                 Value::Str(crate::redact::redact(&request.body)),
             )])),
             ["search"] => self.search(request),
-            ["records"] => self.records(request),
+            ["records"] => self.reading(|index| self.records(index, request)),
             ["records", "forget"] => self.record_change(request, true),
             ["records", "restore"] => self.record_change(request, false),
             ["records", "move"] => self.record_move(request),
-            ["records", id] => self.record(id),
-            ["records", id, "history"] => self.history(id),
-            ["sessions"] => self.sessions(request),
+            ["records", id] => self.reading(|index| self.record(index, id)),
+            ["records", id, "history"] => self.reading(|index| self.history(index, id)),
+            ["sessions"] => self.reading(|index| self.sessions(index, request)),
             ["sessions", "reopen"] => self.session_reopen(request),
-            ["sessions", id] => self.one_session(id),
-            ["closed"] => self.closed(),
+            ["sessions", id] => self.reading(|index| self.one_session(index, id)),
+            ["closed"] => self.reading(|index| self.closed(index)),
             ["telegram"] => self.telegram(),
             ["telegram", "connect"] => self.telegram_connect(request),
             ["telegram", "code"] => self.telegram_code(request),
@@ -1564,7 +1559,7 @@ impl Server {
             ["telegram", "notify"] => self.telegram_notify(request),
             ["telegram", "test"] => self.telegram_test(request),
             ["telegram", "disconnect"] => self.telegram_disconnect(request),
-            ["user"] => self.user(),
+            ["user"] => self.reading(|index| self.user(index)),
             ["models", "keys"] => self.models_keys(),
             ["models", "available"] => self.models_available(),
             ["models", "chain"] if request.method == "GET" => self.models_chain(),
@@ -2064,6 +2059,50 @@ mod tests {
     }
 
     #[test]
+    fn every_screen_is_answered_when_a_file_of_the_index_is_damaged() {
+        let server = server(Vec::new());
+        for n in 1..=5 {
+            let record = Version {
+                id: n << 96,
+                hlc: 6_000 + n as u64,
+                machine: 7,
+                kind: SUMMARY.into(),
+                project: "github.com/acme/api".into(),
+                session: "s1".into(),
+                title: "Port".into(),
+                ..Version::default()
+            };
+            log::append(&server.dir, 7, &[record]).unwrap();
+        }
+        let id = record::id_hex(1 << 96);
+        for path in [
+            "status",
+            "projects",
+            "map",
+            "activity",
+            "records",
+            &format!("records/{id}"),
+            &format!("records/{id}/history"),
+            "sessions",
+            "sessions/s1",
+            "closed",
+            "user",
+        ] {
+            let target = format!("/api/{path}");
+            Index::open(&server.dir).unwrap().maintain().unwrap();
+            assert_eq!(server.index().unwrap().shape().0, 1, "there is a file");
+            let whole = get(&server, &target);
+            assert_eq!(whole.0, 200, "{path}");
+            crate::index::damage_runs(&server.dir);
+            let repaired = get(&server, &target);
+            assert_eq!(repaired.0, 200, "{path}");
+            if path != "status" {
+                assert_eq!(repaired.1, whole.1, "{path}");
+            }
+        }
+    }
+
+    #[test]
     fn a_request_from_another_origin_is_refused_whatever_it_carries() {
         let server = server(Vec::new());
         let ask = |method: &str, origin: &str| {
@@ -2448,7 +2487,8 @@ mod tests {
             format!(
                 "{{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":100,\"out\":10,\"records\":2,\"dry_run\":false}}\n\
                  {{\"at\":\"{at}\",\"backend\":\"ollama:m\",\"in\":50,\"out\":5,\"records\":1,\"dry_run\":false}}\n\
-                 {{\"at\":\"{at}\",\"second_opinion\":\"x\",\"judged\":3,\"doubted\":1,\"in\":9}}\n",
+                 {{\"at\":\"{at}\",\"second_opinion\":\"x\",\"judged\":3,\"doubted\":1,\"in\":9}}\n\
+                 {{\"at\":\"{at}\",\"unknown_opening\":\"new-message\"}}\n",
                 at = time::iso_utc(now)
             ),
         )
@@ -2459,6 +2499,9 @@ mod tests {
         assert!(text.contains("staging port is 6432") && text.contains("answer in Russian"));
         assert_eq!(block.num_at("chars"), Some(text.chars().count() as u64));
         assert_eq!(block.num_at("budget"), Some(crate::context::BUDGET as u64));
+
+        let problems = json::to_string(get(&server, "/api/status").1.get("problems").unwrap());
+        assert!(problems.contains("<new-message>"), "{problems}");
 
         let (_, activity) = get(&server, "/api/activity");
         let hours = activity.get("hours").and_then(Value::as_array).unwrap();

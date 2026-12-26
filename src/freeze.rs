@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use crate::capture::{text_of, without_notes};
 use crate::json::{self, Value};
 use crate::{redact, time};
 
@@ -25,21 +26,29 @@ pub struct Stats {
     pub prompts: usize,
     pub tools: usize,
     pub stops: usize,
-    /// Prompt-shaped lines written by the harness, not by the person.
+    /// Prompt-shaped lines written by the harness that no hook reports.
     pub injected: usize,
     pub unparsed: usize,
 }
 
-/// Text the harness puts into the user role.
-const INJECTED_PREFIXES: &[&str] = &[
+/// How such lines begin: commands and notices.
+const NOTICES: &[&str] = &[
     "<command-name>",
     "<command-message>",
     "<local-command-",
-    "<system-reminder>",
-    "<task-notification>",
     "<user-prompt-submit-hook>",
     "[Request interrupted",
     "Caveat: The messages below",
+];
+
+/// How the result of a call begins that was refused before it ran or stopped
+/// by the person: Claude Code runs no hook for it.
+const NOT_RUN: &[&str] = &[
+    "<tool_use_error>",
+    "Permission for this ",
+    "Permission to use ",
+    "The user doesn't want to proceed with this tool use",
+    "[Request interrupted by user",
 ];
 
 struct Session {
@@ -84,7 +93,8 @@ impl Session {
         if text.is_empty() {
             return;
         }
-        if INJECTED_PREFIXES.iter().any(|p| text.starts_with(p)) {
+        let words = without_notes(text);
+        if words.is_empty() || NOTICES.iter().any(|n| words.starts_with(n)) {
             self.stats.injected += 1;
             return;
         }
@@ -116,10 +126,11 @@ impl Session {
             self.at = at;
         }
         let flag = |key: &str| entry.get(key) == Some(&Value::Bool(true));
-        let from_person = kind == "user" && !flag("isSidechain") && !flag("isMeta");
+        let prompted =
+            kind == "user" && !flag("isSidechain") && !flag("isMeta") && !flag("isCompactSummary");
         let blocks = match content {
             Value::Str(text) => {
-                if from_person {
+                if prompted {
                     self.prompt(text);
                 }
                 return;
@@ -152,19 +163,27 @@ impl Session {
                     else {
                         continue;
                     };
-                    let response = entry
-                        .get("toolUseResult")
-                        .or_else(|| block.get("content"))
-                        .cloned()
-                        .unwrap_or(Value::Null);
-                    let call = self.payload(
-                        "PostToolUse",
-                        vec![
-                            ("tool_name".to_string(), Value::Str(name)),
-                            ("tool_input".to_string(), input),
-                            ("tool_response".to_string(), response),
-                        ],
-                    );
+                    let mut rest = vec![
+                        ("tool_name".to_string(), Value::Str(name)),
+                        ("tool_input".to_string(), input),
+                    ];
+                    let hook = if block.get("is_error") == Some(&Value::Bool(true)) {
+                        let error = block.get("content").map(text_of).unwrap_or_default();
+                        if NOT_RUN.iter().any(|n| error.starts_with(n)) {
+                            continue;
+                        }
+                        rest.push(("error".to_string(), Value::Str(error)));
+                        "PostToolUseFailure"
+                    } else {
+                        let response = entry
+                            .get("toolUseResult")
+                            .or_else(|| block.get("content"))
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        rest.push(("tool_response".to_string(), response));
+                        "PostToolUse"
+                    };
+                    let call = self.payload(hook, rest);
                     self.out.push(call);
                     self.stats.tools += 1;
                     self.active = true;
@@ -173,7 +192,7 @@ impl Session {
                 _ => {}
             }
         }
-        if from_person && !typed.is_empty() {
+        if prompted && !typed.is_empty() {
             self.prompt(&typed.join("\n"));
         }
     }
@@ -275,6 +294,58 @@ not json
         );
         // The last turn has a prompt and no answer: it still ends.
         assert_eq!(payloads[4].str_at("last_assistant_message"), Some(""));
+    }
+
+    #[test]
+    fn a_prompt_is_replayed_as_the_hook_gets_it() {
+        let line = |more: &str, text: &str| {
+            format!(
+                r#"{{"type":"user","sessionId":"s1","cwd":"/r"{more},"message":{{"content":"{text}"}}}}
+"#
+            )
+        };
+        let handed = [
+            "<system-reminder>a file changed</system-reminder> add a retry",
+            "<task-notification>done</task-notification>",
+        ];
+        let transcript = line("", handed[0])
+            + &line("", "<command-name>/clear</command-name>")
+            + &line(
+                "",
+                "<system-reminder>x</system-reminder> <command-name>/clear</command-name>",
+            )
+            + &line(r#","isCompactSummary":true"#, "the session so far")
+            + &line("", handed[1]);
+        let (payloads, stats) = freeze(&transcript);
+        assert_eq!((stats.prompts, stats.stops, stats.injected), (2, 2, 2));
+        let prompts: Vec<_> = payloads.iter().filter_map(|p| p.str_at("prompt")).collect();
+        assert_eq!(prompts, handed);
+    }
+
+    #[test]
+    fn a_failed_call_is_replayed_as_a_failure_and_one_that_never_ran_not_at_all() {
+        let call = |result: &str| {
+            format!(
+                r#"{{"type":"assistant","sessionId":"s1","cwd":"/r","message":{{"content":[{{"type":"tool_use","id":"t","name":"Bash","input":{{"command":"npm test"}}}}]}}}}
+{{"type":"user","sessionId":"s1","cwd":"/r","toolUseResult":"Error: x","message":{{"content":[{{"type":"tool_result","tool_use_id":"t","is_error":true,"content":{result}}}]}}}}
+"#
+            )
+        };
+        let (payloads, stats) = freeze(&call(r#""Exit code 1""#));
+        assert_eq!((stats.tools, payloads.len()), (1, 2));
+        let failed = &payloads[0];
+        assert_eq!(failed.str_at("hook_event_name"), Some("PostToolUseFailure"));
+        assert_eq!(failed.str_at("error"), Some("Exit code 1"));
+        assert!(failed.get("tool_response").is_none());
+        for never_ran in [
+            r#""<tool_use_error>File has not been read yet.</tool_use_error>""#,
+            r#""Permission for this action was denied""#,
+            r#""Permission to use Bash was denied""#,
+            r#""The user doesn't want to proceed with this tool use. Stop.""#,
+            r#"[{"type":"text","text":"[Request interrupted by user for tool use]"}]"#,
+        ] {
+            assert_eq!(freeze(&call(never_ran)).1.tools, 0, "{never_ran}");
+        }
     }
 
     #[test]

@@ -4,10 +4,10 @@ Memory for coding agents (Claude Code, Codex, OpenCode, Mistral Vibe), written f
 
 ## Hard rules
 
-- **Rust 1.100, `std` only. No crates** — not in `[dependencies]`, `[dev-dependencies]` or `[build-dependencies]`. HTTPS goes through the system `curl` as a child process; cryptography and key storage through the OS (CommonCrypto/Security.framework on macOS, BCrypt/CNG and DPAPI on Windows) via `extern` declarations. Never write cryptography here. Changing this needs an entry in DEPENDENCIES.md first, with the reason, and the owner's yes.
+- **Rust 1.100, `std` only. No crates** — not in `[dependencies]`, `[dev-dependencies]` or `[build-dependencies]`. HTTPS goes through the system `curl` as a child process; cryptography through the OS (CommonCrypto on macOS, BCrypt/CNG on Windows) via `extern` declarations. The key is a private file, `sync.key`. Never write cryptography here. Changing this needs an entry in DEPENDENCIES.md first, with the reason, and the owner's yes.
 - **No copied code** from engram, Honcho, claude-mem or anything else. Take ideas, and name their source in the design notes (`path:line` in the upstream repo).
 - **Every quality claim is a measured number** from the eval harness on real sessions, compared with the baseline in docs/PLAN.md §3. No "should be better".
-- **macOS and Windows** are both first-class: paths, process start cost, hooks, key storage. A test that only passes on one OS is a bug.
+- **macOS and Windows** are both first-class: paths, process start cost, hooks, private files. A test that only passes on one OS is a bug.
 - **Work and personal are separate by construction**, not by filter. Nothing from a work project may leave through a personal provider or reach the personal sync store.
 - **Capture never blocks the person** and never waits on the network. Redaction happens before anything touches the disk.
 

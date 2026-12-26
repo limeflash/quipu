@@ -270,7 +270,7 @@ fn remind_for(dir: &Path, config: &space::Config, payload: &Value) -> Option<Str
     }
     if Index::open(dir)
         .ok()?
-        .by_project(&project, 1)
+        .ask(|index| index.by_project(&project, 1))
         .ok()?
         .is_empty()
     {
@@ -393,6 +393,19 @@ mod tests {
         std::fs::write(denied.join("marked"), "").unwrap();
         assert!(remind_for(&dir, &config, &payload("clean")).is_some());
         assert_eq!(remind_for(&dir, &config, &payload("marked")), None);
+        // A damaged file of the index takes no hint away.
+        for n in 2..=5 {
+            let more = crate::record::Version {
+                id: n,
+                hlc: n as u64,
+                ..Default::default()
+            };
+            crate::log::append(&dir, 1, &[more]).unwrap();
+        }
+        Index::open(&dir).unwrap().maintain().unwrap();
+        assert_eq!(Index::open(&dir).unwrap().shape().0, 1, "there is a file");
+        crate::index::damage_runs(&dir);
+        assert!(remind_for(&dir, &config, &payload("clean")).is_some());
     }
 
     #[test]

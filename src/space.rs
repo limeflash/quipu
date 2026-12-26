@@ -46,17 +46,31 @@ pub fn home() -> Option<PathBuf> {
         let dir = PathBuf::from(dir);
         return dir.is_absolute().then_some(dir);
     }
-    // On Windows the profile comes first: a shell such as Git Bash sets its
-    // own HOME, and the hook and the server must agree on the place.
+    Some(user_home()?.join(".quipu"))
+}
+
+/// The person's home directory.
+pub fn user_home() -> Option<PathBuf> {
+    homes().into_iter().next()
+}
+
+/// Every folder that may be the person's home, the surest first. On Windows
+/// that is the profile: a shell such as Git Bash sets its own HOME, and the
+/// hook and the server must agree on the place.
+pub fn homes() -> Vec<PathBuf> {
     let names: [&str; 2] = if cfg!(windows) {
         ["USERPROFILE", "HOME"]
     } else {
         ["HOME", "USERPROFILE"]
     };
-    let user = names
+    let mut homes: Vec<PathBuf> = names
         .iter()
-        .find_map(|name| std::env::var_os(name).filter(|v| !v.is_empty()))?;
-    Some(PathBuf::from(user).join(".quipu"))
+        .filter_map(std::env::var_os)
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    homes.dedup();
+    homes
 }
 
 /// Lowercase letters, digits and `-`, at most 32 bytes. Keeps the name safe
