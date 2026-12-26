@@ -327,7 +327,14 @@ fn command_dir(command: &str, cwd: &Path, escapes: bool) -> Option<PathBuf> {
             trust::program_of(&mut statement.split_whitespace())
                 .is_some_and(|program| trust::is_shell(&program.to_ascii_lowercase()))
         };
-        if !bare.split([';', '&', '|', '\n', '(']).any(runs_shell) {
+        // `X="a b" bash`: a value with a space in it is still one word.
+        let mut flat = bare.clone();
+        for (text, _) in quoted.iter().filter(|(t, _)| !t.contains(['`', '$'])) {
+            for quote in ['"', '\''] {
+                flat = flat.replace(&format!("={quote}{text}{quote}"), "=_");
+            }
+        }
+        if !flat.split([';', '&', '|', '\n', '(']).any(runs_shell) {
             return None;
         }
         let bodies = hook::heredocs(command).into_iter();
@@ -2594,6 +2601,7 @@ mod tests {
             "git commit -m @'\nit's done\n'@; Push-Location '../there'; make".to_string(),
             // The shell stands behind other words.
             "CI=1 timeout 60 bash -euxc 'date; cd ../there; make'".to_string(),
+            "X=\"a b\" bash -c 'cd ../there; make'".to_string(),
             "cat <<'EOF' | sudo bash\ncd ../there\nmake\nEOF".to_string(),
             "sudo -u deploy bash -c 'set -e; cd ../there; make'".to_string(),
             "arch -x86_64 zsh -c 'set -e; cd ../there; make'".to_string(),
