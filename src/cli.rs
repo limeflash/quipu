@@ -576,7 +576,7 @@ pub fn status(args: &[String]) -> i32 {
     for line in chain.status(now) {
         println!("models: {line}");
     }
-    if chain.has_provider(crate::chain::local::KIND) {
+    if health.writer.needs_model() && chain.has_provider(crate::chain::local::KIND) {
         println!("models: {}", crate::chain::local::LESS_EXACT);
     }
     match Index::open(&dir) {
