@@ -259,11 +259,14 @@ pub struct Standing {
     pub hooks: (usize, usize),
     pub mcp: bool,
     pub paragraph: bool,
+    /// An installed OpenCode plugin that is not the one `install` writes. The
+    /// other agents' hooks are counted in `hooks`.
+    pub outdated: Option<crate::opencode::Outdated>,
 }
 
 impl Standing {
     pub fn installed(&self) -> bool {
-        self.hooks.0 == self.hooks.1 && self.mcp && self.paragraph
+        self.hooks.0 == self.hooks.1 && self.mcp && self.paragraph && self.outdated.is_none()
     }
     pub fn any(&self) -> bool {
         self.hooks.0 > 0 || self.mcp || self.paragraph
@@ -868,6 +871,7 @@ pub fn standing(agent: &str, roots: &Roots) -> Standing {
             ),
             mcp: claude_mcp_present(roots),
             paragraph: has_paragraph(&read(&roots.claude_md())),
+            outdated: None,
         },
         "opencode" => Standing {
             hooks: (usize::from(roots.opencode_plugin().is_file()), 1),
@@ -876,6 +880,7 @@ pub fn standing(agent: &str, roots: &Roots) -> Standing {
                 .and_then(|v| v.get("mcp")?.get("servers")?.get("quipu").cloned())
                 .is_some(),
             paragraph: has_paragraph(&read(&roots.opencode_md())),
+            outdated: crate::opencode::outdated(&roots.opencode_plugin()),
         },
         "vibe" => Standing {
             hooks: (
@@ -886,6 +891,7 @@ pub fn standing(agent: &str, roots: &Roots) -> Standing {
             ),
             mcp: vibe_server_span(&read(&roots.vibe_config())).is_some(),
             paragraph: has_paragraph(&read(&roots.vibe_md())),
+            outdated: None,
         },
         _ => {
             let config = read(&roots.codex_config());
@@ -901,6 +907,7 @@ pub fn standing(agent: &str, roots: &Roots) -> Standing {
                 ),
                 mcp: block.contains("[mcp_servers.quipu]"),
                 paragraph: has_paragraph(&read(&roots.codex_md())),
+                outdated: None,
             }
         }
     }
@@ -1015,9 +1022,7 @@ pub fn install(
                     ),
                 ]),
             ));
-            let plugin = include_str!("data/opencode-plugin.js")
-                .replace("__QUIPU_BIN__", &json::to_string(&str_value(&binary)))
-                .replace("__QUIPU_SPACE__", &json::to_string(&str_value(space)));
+            let plugin = crate::opencode::plugin(Path::new(&*binary), space);
             for file in [&path, &roots.opencode_plugin(), &roots.opencode_md()] {
                 back_up(file, backups).map_err(io)?;
             }

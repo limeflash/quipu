@@ -551,6 +551,17 @@ pub fn status(args: &[String]) -> i32 {
         println!("{line}");
     }
 
+    let roots = crate::agents::Roots {
+        home: crate::agents::user_home(),
+        use_cli: false,
+        claude_dir: None,
+    };
+    if let Some(outdated) = crate::agents::standing("opencode", &roots).outdated {
+        println!(
+            "agents: the OpenCode plugin is not the one this program installs; run `{}`",
+            outdated.repair(args.get("space").unwrap_or(""))
+        );
+    }
     for line in closed_lines(&crate::hook::closed(&dir)) {
         println!("{line}");
     }
@@ -960,6 +971,7 @@ pub fn agents(args: &[String]) -> i32 {
     if let Err(code) = open_space(&args) {
         return code;
     }
+    let space = args.get("space").unwrap_or("");
     let roots = crate::agents::Roots {
         home: crate::agents::user_home(),
         use_cli: false,
@@ -967,12 +979,14 @@ pub fn agents(args: &[String]) -> i32 {
     };
     for (id, name, _) in crate::agents::AGENTS {
         let s = crate::agents::standing(id, &roots);
-        let state = if s.installed() {
-            "installed"
+        let state = if let Some(outdated) = &s.outdated {
+            format!("outdated; run `{}`", outdated.repair(space))
+        } else if s.installed() {
+            "installed".into()
         } else if s.any() {
-            "partly installed"
+            "partly installed".into()
         } else {
-            "not installed"
+            "not installed".into()
         };
         println!("{id:<12} {name:<14} {state}");
     }

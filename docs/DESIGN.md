@@ -675,7 +675,7 @@ The text of a failed call is cleaned before it is stored: the keys that call use
 
 `hook`, `context`, `mcp`, `drain [--dry-run]`, `search`, `get`, `status`, `doctor`, `probe`, `sync`, `pair show|join`, `rotate`, `init`, `install`, `uninstall`, `import`, `reindex`, `eval …`.
 
-- `install` writes the hooks and the MCP entry for one agent and one space, and a marked block of instructions into that agent's instruction file; `uninstall` removes exactly what `install` wrote. **Source:** lessons.md LightRAG — a rule kept pointing agents at a tool that no longer existed.
+- `install` writes the hooks and the MCP entry for one agent and one space, and a marked block of instructions into that agent's instruction file; `uninstall` removes exactly what `install` wrote. **Source:** lessons.md LightRAG — a rule kept pointing agents at a tool that no longer existed. The OpenCode plugin is a file that an update of the program does not rewrite: `status`, `agents` and the page say when the installed one is not the text `install` would write for the program path and space it holds, and name the command that repairs it.
 - `import` reads quipu-archive's data through its own export command, never by opening `~/.engram`; imported records get `origin=imported` and pass through the redactor. The space's `deny_remotes` and `deny_paths` apply: an old project whose own folder or resolved repository is refused, and any session that ran in a refused folder, is left out. `--reproject` does not move or remove records imported earlier.
 - `doctor` checks: disk encryption, key store reachable, `curl` present with the needed features, each backend, remote reachable, clock sanity, parked batches.
 
