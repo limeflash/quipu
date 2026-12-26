@@ -408,7 +408,7 @@ fn back_up(path: &Path, backups: &Path) -> io::Result<()> {
     let to = backups.join(format!(
         "{name}.{}-{:x}",
         crate::time::now_secs(),
-        crate::time::random_u64() & 0xffff
+        crate::time::random_u64()
     ));
     // The bytes as they are, whatever their encoding.
     let bytes = fs::read(path)?;
@@ -1460,6 +1460,17 @@ command = \"true\"
         assert!(hooks.get("Notification").is_some());
         assert!(hooks.get("PreToolUse").is_some());
         assert!(hooks.get("PostToolUse").is_none());
+    }
+
+    #[test]
+    fn many_backups_of_one_file_within_a_second_have_names_of_their_own() {
+        let (roots, backups) = home("agents-backups");
+        let file = roots.claude_md();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "x").unwrap();
+        for _ in 0..1500 {
+            back_up(&file, &backups).unwrap();
+        }
     }
 
     #[test]
