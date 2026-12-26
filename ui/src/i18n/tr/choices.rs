@@ -96,38 +96,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Refused ({n})", "Reddedilen ({n})"),
     ("Erase for good…", "Kalıcı olarak sil…"),
     ("Erase for good", "Kalıcı olarak sil"),
-    ("Erase this record for good", "Bu kaydı kalıcı olarak sil"),
-    (
-        "Delete takes the record out of every answer and can be undone; its text stays in the history. Erase removes the text itself.",
-        "Sil, kaydı bütün yanıtlardan çıkarır ve geri alınabilir; metni geçmişte kalır. Kalıcı silme metnin kendisini kaldırır.",
-    ),
-    (
-        "Erased here, in the shared store and on your other machines after their next sync:",
-        "Burada, ortak depoda ve sonraki eşitlemeden sonra diğer makinelerinizde silinecek:",
-    ),
     ("{n} stored event|{n} stored events", "{n} saklanan olay"),
     ("{n} version|{n} versions", "{n} sürüm"),
-    ("Other files:", "Diğer dosyalar:"),
-    ("These hold the same text and stay:", "Bunlar aynı metni içerir ve kalır:"),
-    (
-        "Of the same session. They may say the same in other words, and stay:",
-        "Aynı oturumdan. Aynı şeyi başka sözlerle söyleyebilirler ve kalırlar:",
-    ),
-    (
-        "A word or phrase that must go wherever it is, such as a leaked password (optional)",
-        "Nerede olursa olsun gitmesi gereken sözcük veya ifade, örneğin sızmış bir parola (isteğe bağlı)",
-    ),
-    ("Look again", "Yeniden bak"),
-    ("Working…", "Çalışıyor…"),
-    (
-        "This cannot be undone. Type the record's title to erase it:",
-        "Bu geri alınamaz. Silmek için kaydın başlığını yazın:",
-    ),
-    ("Erased:", "Silindi:"),
-    (
-        "Out of reach: Time Machine and other backups, old versions a disk or a store's provider keeps, the agents' own transcripts, what was already sent to a model, files you made yourself, and a machine that does not sync again. A password that was in it has to be changed all the same.",
-        "Erişilemeyenler: Time Machine ve diğer yedekler, diskin veya depo sağlayıcısının tuttuğu eski sürümler, ajanların kendi dökümleri, modele zaten gönderilenler, kendi oluşturduğunuz dosyalar ve bir daha eşitlenmeyen makine. İçinde geçen parola yine de değiştirilmelidir.",
-    ),
+    ("Look again", "Yeniden ara"),
     ("Noted by the agent while it worked", "Ajan çalışırken not etti"),
     ("agent's note", "ajan notu"),
     ("Outdated", "Eski"),
@@ -141,10 +112,6 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "model çağrısı: {calls}, giren token: {input}, çıkan: {output}",
-    ),
-    (
-        "Old transcripts of these sessions will not be imported again.",
-        "Bu oturumların eski dökümleri bir daha içe aktarılmaz.",
     ),
     (
         "Decisions, lessons, fixes and a summary. Questions and answers are kept too",
@@ -316,4 +283,92 @@ pub const TABLE: &[(&str, &str)] = &[
     (", and {n} more|, and {n} more", " ve {n} tane daha"),
     ("Not in force until you allow it", "Siz izin verene kadar yürürlükte değil"),
     ("Answer", "Yanıtla"),
+    ("What to erase", "Ne silinecek"),
+    ("Confirm", "Onayla"),
+    ("Next", "İleri"),
+    ("Back", "Geri"),
+    ("A word or phrase that must go everywhere", "Her yerden silinmesi gereken sözcük ya da ifade"),
+    (
+        "For example a leaked password. It is seen only in this field and is not kept",
+        "Örneğin sızmış bir parola. Yalnızca bu alanda görünür ve saklanmaz",
+    ),
+    (
+        "Leave empty to erase only this record and its copies",
+        "Yalnızca bu kaydı ve kopyalarını silmek için boş bırakın",
+    ),
+    ("Look for it", "Ara"),
+    ("Looking through records, events and files", "Kayıtlar, olaylar ve dosyalar taranıyor"),
+    ("A phrase has at least 4 characters", "İfade en az 4 karakter olmalı"),
+    (
+        "The phrase changed, the list below is for the old one",
+        "İfade değişti, aşağıdaki liste eskisine ait",
+    ),
+    ("Look again to go on", "Devam etmek için yeniden arayın"),
+    (
+        "The list changed while you were looking, nothing was erased",
+        "Siz bakarken liste değişti, hiçbir şey silinmedi",
+    ),
+    ("{n} record was added|{n} records were added", "{n} kayıt eklendi"),
+    ("Check the new list", "Yeni listeyi kontrol edin"),
+    ("Goes for good", "Kalıcı olarak silinir"),
+    ("Also:", "Ayrıca:"),
+    ("{n} other file|{n} other files", "{n} başka dosya"),
+    (
+        "Old transcripts of these sessions will not be imported again",
+        "Bu oturumların eski dökümleri yeniden içe aktarılmaz",
+    ),
+    ("Has the same text and stays", "Aynı metni içeriyor ve kalıyor"),
+    ("Tick a record to erase it too", "Onu da silmek için kaydı işaretleyin"),
+    (
+        "Open a record and erase it separately if it must go too",
+        "O da silinmeliyse açıp ayrıca silin",
+    ),
+    ("From the same session, stays", "Aynı oturumdan, kalıyor"),
+    (
+        "May say the same in other words. Open and erase separately if it does",
+        "Aynı şeyi başka sözcüklerle söylüyor olabilir. Öyleyse açıp ayrıca silin",
+    ),
+    (
+        "{records} and {events} will be erased for good",
+        "{records} ve {events} kalıcı olarak silinecek",
+    ),
+    ("{records} and {events} are gone", "Silindi: {records} ve {events}"),
+    ("Out of reach", "Erişilemeyenler"),
+    (
+        "Backups, such as Time Machine, and old versions your disk or store keeps",
+        "Time Machine gibi yedekler ve diskinizin ya da deponuzun sakladığı eski sürümler",
+    ),
+    ("The agents’ own transcripts", "Ajanların kendi dökümleri"),
+    ("What was already sent to a model", "Bir modele zaten gönderilenler"),
+    ("Files you made yourself", "Kendi oluşturduğunuz dosyalar"),
+    ("A machine that never syncs again", "Bir daha eşitlenmeyen bir makine"),
+    ("If there was a password in it, change it", "İçinde parola varsa değiştirin"),
+    ("Erasing does not make it safe again", "Silmek onu yeniden güvenli yapmaz"),
+    (
+        "This cannot be undone. Type the title of the record",
+        "Bu geri alınamaz. Kaydın başlığını yazın",
+    ),
+    (
+        "This is not the title. Compare the letter after the underlined part",
+        "Başlık bu değil. Altı çizili bölümden sonraki harfi karşılaştırın",
+    ),
+    ("Erasing. Keep this window open", "Siliniyor. Bu pencereyi kapatmayın"),
+    (
+        "Quipu did not answer, so it is not known what was erased. Try again, or go back and look again",
+        "Quipu yanıt vermedi, neyin silindiği bilinmiyor. Yeniden deneyin ya da geri dönüp yeniden arayın",
+    ),
+    (
+        "Your other machines erase it after their next sync",
+        "Diğer makineleriniz sonraki eşitlemeden sonra siler",
+    ),
+    ("Something here must not exist at all?", "Burada hiç var olmaması gereken bir şey mi var?"),
+    (
+        "Delete can be undone and keeps the text in the history. Erase removes the text and cannot be undone",
+        "Silme geri alınabilir ve metin geçmişte kalır. Kalıcı silme metni kaldırır ve geri alınamaz",
+    ),
+    (
+        "the memory is being written or synced at this moment; nothing was erased, try again in a moment",
+        "Bellek şu anda yazılıyor ya da eşitleniyor. Hiçbir şey silinmedi, birazdan yeniden deneyin",
+    ),
+    ("that record is already erased", "Bu kayıt zaten silinmiş"),
 ];

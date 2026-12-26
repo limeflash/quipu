@@ -99,41 +99,12 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Refused ({n})", "Отказано ({n})"),
     ("Erase for good…", "Стереть навсегда…"),
     ("Erase for good", "Стереть навсегда"),
-    ("Erase this record for good", "Стереть эту запись навсегда"),
-    (
-        "Delete takes the record out of every answer and can be undone; its text stays in the history. Erase removes the text itself.",
-        "«Удалить» убирает запись из всех ответов, и это можно отменить: текст остаётся в истории. «Стереть» убирает сам текст.",
-    ),
-    (
-        "Erased here, in the shared store and on your other machines after their next sync:",
-        "Будет стёрто здесь, в общем хранилище и на других ваших машинах после их следующей синхронизации:",
-    ),
     (
         "{n} stored event|{n} stored events",
         "{n} сохранённое событие|{n} сохранённых события|{n} сохранённых событий",
     ),
     ("{n} version|{n} versions", "{n} версия|{n} версии|{n} версий"),
-    ("Other files:", "Другие файлы:"),
-    ("These hold the same text and stay:", "В этих тот же текст, и они остаются:"),
-    (
-        "Of the same session. They may say the same in other words, and stay:",
-        "Из той же сессии. Могут говорить то же другими словами и остаются:",
-    ),
-    (
-        "A word or phrase that must go wherever it is, such as a leaked password (optional)",
-        "Слово или фраза, которую надо убрать отовсюду, например утёкший пароль (необязательно)",
-    ),
-    ("Look again", "Посмотреть заново"),
-    ("Working…", "Работаю…"),
-    (
-        "This cannot be undone. Type the record's title to erase it:",
-        "Это нельзя отменить. Чтобы стереть запись, введите её заголовок:",
-    ),
-    ("Erased:", "Стёрто:"),
-    (
-        "Out of reach: Time Machine and other backups, old versions a disk or a store's provider keeps, the agents' own transcripts, what was already sent to a model, files you made yourself, and a machine that does not sync again. A password that was in it has to be changed all the same.",
-        "Недоступно: Time Machine и другие резервные копии, старые версии у диска или поставщика хранилища, собственные журналы агентов, уже отправленное модели, файлы, которые вы сделали сами, и машина, которая больше не синхронизируется. Пароль, который там был, всё равно надо сменить.",
-    ),
+    ("Look again", "Искать заново"),
     ("Noted by the agent while it worked", "Агент записал во время работы"),
     ("agent's note", "заметка агента"),
     ("Outdated", "Устарело"),
@@ -147,10 +118,6 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "вызовов модели: {calls}, токенов на входе: {input}, на выходе: {output}",
-    ),
-    (
-        "Old transcripts of these sessions will not be imported again.",
-        "Старые журналы этих сессий больше не будут импортированы.",
     ),
     (
         "Decisions, lessons, fixes and a summary. Questions and answers are kept too",
@@ -325,4 +292,92 @@ pub const TABLE: &[(&str, &str)] = &[
     (", and {n} more|, and {n} more", " и ещё {n}|, и ещё {n}|, и ещё {n}"),
     ("Not in force until you allow it", "Не действует, пока вы не разрешите"),
     ("Answer", "Ответить"),
+    ("What to erase", "Что стереть"),
+    ("Confirm", "Подтвердить"),
+    ("Next", "Дальше"),
+    ("Back", "Назад"),
+    ("A word or phrase that must go everywhere", "Слово или фраза, которых не должно остаться"),
+    (
+        "For example a leaked password. It is seen only in this field and is not kept",
+        "Например, утёкший пароль. Видно только в этом поле, нигде не сохраняется",
+    ),
+    (
+        "Leave empty to erase only this record and its copies",
+        "Пусто, если стереть только эту запись и её копии",
+    ),
+    ("Look for it", "Найти"),
+    ("Looking through records, events and files", "Ищем в записях, событиях и файлах"),
+    ("A phrase has at least 4 characters", "Во фразе должно быть не меньше 4 знаков"),
+    (
+        "The phrase changed, the list below is for the old one",
+        "Фраза изменилась, список ниже собран для прежней",
+    ),
+    ("Look again to go on", "Чтобы продолжить, поищите заново"),
+    (
+        "The list changed while you were looking, nothing was erased",
+        "Пока вы смотрели, список изменился, ничего не стёрто",
+    ),
+    (
+        "{n} record was added|{n} records were added",
+        "Добавилась {n} запись|Добавились {n} записи|Добавилось {n} записей",
+    ),
+    ("Check the new list", "Проверьте новый список"),
+    ("Goes for good", "Уйдёт навсегда"),
+    ("Also:", "И ещё:"),
+    ("{n} other file|{n} other files", "{n} другой файл|{n} других файла|{n} других файлов"),
+    (
+        "Old transcripts of these sessions will not be imported again",
+        "Старые переписки этих сессий больше не импортируются",
+    ),
+    ("Has the same text and stays", "Содержит тот же текст и останется"),
+    ("Tick a record to erase it too", "Отметьте запись, чтобы стереть и её"),
+    (
+        "Open a record and erase it separately if it must go too",
+        "Если и её нужно стереть, откройте и сотрите отдельно",
+    ),
+    ("From the same session, stays", "Из той же сессии, останется"),
+    (
+        "May say the same in other words. Open and erase separately if it does",
+        "Может говорить о том же другими словами. Если так, откройте и сотрите отдельно",
+    ),
+    ("{records} and {events} will be erased for good", "Навсегда уйдёт: {records} и {events}"),
+    ("{records} and {events} are gone", "Стёрто: {records} и {events}"),
+    ("Out of reach", "Сюда не дотянуться"),
+    (
+        "Backups, such as Time Machine, and old versions your disk or store keeps",
+        "Резервные копии, например Time Machine, и старые версии на диске или в хранилище",
+    ),
+    ("The agents’ own transcripts", "Переписка, которую хранят сами агенты"),
+    ("What was already sent to a model", "То, что уже отправлено модели"),
+    ("Files you made yourself", "Файлы, которые вы сделали сами"),
+    ("A machine that never syncs again", "Компьютер, который больше не синхронизируется"),
+    ("If there was a password in it, change it", "Если там был пароль, смените его"),
+    ("Erasing does not make it safe again", "Стирание не делает его снова надёжным"),
+    (
+        "This cannot be undone. Type the title of the record",
+        "Это нельзя отменить. Введите название записи",
+    ),
+    (
+        "This is not the title. Compare the letter after the underlined part",
+        "Название не совпадает. Сверьте букву после подчёркнутого",
+    ),
+    ("Erasing. Keep this window open", "Стираем. Не закрывайте окно"),
+    (
+        "Quipu did not answer, so it is not known what was erased. Try again, or go back and look again",
+        "Quipu не ответил, поэтому неизвестно, что стёрто. Повторите или вернитесь и поищите заново",
+    ),
+    (
+        "Your other machines erase it after their next sync",
+        "На других ваших компьютерах сотрётся при следующей синхронизации",
+    ),
+    ("Something here must not exist at all?", "Здесь есть то, чего не должно быть вообще?"),
+    (
+        "Delete can be undone and keeps the text in the history. Erase removes the text and cannot be undone",
+        "Удалённое можно вернуть, текст остаётся в истории. Стирание убирает сам текст, вернуть нельзя",
+    ),
+    (
+        "the memory is being written or synced at this moment; nothing was erased, try again in a moment",
+        "Память сейчас записывается или синхронизируется. Ничего не стёрто, повторите чуть позже",
+    ),
+    ("that record is already erased", "Эта запись уже стёрта"),
 ];

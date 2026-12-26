@@ -99,38 +99,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Refused ({n})", "Rechazados ({n})"),
     ("Erase for good…", "Borrar para siempre…"),
     ("Erase for good", "Borrar para siempre"),
-    ("Erase this record for good", "Borrar este registro para siempre"),
-    (
-        "Delete takes the record out of every answer and can be undone; its text stays in the history. Erase removes the text itself.",
-        "Eliminar saca el registro de todas las respuestas y se puede deshacer; su texto queda en el historial. Borrar quita el texto mismo.",
-    ),
-    (
-        "Erased here, in the shared store and on your other machines after their next sync:",
-        "Se borra aquí, en el almacén compartido y en tus otras máquinas tras su próxima sincronización:",
-    ),
     ("{n} stored event|{n} stored events", "{n} evento guardado|{n} eventos guardados"),
     ("{n} version|{n} versions", "{n} versión|{n} versiones"),
-    ("Other files:", "Otros archivos:"),
-    ("These hold the same text and stay:", "Estos contienen el mismo texto y se quedan:"),
-    (
-        "Of the same session. They may say the same in other words, and stay:",
-        "De la misma sesión. Pueden decir lo mismo con otras palabras, y se quedan:",
-    ),
-    (
-        "A word or phrase that must go wherever it is, such as a leaked password (optional)",
-        "Una palabra o frase que debe desaparecer esté donde esté, como una contraseña filtrada (opcional)",
-    ),
-    ("Look again", "Mirar de nuevo"),
-    ("Working…", "Trabajando…"),
-    (
-        "This cannot be undone. Type the record's title to erase it:",
-        "Esto no se puede deshacer. Escribe el título del registro para borrarlo:",
-    ),
-    ("Erased:", "Borrado:"),
-    (
-        "Out of reach: Time Machine and other backups, old versions a disk or a store's provider keeps, the agents' own transcripts, what was already sent to a model, files you made yourself, and a machine that does not sync again. A password that was in it has to be changed all the same.",
-        "Fuera de alcance: Time Machine y otras copias de seguridad, versiones antiguas que guarde un disco o el proveedor del almacén, las transcripciones de los propios agentes, lo ya enviado a un modelo, archivos que hiciste tú y una máquina que no vuelva a sincronizar. Una contraseña que estuviera ahí hay que cambiarla igualmente.",
-    ),
+    ("Look again", "Buscar de nuevo"),
     ("Noted by the agent while it worked", "Lo anotó el agente mientras trabajaba"),
     ("agent's note", "nota del agente"),
     ("Outdated", "Desactualizado"),
@@ -144,10 +115,6 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "llamadas al modelo: {calls}, tokens de entrada: {input}, de salida: {output}",
-    ),
-    (
-        "Old transcripts of these sessions will not be imported again.",
-        "Las transcripciones antiguas de estas sesiones no se volverán a importar.",
     ),
     (
         "Decisions, lessons, fixes and a summary. Questions and answers are kept too",
@@ -334,4 +301,98 @@ pub const TABLE: &[(&str, &str)] = &[
     (", and {n} more|, and {n} more", " y {n} más"),
     ("Not in force until you allow it", "Sin vigencia hasta que lo permitas"),
     ("Answer", "Responder"),
+    ("What to erase", "Qué borrar"),
+    ("Confirm", "Confirmar"),
+    ("Next", "Siguiente"),
+    ("Back", "Atrás"),
+    (
+        "A word or phrase that must go everywhere",
+        "Una palabra o frase que debe desaparecer de todas partes",
+    ),
+    (
+        "For example a leaked password. It is seen only in this field and is not kept",
+        "Por ejemplo, una contraseña filtrada. Solo se ve en este campo y no se guarda",
+    ),
+    (
+        "Leave empty to erase only this record and its copies",
+        "Déjalo vacío para borrar solo este registro y sus copias",
+    ),
+    ("Look for it", "Buscarla"),
+    ("Looking through records, events and files", "Buscando en registros, eventos y archivos"),
+    ("A phrase has at least 4 characters", "La frase debe tener al menos 4 caracteres"),
+    (
+        "The phrase changed, the list below is for the old one",
+        "La frase cambió, la lista de abajo es de la anterior",
+    ),
+    ("Look again to go on", "Busca de nuevo para continuar"),
+    (
+        "The list changed while you were looking, nothing was erased",
+        "La lista cambió mientras mirabas, no se borró nada",
+    ),
+    (
+        "{n} record was added|{n} records were added",
+        "Se añadió {n} registro|Se añadieron {n} registros",
+    ),
+    ("Check the new list", "Revisa la lista nueva"),
+    ("Goes for good", "Se va para siempre"),
+    ("Also:", "Además:"),
+    ("{n} other file|{n} other files", "{n} archivo más|{n} archivos más"),
+    (
+        "Old transcripts of these sessions will not be imported again",
+        "Las transcripciones antiguas de estas sesiones no se volverán a importar",
+    ),
+    ("Has the same text and stays", "Tiene el mismo texto y se queda"),
+    ("Tick a record to erase it too", "Marca un registro para borrarlo también"),
+    (
+        "Open a record and erase it separately if it must go too",
+        "Si también debe irse, ábrelo y bórralo por separado",
+    ),
+    ("From the same session, stays", "De la misma sesión, se queda"),
+    (
+        "May say the same in other words. Open and erase separately if it does",
+        "Puede decir lo mismo con otras palabras. Si es así, ábrelo y bórralo por separado",
+    ),
+    (
+        "{records} and {events} will be erased for good",
+        "Se borrarán para siempre {records} y {events}",
+    ),
+    ("{records} and {events} are gone", "Borrado: {records} y {events}"),
+    ("Out of reach", "Fuera de alcance"),
+    (
+        "Backups, such as Time Machine, and old versions your disk or store keeps",
+        "Copias de seguridad, como Time Machine, y versiones antiguas que guarda tu disco o almacén",
+    ),
+    ("The agents’ own transcripts", "Las transcripciones propias de los agentes"),
+    ("What was already sent to a model", "Lo que ya se envió a un modelo"),
+    ("Files you made yourself", "Archivos que creaste tú"),
+    ("A machine that never syncs again", "Una máquina que no vuelve a sincronizarse"),
+    ("If there was a password in it, change it", "Si había una contraseña, cámbiala"),
+    ("Erasing does not make it safe again", "Borrarla no la hace segura de nuevo"),
+    (
+        "This cannot be undone. Type the title of the record",
+        "No se puede deshacer. Escribe el título del registro",
+    ),
+    (
+        "This is not the title. Compare the letter after the underlined part",
+        "No es el título. Compara la letra que sigue a lo subrayado",
+    ),
+    ("Erasing. Keep this window open", "Borrando. No cierres esta ventana"),
+    (
+        "Quipu did not answer, so it is not known what was erased. Try again, or go back and look again",
+        "Quipu no respondió, así que no se sabe qué se borró. Inténtalo de nuevo, o vuelve atrás y busca otra vez",
+    ),
+    (
+        "Your other machines erase it after their next sync",
+        "Tus otras máquinas lo borran tras su próxima sincronización",
+    ),
+    ("Something here must not exist at all?", "¿Hay aquí algo que no debe existir?"),
+    (
+        "Delete can be undone and keeps the text in the history. Erase removes the text and cannot be undone",
+        "Eliminar se puede deshacer y el texto queda en el historial. Borrar quita el texto y no se puede deshacer",
+    ),
+    (
+        "the memory is being written or synced at this moment; nothing was erased, try again in a moment",
+        "La memoria se está escribiendo o sincronizando ahora. No se borró nada, inténtalo en un momento",
+    ),
+    ("that record is already erased", "Ese registro ya está borrado"),
 ];

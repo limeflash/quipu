@@ -246,7 +246,6 @@ pub struct ErasePlan {
     pub session: Vec<EraseItem>,
     pub events: u64,
     pub files: Vec<String>,
-    pub out_of_reach: String,
     /// Names this plan when it is carried out.
     pub seen: String,
 }

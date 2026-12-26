@@ -96,38 +96,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Refused ({n})", "ردشده ({n})"),
     ("Erase for good…", "پاک کردن برای همیشه…"),
     ("Erase for good", "پاک کردن برای همیشه"),
-    ("Erase this record for good", "پاک کردن این رکورد برای همیشه"),
-    (
-        "Delete takes the record out of every answer and can be undone; its text stays in the history. Erase removes the text itself.",
-        "«حذف» رکورد را از همهٔ پاسخ‌ها برمی‌دارد و برگشت‌پذیر است؛ متنش در تاریخچه می‌ماند. «پاک کردن» خود متن را از میان می‌برد.",
-    ),
-    (
-        "Erased here, in the shared store and on your other machines after their next sync:",
-        "اینجا، در انبار مشترک و پس از همگام‌سازی بعدی در دستگاه‌های دیگرتان پاک می‌شود:",
-    ),
     ("{n} stored event|{n} stored events", "{n} رویداد ذخیره‌شده"),
     ("{n} version|{n} versions", "{n} نسخه"),
-    ("Other files:", "پرونده‌های دیگر:"),
-    ("These hold the same text and stay:", "این‌ها همان متن را دارند و می‌مانند:"),
-    (
-        "Of the same session. They may say the same in other words, and stay:",
-        "از همان نشست. شاید همان را با واژه‌های دیگر بگویند و می‌مانند:",
-    ),
-    (
-        "A word or phrase that must go wherever it is, such as a leaked password (optional)",
-        "واژه یا عبارتی که هر جا هست باید برود، مانند گذرواژهٔ لورفته (اختیاری)",
-    ),
-    ("Look again", "دوباره ببین"),
-    ("Working…", "در حال انجام…"),
-    (
-        "This cannot be undone. Type the record's title to erase it:",
-        "این کار برگشت‌پذیر نیست. برای پاک کردن، عنوان رکورد را بنویسید:",
-    ),
-    ("Erased:", "پاک شد:"),
-    (
-        "Out of reach: Time Machine and other backups, old versions a disk or a store's provider keeps, the agents' own transcripts, what was already sent to a model, files you made yourself, and a machine that does not sync again. A password that was in it has to be changed all the same.",
-        "دور از دسترس: Time Machine و پشتیبان‌های دیگر، نسخه‌های قدیمی که دیسک یا ارائه‌دهندهٔ انبار نگه می‌دارد، رونوشت‌های خود عامل‌ها، آنچه پیش‌تر به مدل فرستاده شده، پرونده‌هایی که خودتان ساخته‌اید و دستگاهی که دیگر همگام نمی‌شود. گذرواژه‌ای که در آن بوده در هر حال باید عوض شود.",
-    ),
+    ("Look again", "جستجوی دوباره"),
     ("Noted by the agent while it worked", "عامل هنگام کار یادداشت کرده"),
     ("agent's note", "یادداشت عامل"),
     ("Outdated", "قدیمی"),
@@ -141,10 +112,6 @@ pub const TABLE: &[(&str, &str)] = &[
     (
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "فراخوانی مدل: {calls}، توکن ورودی: {input}، خروجی: {output}",
-    ),
-    (
-        "Old transcripts of these sessions will not be imported again.",
-        "رونوشت‌های قدیمی این نشست‌ها دیگر درون‌برد نمی‌شوند.",
     ),
     (
         "Decisions, lessons, fixes and a summary. Questions and answers are kept too",
@@ -316,4 +283,92 @@ pub const TABLE: &[(&str, &str)] = &[
     (", and {n} more|, and {n} more", "، و {n} مورد دیگر"),
     ("Not in force until you allow it", "تا اجازه ندهید برقرار نمی‌شود"),
     ("Answer", "پاسخ دادن"),
+    ("What to erase", "چه چیزی پاک شود"),
+    ("Confirm", "تأیید"),
+    ("Next", "بعدی"),
+    ("Back", "بازگشت"),
+    ("A word or phrase that must go everywhere", "واژه یا عبارتی که باید از همه‌جا پاک شود"),
+    (
+        "For example a leaked password. It is seen only in this field and is not kept",
+        "برای نمونه گذرواژهٔ لو رفته. فقط در همین کادر دیده می‌شود و نگه داشته نمی‌شود",
+    ),
+    (
+        "Leave empty to erase only this record and its copies",
+        "برای پاک کردن فقط همین رکورد و رونوشت‌هایش خالی بگذارید",
+    ),
+    ("Look for it", "جستجو"),
+    ("Looking through records, events and files", "در حال گشتن رکوردها، رویدادها و پرونده‌ها"),
+    ("A phrase has at least 4 characters", "عبارت باید دست‌کم ۴ نویسه داشته باشد"),
+    (
+        "The phrase changed, the list below is for the old one",
+        "عبارت تغییر کرده است، فهرست زیر مربوط به عبارت پیشین است",
+    ),
+    ("Look again to go on", "برای ادامه دوباره جستجو کنید"),
+    (
+        "The list changed while you were looking, nothing was erased",
+        "هنگام نگاه کردن شما فهرست تغییر کرد، چیزی پاک نشد",
+    ),
+    ("{n} record was added|{n} records were added", "{n} رکورد افزوده شد"),
+    ("Check the new list", "فهرست تازه را بررسی کنید"),
+    ("Goes for good", "برای همیشه می‌رود"),
+    ("Also:", "همچنین:"),
+    ("{n} other file|{n} other files", "{n} پروندهٔ دیگر"),
+    (
+        "Old transcripts of these sessions will not be imported again",
+        "رونوشت‌های قدیمی این نشست‌ها دوباره درون‌ریزی نمی‌شوند",
+    ),
+    ("Has the same text and stays", "همان متن را دارد و می‌ماند"),
+    ("Tick a record to erase it too", "برای پاک کردن رکورد دیگر، آن را تیک بزنید"),
+    (
+        "Open a record and erase it separately if it must go too",
+        "اگر آن هم باید برود، بازش کنید و جداگانه پاک کنید",
+    ),
+    ("From the same session, stays", "از همان نشست، می‌ماند"),
+    (
+        "May say the same in other words. Open and erase separately if it does",
+        "شاید همان را با واژه‌های دیگر بگوید. اگر چنین است، بازش کنید و جداگانه پاک کنید",
+    ),
+    (
+        "{records} and {events} will be erased for good",
+        "{records} و {events} برای همیشه پاک می‌شوند",
+    ),
+    ("{records} and {events} are gone", "پاک شد: {records} و {events}"),
+    ("Out of reach", "دور از دسترس"),
+    (
+        "Backups, such as Time Machine, and old versions your disk or store keeps",
+        "پشتیبان‌ها، مانند Time Machine، و نسخه‌های قدیمی که دیسک یا مخزن نگه می‌دارد",
+    ),
+    ("The agents’ own transcripts", "رونوشت‌های خود عامل‌ها"),
+    ("What was already sent to a model", "آنچه پیش‌تر به مدل فرستاده شده"),
+    ("Files you made yourself", "پرونده‌هایی که خودتان ساخته‌اید"),
+    ("A machine that never syncs again", "دستگاهی که دیگر همگام نمی‌شود"),
+    ("If there was a password in it, change it", "اگر گذرواژه‌ای در آن بود، عوضش کنید"),
+    ("Erasing does not make it safe again", "پاک کردن آن را دوباره امن نمی‌کند"),
+    (
+        "This cannot be undone. Type the title of the record",
+        "این کار برگشت‌پذیر نیست. عنوان رکورد را بنویسید",
+    ),
+    (
+        "This is not the title. Compare the letter after the underlined part",
+        "این عنوان نیست. حرف پس از بخش زیرخط‌دار را مقایسه کنید",
+    ),
+    ("Erasing. Keep this window open", "در حال پاک کردن. این پنجره را نبندید"),
+    (
+        "Quipu did not answer, so it is not known what was erased. Try again, or go back and look again",
+        "Quipu پاسخ نداد، پس معلوم نیست چه پاک شده است. دوباره تلاش کنید یا برگردید و دوباره جستجو کنید",
+    ),
+    (
+        "Your other machines erase it after their next sync",
+        "دستگاه‌های دیگر شما پس از همگام‌سازی بعدی آن را پاک می‌کنند",
+    ),
+    ("Something here must not exist at all?", "چیزی اینجاست که اصلاً نباید وجود داشته باشد؟"),
+    (
+        "Delete can be undone and keeps the text in the history. Erase removes the text and cannot be undone",
+        "حذف برگشت‌پذیر است و متن در تاریخچه می‌ماند. پاک کردن خود متن را برمی‌دارد و برگشت‌پذیر نیست",
+    ),
+    (
+        "the memory is being written or synced at this moment; nothing was erased, try again in a moment",
+        "حافظه در همین لحظه در حال نوشتن یا همگام‌سازی است. چیزی پاک نشد، کمی بعد دوباره تلاش کنید",
+    ),
+    ("that record is already erased", "این رکورد پیش‌تر پاک شده است"),
 ];
