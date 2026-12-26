@@ -4,6 +4,7 @@ mod access;
 mod agent_eval;
 mod agents;
 mod answer;
+mod antigravity;
 mod arrival;
 mod attacks;
 mod bucket;
@@ -65,7 +66,7 @@ const USAGE: &str = "\
 usage: quipu <command>
 
   init --space <name>              create a space
-  hook <claude|codex|opencode|vibe> --space <name>
+  hook <claude|codex|opencode|vibe|antigravity> --space <name>
                                    capture one hook payload from stdin
   remind claude|codex --space <name>  UserPromptSubmit hook: a hint to search the memory, only
                                    with `remind = on` in the space's config (an experiment)
@@ -96,7 +97,8 @@ usage: quipu <command>
   status --space <name>            what is waiting, what was written, which models are ready
   context --space <name>           SessionStart hook: print the memory block for a new session
   mcp --space <name>               MCP server (stdio) with the memory's read tools
-  install <agent> --space <name>   connect an agent (claude-code, codex, opencode, vibe):
+  install <agent> --space <name>   connect an agent (claude-code, codex, opencode, vibe,
+                                antigravity):
                                    hooks, the MCP server and a paragraph in its instructions
   uninstall <agent> --space <name> take exactly those out again
   agents --space <name>            which agents are connected

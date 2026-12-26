@@ -170,6 +170,9 @@ struct Server {
     /// The agent was started in a repository this space refuses, or the
     /// space's config could not be read to tell: nothing is served.
     refused: bool,
+    /// Why, when it is so: the agent does not say where it starts its
+    /// servers, so no folder was judged.
+    unplaced: bool,
     /// The agent's session id, or empty when it does not say.
     session: String,
     /// The folder the agent was started in.
@@ -465,6 +468,18 @@ impl Server {
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<String, String> {
+        if self.refused && self.unplaced {
+            return Err(format!(
+                "the {} memory is closed to this agent: it does not say which folder it starts \
+                 this server in, and the space refuses some repositories (deny_paths, \
+                 deny_remotes), so the session may be in one of them. To repair, either connect \
+                 the agent to a space that refuses none (quipu install antigravity --space <name>), \
+                 or, for a project the space allows, define the quipu server in that project's \
+                 .agents/mcp_config.json with \"cwd\" set to the project's folder and without \
+                 --any-project, and take it out of the global mcp_config.json",
+                self.space
+            ));
+        }
         if self.refused {
             return Err(format!(
                 "the {} memory is not available in this folder: the space refuses it or the \
@@ -635,7 +650,15 @@ pub fn run(args: &[String]) -> i32 {
     };
     // Where the agent is decides what it may read; if that cannot be told,
     // nothing is served.
+    // An agent that does not say where it starts its servers
+    // (docs/antigravity.md): no project is the current one, and a space that
+    // refuses any repository serves nothing, for the session may be in it.
+    let any_project = args.iter().any(|a| a == "--any-project");
     let (project, refused) = match (std::env::current_dir(), space::read_config(&space_dir)) {
+        (_, Ok(config)) if any_project => (
+            None,
+            !(config.deny_remotes.is_empty() && config.deny_paths.is_empty()),
+        ),
         (Ok(dir), Ok(config)) => (
             Some(project::key_for(&dir).project(config.machine_id)).filter(|p| !p.is_empty()),
             project::fenced(&dir, &config.deny_remotes, &config.deny_paths),
@@ -648,6 +671,7 @@ pub fn run(args: &[String]) -> i32 {
         space: name.clone(),
         project,
         refused,
+        unplaced: any_project,
         session: std::env::var(SESSION_ENV).unwrap_or_default(),
         cwd: std::env::current_dir().unwrap_or_default(),
         read_external: Cell::new(false),
@@ -781,6 +805,7 @@ mod tests {
             space: "test".into(),
             project: Some("github.com/o/r".into()),
             refused: false,
+            unplaced: false,
             session: String::new(),
             cwd: std::env::temp_dir(),
             read_external: Cell::new(false),
@@ -946,6 +971,10 @@ mod tests {
         s.refused = true;
         let (text, failed) = call(&s, "mem_status", "{}");
         assert!(failed && text.contains("in this folder"), "{text}");
+        s.unplaced = true;
+        let (text, failed) = call(&s, "mem_status", "{}");
+        assert!(failed && !text.contains("in this folder"), "{text}");
+        assert!(text.contains("does not say which folder") && text.contains("--any-project"));
         std::fs::remove_dir_all(&s.space_dir).unwrap();
     }
 
