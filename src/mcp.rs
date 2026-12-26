@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use crate::index::Index;
 use crate::json::{self, Value};
+use crate::lookup;
 use crate::project;
 use crate::record::{SUMMARY, Version, short_id};
 use crate::search::Query;
@@ -61,6 +62,8 @@ fn tools() -> Value {
     let text = TOOLS
         .replace("{KINDS}", &kinds.join(", "))
         .replace("{MAX_LIMIT}", &MAX_LIMIT.to_string())
+        .replace("{MAX_PAGE}", &lookup::MAX_PAGE.to_string())
+        .replace("{DEFAULT_PAGE}", &lookup::DEFAULT_PAGE.to_string())
         .replace("{DEFAULT_LIMIT}", &crate::search::DEFAULT_LIMIT.to_string())
         .replace("{MIN_ID_PREFIX}", &crate::record::MIN_ID_PREFIX.to_string());
     json::parse(&text).expect("the tool list is valid JSON")
@@ -78,8 +81,9 @@ const TOOLS: &str = r#"[
   "required":["query"]}},
 {"name":"mem_get","description":"The full text of one record, by its id or the first characters of it.",
  "inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Record id, at least {MIN_ID_PREFIX} characters"}},"required":["id"]}},
-{"name":"mem_timeline","description":"What the same session recorded just before and after a record, in the record's project.",
- "inputSchema":{"type":"object","properties":{"id":{"type":"string"},"before":{"type":"number"},"after":{"type":"number"},"all_projects":{"type":"boolean","description":"Also the session's records in other projects"}},"required":["id"]}},
+{"name":"mem_timeline","description":"What the same session recorded just before and after a record, in the record's project. Or with `session`: all records of that session as JSON, oldest first.",
+ "inputSchema":{"type":"object","properties":{"id":{"type":"string"},"before":{"type":"number"},"after":{"type":"number"},"all_projects":{"type":"boolean","description":"Also the session's records in other projects"},
+  "session":{"type":"string","description":"A full session id, instead of id"},"limit":{"type":"number","description":"With session: page size, 1-{MAX_PAGE} (default {DEFAULT_PAGE})"},"cursor":{"type":"string","description":"With session: `next` of the page before"}}}},
 {"name":"mem_projects","description":"The projects this memory has records for.",
  "inputSchema":{"type":"object","properties":{}}},
 {"name":"mem_status","description":"Whether the memory is being written: what is waiting, what is parked, which models are ready.",
@@ -159,7 +163,7 @@ struct Server {
 
 /// What the log itself has lost, for an agent that would take a gap for an
 /// answer.
-fn damage(index: &Index) -> Option<String> {
+pub(crate) fn damage(index: &Index) -> Option<String> {
     (index.damaged > 0).then(|| {
         format!(
             "{} damaged log segment(s) were read only in part, so a record may be missing.",
@@ -303,6 +307,15 @@ impl Server {
     /// records here (idea: engram v3.8.0 #2599). `all_projects` shows them all.
     fn timeline(&self, args: &Value) -> Result<String, String> {
         let mut index = self.open()?;
+        if let Some(session) = arg_str(args, "session") {
+            if arg_str(args, "id").is_some() {
+                return Err("give id or session, not both".to_string());
+            }
+            let cursor = arg_str(args, "cursor");
+            let limit = arg_num(args, "limit");
+            let page = lookup::page(&self.space_dir, &mut index, session, cursor, limit)?;
+            return Ok(json::to_string(&page));
+        }
         let focus = self.record(&mut index, args)?;
         if focus.session.is_empty() {
             return Ok(format!(
@@ -934,6 +947,19 @@ mod tests {
         assert!(!log.contains("hook"), "the query is never written");
         assert_eq!(week(now + 8 * 86_400), (0, 0), "a week later it is gone");
         std::fs::remove_dir_all(&s.space_dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_is_listed_by_its_full_id_as_json() {
+        let s = server();
+        std::fs::write(s.space_dir.join(space::CONFIG_FILE), "").unwrap();
+        let (text, failed) = call(&s, "mem_timeline", r#"{"session":"sess-1","limit":2}"#);
+        assert!(!failed, "{text}");
+        let body = text.lines().find(|l| l.starts_with('{')).unwrap();
+        let page = json::parse(body).unwrap();
+        assert_eq!(page.get("total"), Some(&Value::Num(4.0)));
+        assert!(page.str_at("next").is_some());
+        assert!(call(&s, "mem_timeline", r#"{"session":"sess-1","id":"aaaa"}"#).1);
     }
 
     #[test]

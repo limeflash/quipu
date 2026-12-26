@@ -22,6 +22,7 @@ mod import;
 mod index;
 mod json;
 mod log;
+mod lookup;
 mod mcp;
 mod newfile;
 mod project;
@@ -63,6 +64,8 @@ usage: quipu <command>
   search --space <name> [--project <key>] [--strict] [--limit N] [--json] <query>
                                    search records; says how each hit was found
   get --space <name> [--json] <id> print one record in full
+  session --space <name> [--limit N] [--cursor C] [--json] <session-id>
+                                   the records of one session, oldest first
   history --space <name> <id>      every version of a record, newest first
   restore --space <name> <id> [--version <number>]
                                    make an earlier version current again; nothing is removed
@@ -165,6 +168,7 @@ fn main() {
         Some("add") => cli::add(&args[1..]),
         Some("search") => cli::search(&args[1..]),
         Some("get") => cli::get(&args[1..]),
+        Some("session") => lookup::run(&args[1..]),
         Some("history") => cli::history(&args[1..]),
         Some("restore") => cli::restore(&args[1..]),
         Some("forget") => cli::forget(&args[1..]),
