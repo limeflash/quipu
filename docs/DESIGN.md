@@ -436,7 +436,7 @@ Heuristics as code, not as an agent (honcho.md §10.1.8): when the first query's
 - **Checked before it is kept:** every version in a pack must name the machine the pack is filed under; a version dated more than a day ahead is set aside and reported, and the rest of its pack is kept (`a_version_from_the_future_is_set_aside_…`).
 - **Never sent:** projects under `local/`. The spool, raw events, indexes, call logs and model state are not in the log and so cannot be.
 - **The pairing string** is the space id, the key epoch and the key, with a check against a mistyped character. `pair show` prints it only when asked and says what it is; `pair join` reads it from stdin and refuses a space that already has another key.
-- **The key is kept** in `sync.key` in the space, mode 0600 (the owner's decision, §7.3), behind `Keys::load` and `Keys::store`.
+- **The key is kept** in `sync.key` in the space, mode 0600 (the owner's decision, §7.3), behind `Keys::load` and `Keys::store`. It is flushed to the disk before it takes that name, so a power cut leaves the old key or the new one.
 - **The cycle runs by itself** where a space has a store and a key: after a drain that wrote records, at every session start, and every five minutes while an agent's MCP server is open. Each is a process of its own that nothing waits for; a session start is answered from what is on the machine and the fetch is for the next one. A lock makes several starts one cycle.
 
 **The bucket (2026-12-01)**, `src/bucket.rs`. `sync = s3 <endpoint> <bucket> [region=<r>] [prefix=<p>]`.

@@ -410,9 +410,7 @@ impl Keys {
             self.epoch,
             hex(&self.key)
         );
-        let tmp = space_dir.join(format!(".{file}.{:x}.tmp", time::random_u64()));
-        newfile::write_private(&tmp, &body)?;
-        fs::rename(&tmp, space_dir.join(file))
+        newfile::replace_private(&space_dir.join(file), &body)
     }
 
     /// The one string that lets another machine join: the space id, the
