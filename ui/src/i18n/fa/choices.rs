@@ -255,4 +255,13 @@ pub const TABLE: &[(&str, &str)] = &[
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "فراخوانی مدل: {calls}، توکن ورودی: {input}، خروجی: {output}",
     ),
+    (
+        "{n} old session waits behind live work.|{n} old sessions wait behind live work.",
+        "{n} نشست قدیمی پشت کار جاری منتظر است.",
+    ),
+    ("To stop:", "برای توقف:"),
+    (
+        "Old transcripts of these sessions will not be imported again.",
+        "رونوشت‌های قدیمی این نشست‌ها دیگر درون‌برد نمی‌شوند.",
+    ),
 ];

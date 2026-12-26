@@ -1,5 +1,5 @@
 //! The work that waits by plan, on the overview: captured events until a
-//! limit or the next round, and imported records until they are translated.
+//! limit or the next round, old sessions behind them, and imported records until they are translated.
 //! None of it is a fault, so nothing here is red.
 
 use leptos::prelude::*;
@@ -28,8 +28,8 @@ fn row(lines: Vec<AnyView>) -> impl IntoView {
     }
 }
 
-fn queue_row(queue: api::Queue) -> Option<impl IntoView> {
-    let goes_on = queue.goes_on?;
+fn queue_row(queue: &api::Queue) -> Option<impl IntoView + use<>> {
+    let goes_on = queue.goes_on.as_ref()?;
     let text = if queue.limited {
         tn(
             "{n} captured event waits for the limit of your models. It goes on at {time}, while an agent is open.|{n} captured events wait for the limit of your models. It goes on at {time}, while an agent is open.",
@@ -41,14 +41,33 @@ fn queue_row(queue: api::Queue) -> Option<impl IntoView> {
             queue.events,
         )
     }
-    .replace("{time}", &when(&goes_on));
+    .replace("{time}", &when(goes_on));
     let since = queue
         .since
-        .map(|t| tf("The oldest waits since {time}.", &[("time", when(&t))]));
+        .as_ref()
+        .map(|t| tf("The oldest waits since {time}.", &[("time", when(t))]));
     Some(row(vec![
         view! { <span>{text}</span> }.into_any(),
         view! { <span class="t3" style="font-size: 12px">{tr("What was asked and answered is recorded already.")}" "{since}</span> }.into_any(),
     ]))
+}
+
+fn command(text: String) -> AnyView {
+    view! { <code style="justify-self: start; align-self: flex-start; max-width: 100%; box-sizing: border-box; height: auto; white-space: normal; overflow-wrap: anywhere">{text}</code> }.into_any()
+}
+
+fn old_row(queue: &api::Queue) -> Option<impl IntoView + use<>> {
+    (queue.old_sessions > 0).then(|| {
+        let text = tn(
+            "{n} old session waits behind live work.|{n} old sessions wait behind live work.",
+            queue.old_sessions,
+        );
+        row(vec![
+            view! { <span>{text}</span> }.into_any(),
+            view! { <span class="t3" style="font-size: 12px">{tr("To stop:")}</span> }.into_any(),
+            command(queue.old_sessions_stop.clone()),
+        ])
+    })
 }
 
 fn import_row(waiting: api::ImportWaiting) -> Option<impl IntoView> {
@@ -60,7 +79,7 @@ fn import_row(waiting: api::ImportWaiting) -> Option<impl IntoView> {
         row(vec![
             view! { <span>{text}</span> }.into_any(),
             view! { <span class="t3" style="font-size: 12px">{tr("Ask your agent to translate the waiting imported records. It uses this command:")}</span> }.into_any(),
-            view! { <code style="justify-self: start; align-self: flex-start; max-width: 100%; box-sizing: border-box; overflow-x: auto; white-space: nowrap">{waiting.command}</code> }.into_any(),
+            command(waiting.command),
         ])
     })
 }
@@ -85,13 +104,14 @@ pub fn Waiting() -> impl IntoView {
             None => Default::default(),
         };
         let queue = queue.get();
-        let any = queue.goes_on.is_some() || imported.count > 0;
+        let any = queue.goes_on.is_some() || queue.old_sessions > 0 || imported.count > 0;
         view! {
             {failed.map(|failure| view! { <Failed failure=failure/> })}
             {any.then(|| view! {
                 <section class="card" aria-label=tr("Waiting") style="padding: 16px 20px 6px; display: flex; flex-direction: column">
                     <span class="t3 mono" style="font-size: 12px; padding-bottom: 6px">{tr("[ WAITING ]")}</span>
-                    {queue_row(queue)}
+                    {queue_row(&queue)}
+                    {old_row(&queue)}
                     {import_row(imported)}
                 </section>
             })}

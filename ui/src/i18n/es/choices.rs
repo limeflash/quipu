@@ -258,4 +258,13 @@ pub const TABLE: &[(&str, &str)] = &[
         "model calls: {calls}, tokens in: {input}, out: {output}",
         "llamadas al modelo: {calls}, tokens de entrada: {input}, de salida: {output}",
     ),
+    (
+        "{n} old session waits behind live work.|{n} old sessions wait behind live work.",
+        "{n} sesión antigua espera detrás del trabajo en curso.|{n} sesiones antiguas esperan detrás del trabajo en curso.",
+    ),
+    ("To stop:", "Para detenerlo:"),
+    (
+        "Old transcripts of these sessions will not be imported again.",
+        "Las transcripciones antiguas de estas sesiones no se volverán a importar.",
+    ),
 ];
