@@ -25,10 +25,21 @@ const QUIET: &[&str] = &[
     "ToolSearch",
 ];
 
-/// Whether a call of this tool leaves the answer before it in place. Memory
-/// tools are those of an MCP server named for one.
-pub(crate) fn quiet(tool: &str) -> bool {
-    if QUIET.contains(&tool) {
+/// Whether this call leaves the answer before it in place. Memory tools are
+/// those of an MCP server named for one, and writes into Claude Code's own
+/// memory folder.
+pub(crate) fn quiet(tool: &str, input: Option<&Value>) -> bool {
+    let file = input.and_then(|i| i.str_at("file_path"));
+    let memory = matches!(tool, "Write" | "Edit" | "MultiEdit")
+        && file.is_some_and(|f| {
+            let f = f.replace('\\', "/");
+            let inside = f.split_once("/.claude/projects/");
+            inside.is_some_and(|(_, rest)| {
+                let mut parts = rest.split('/').skip(1);
+                parts.next() == Some("memory") && parts.next().is_some()
+            })
+        });
+    if memory || QUIET.contains(&tool) {
         return true;
     }
     let server = tool.strip_prefix("mcp__").and_then(|t| t.split_once("__"));
@@ -37,6 +48,15 @@ pub(crate) fn quiet(tool: &str) -> bool {
             .iter()
             .any(|name| server.contains(name))
     })
+}
+
+/// The plan a call hands to the person: text of the answer, though it comes
+/// as an argument.
+pub(crate) fn plan<'a>(tool: &str, input: Option<&'a Value>) -> Option<&'a str> {
+    input
+        .filter(|_| tool == "ExitPlanMode")
+        .and_then(|i| i.str_at("plan"))
+        .filter(|p| !p.trim().is_empty())
 }
 
 pub(crate) fn join(texts: &[String]) -> String {
@@ -94,8 +114,13 @@ pub(crate) fn whole(path: &Path, said: &str, at: u64) -> Option<String> {
                                 .filter(|t| !t.trim().is_empty())
                                 .map(str::to_string),
                         ),
-                        Some("tool_use") if !block.str_at("name").is_some_and(quiet) => {
-                            break 'back;
+                        Some("tool_use") => {
+                            let name = block.str_at("name").unwrap_or("");
+                            let input = block.get("input");
+                            if !quiet(name, input) {
+                                break 'back;
+                            }
+                            texts.extend(plan(name, input).map(str::to_string));
                         }
                         _ => {}
                     }
@@ -124,7 +149,9 @@ pub(crate) fn whole(path: &Path, said: &str, at: u64) -> Option<String> {
         while texts.last().is_some_and(|t| said.contains(t.trim())) {
             texts.pop();
         }
-        texts.push(said.to_string());
+        if !texts.iter().any(|t| t.trim() == said) {
+            texts.push(said.to_string());
+        }
     }
     (!texts.is_empty()).then(|| join(&texts))
 }
@@ -143,6 +170,68 @@ mod tests {
         format!(
             r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"1","name":"{tool}"}}]}}}}"#
         )
+    }
+
+    fn stops(lines: &[String]) -> Vec<String> {
+        let (payloads, _) = freeze::freeze(&lines.join("\n"));
+        payloads
+            .iter()
+            .filter(|p| p.str_at("hook_event_name") == Some("Stop"))
+            .map(|p| p.str_at("last_assistant_message").unwrap().to_string())
+            .collect()
+    }
+
+    /// One `Stop` for each turn, as before, whatever the turn ends on.
+    #[test]
+    fn a_turn_that_ends_on_work_keeps_its_last_text() {
+        let prompt = r#"{"type":"user","message":{"content":"go on"}}"#.to_string();
+        let result =
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1"}]}}"#
+                .to_string();
+        let lines = [
+            prompt.clone(),
+            said("Checking."),
+            called("Bash"),
+            result.clone(),
+            prompt.clone(),
+            called("Bash"),
+            result.clone(),
+            prompt,
+            said("Done."),
+        ];
+        assert_eq!(stops(&lines), ["Checking.", "", "Done."]);
+    }
+
+    #[test]
+    fn a_plan_and_a_memory_note_are_part_of_the_answer() {
+        let call = |tool: &str, input: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"1","name":"{tool}","input":{input}}}]}}}}"#
+            )
+        };
+        let note = r#"{"file_path":"/Users/me/.claude/projects/-acme/memory/a.md"}"#;
+        let lines = [
+            said("Here is the plan."),
+            call("ExitPlanMode", r#"{"plan":"1. Move the port."}"#),
+            call("Write", note),
+        ];
+        let want = "Here is the plan.\n\n1. Move the port.";
+        assert_eq!(read("plan", &lines, "").as_deref(), Some(want));
+        assert_eq!(stops(&lines), [want]);
+        let windows = json::parse(r#"{"file_path":"C:\\a\\.claude\\projects\\p\\memory\\a.md"}"#);
+        assert!(quiet("Edit", windows.ok().as_ref()));
+        let other = json::parse(r#"{"file_path":"/Users/me/acme/memory/a.md"}"#);
+        assert!(!quiet("Edit", other.ok().as_ref()));
+    }
+
+    #[test]
+    fn a_long_answer_keeps_its_beginning_and_its_end() {
+        let answer = format!("The port is taken. {}", "lorem ipsum dolor ".repeat(600));
+        let lines = [said(&answer), called("TodoWrite"), said("Saved.")];
+        let whole = read("cut", &lines, "Saved.").unwrap();
+        let kept = crate::clean::clean(&whole, 4096);
+        assert!(kept.starts_with("The port is taken."), "{kept}");
+        assert!(kept.ends_with("Saved.") && kept.contains("chars omitted"));
     }
 
     fn read(name: &str, lines: &[String], last: &str) -> Option<String> {

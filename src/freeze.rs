@@ -64,6 +64,8 @@ struct Session {
     tool_uses: HashMap<String, (String, Value)>,
     /// The agent's texts since the last prompt or working call.
     texts: Vec<String>,
+    /// The turn's last text, for one that ends on a working call.
+    last_text: String,
     active: bool,
     id: String,
     cwd: String,
@@ -84,7 +86,13 @@ impl Session {
 
     fn end_turn(&mut self) {
         if self.active {
-            let message = answer::join(&std::mem::take(&mut self.texts));
+            let last = std::mem::take(&mut self.last_text);
+            let texts = std::mem::take(&mut self.texts);
+            let message = if texts.is_empty() {
+                last
+            } else {
+                answer::join(&texts)
+            };
             let stop = self.payload(
                 "Stop",
                 vec![("last_assistant_message".to_string(), Value::Str(message))],
@@ -152,15 +160,20 @@ impl Session {
                         && !flag("isSidechain")
                     {
                         self.texts.push(text.to_string());
+                        self.last_text = text.to_string();
                         self.active = true;
                     }
                 }
                 ("assistant", Some("tool_use")) => {
                     if let (Some(id), Some(name)) = (block.str_at("id"), block.str_at("name")) {
-                        if !flag("isSidechain") && !answer::quiet(name) {
-                            self.texts.clear();
-                        }
                         let input = block.get("input").cloned().unwrap_or(Value::Null);
+                        if !flag("isSidechain") {
+                            if !answer::quiet(name, Some(&input)) {
+                                self.texts.clear();
+                            } else if let Some(plan) = answer::plan(name, Some(&input)) {
+                                self.texts.push(plan.to_string());
+                            }
+                        }
                         self.tool_uses
                             .insert(id.to_string(), (name.to_string(), input));
                     }
@@ -214,6 +227,7 @@ pub fn freeze(transcript: &str) -> (Vec<Value>, Stats) {
         stats: Stats::default(),
         tool_uses: HashMap::new(),
         texts: Vec::new(),
+        last_text: String::new(),
         active: false,
         id: String::new(),
         cwd: String::new(),

@@ -47,7 +47,7 @@ export default Plugin.define({
               if (!id) continue;
               let session = sessions.get(id);
               if (!session) {
-                session = { cwd: "", helper: false, texts: [], calls: new Map() };
+                session = { cwd: "", helper: false, texts: [], last: "", calls: new Map() };
                 sessions.set(id, session);
               }
               if (event.type === "session.created") {
@@ -107,7 +107,7 @@ export default Plugin.define({
                   break;
                 }
                 case "session.text.ended":
-                  if (data.text?.trim()) session.texts.push(data.text);
+                  if (data.text?.trim()) session.texts.push(session.last = data.text);
                   break;
                 // Every way a turn ends: a failed or interrupted one (Esc, a new
                 // prompt, shutdown) sends no success, and without an end the
@@ -115,9 +115,10 @@ export default Plugin.define({
                 case "session.execution.succeeded":
                 case "session.execution.failed":
                 case "session.execution.interrupted":
-                  send({ hook_event_name: "Stop", ...base, last_assistant_message: session.texts.join("\n\n") });
+                  send({ hook_event_name: "Stop", ...base, last_assistant_message: session.texts.join("\n\n") || session.last });
                   // session.created comes once: keep the folder for the next turn.
                   session.texts = [];
+                  session.last = "";
                   session.calls.clear();
                   break;
               }
