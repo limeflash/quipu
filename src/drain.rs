@@ -501,7 +501,7 @@ fn stem(event: &Event) -> String {
 }
 
 /// When the event of that name was captured, in nanoseconds.
-fn captured_at(stem: &str) -> Option<u64> {
+pub(crate) fn captured_at(stem: &str) -> Option<u64> {
     stem.get(..20)?.parse().ok()
 }
 

@@ -70,6 +70,8 @@ pub(crate) struct Session {
     id: String,
     cwd: String,
     at: u64,
+    /// When the turn last did something.
+    ended: u64,
 }
 
 impl Session {
@@ -93,10 +95,13 @@ impl Session {
             } else {
                 answer::join(&texts)
             };
+            // The next prompt's time is read by now: the turn ended before.
+            let next = std::mem::replace(&mut self.at, self.ended);
             let stop = self.payload(
                 "Stop",
                 vec![("last_assistant_message".to_string(), Value::Str(message))],
             );
+            self.at = next;
             self.out.push(stop);
             self.stats.stops += 1;
         }
@@ -120,6 +125,7 @@ impl Session {
         self.out.push(prompt);
         self.stats.prompts += 1;
         self.active = true;
+        self.ended = self.at;
     }
 
     fn line(&mut self, entry: &Value) {
@@ -162,6 +168,7 @@ impl Session {
                         self.texts.push(text.to_string());
                         self.last_text = text.to_string();
                         self.active = true;
+                        self.ended = self.at;
                     }
                 }
                 ("assistant", Some("tool_use")) => {
@@ -215,6 +222,7 @@ impl Session {
                     self.out.push(call);
                     self.stats.tools += 1;
                     self.active = true;
+                    self.ended = self.at;
                 }
                 ("user", Some("text")) => typed.extend(block.str_at("text")),
                 _ => {}
@@ -239,14 +247,25 @@ impl Session {
             id: String::new(),
             cwd: String::new(),
             at: 0,
+            ended: 0,
         }
     }
 
     /// The payloads the line completed, in order.
-    pub(crate) fn push_line(&mut self, line: &str) -> Vec<Value> {
+    /// A line whose `uuid` `skip` knows is passed over: a resumed or forked
+    /// session copies the history it goes on from.
+    pub(crate) fn push_line(
+        &mut self,
+        line: &str,
+        mut skip: impl FnMut(&str) -> bool,
+    ) -> Vec<Value> {
         if !line.trim().is_empty() {
             match json::parse(line) {
-                Ok(entry) => self.line(&entry),
+                Ok(entry) => {
+                    if !entry.str_at("uuid").is_some_and(&mut skip) {
+                        self.line(&entry);
+                    }
+                }
                 Err(_) => self.stats.unparsed += 1,
             }
         }
@@ -286,7 +305,7 @@ pub fn freeze(transcript: &str) -> (Vec<Value>, Stats) {
     let mut session = Session::new();
     let mut out = Vec::new();
     for line in transcript.lines() {
-        out.extend(session.push_line(line));
+        out.extend(session.push_line(line, |_| false));
     }
     let (rest, stats) = session.finish();
     out.extend(rest);

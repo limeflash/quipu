@@ -4,20 +4,25 @@
 //! What is read waits in a queue of its own, not in the spool: a drain moves
 //! one part in at a time, behind live work.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::capture::{self, Kind};
+use crate::capture;
 use crate::cli::{Args, fail, open_space};
-use crate::drain::{EVENTS_DIR, Lock, MAX_BATCH_CHARS, PARKED_DIR};
+use crate::drain::{
+    EVENT_RETENTION_DAYS, EVENTS_DIR, Lock, MAX_BATCH_CHARS, PARKED_DIR, captured_at,
+};
 use crate::index::Index;
-use crate::{agents, coverage, freeze, hook, project, space, spool, time};
+use crate::{
+    agents, coverage, freeze, helper_commands, hook, newfile, project, record, space, spool, time,
+};
 
 const QUEUE_DIR: &str = "state/old-sessions/queue";
-/// A file for each session taken.
+/// A file for each session gone through: the end of its last turn, then the
+/// lines it held.
 const DONE_DIR: &str = "state/old-sessions/done";
 const TMP_DIR: &str = "state/old-sessions/tmp";
 const LOCK_FILE: &str = "state/old-sessions/lock";
@@ -26,6 +31,11 @@ const LOCK_FILE: &str = "state/old-sessions/lock";
 const PART_EVENTS: usize = 200;
 /// A transcript written this lately may be of a session that still runs.
 const RUNNING: Duration = Duration::from_secs(600);
+/// How far a captured event may lie from the turn that made it.
+const BEFORE: u64 = 5;
+const AFTER: u64 = 10;
+/// The end of the name of an imported event's file.
+const OLD: &str = "-old";
 
 struct Take<'a> {
     dir: &'a Path,
@@ -44,6 +54,8 @@ struct Found {
     events: usize,
     bytes: usize,
     calls: usize,
+    /// Turns of sessions taken in part that the memory had already.
+    had: usize,
     /// Left out: taken before, captured live, refused, maybe running.
     taken: usize,
     live: usize,
@@ -102,6 +114,12 @@ pub fn run(args: &Args) -> i32 {
         found.bytes.div_ceil(1024),
         found.calls
     );
+    if found.had > 0 {
+        println!(
+            "in these, {} turn(s) the memory has already stay out",
+            found.had
+        );
+    }
     println!(
         "left out: {} taken before, {} captured live, {} refused by the space, {} maybe still running",
         found.taken, found.live, found.refused, found.running
@@ -133,18 +151,78 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The sessions of every event file under `dir`.
-fn sessions_in(dir: &Path, out: &mut HashSet<String>) {
+/// What the memory already holds of a session.
+#[derive(Default)]
+struct Known {
+    /// When its captured events came, from the event files and from what the
+    /// records were made of.
+    times: Vec<u64>,
+    records: bool,
+    /// One of its records was forgotten: none of it may come back.
+    forgotten: bool,
+}
+
+impl Known {
+    fn any(&self) -> bool {
+        self.records || !self.times.is_empty()
+    }
+
+    /// Whether the turn from `start` to `end` is in the memory. Before
+    /// `horizon` the event files are gone, and a turn without a record looks
+    /// like one that was never captured: between captured turns it counts.
+    fn covers(&self, start: u64, end: u64, horizon: u64) -> bool {
+        let near = |t: &u64| *t + BEFORE >= start && *t <= end + AFTER;
+        let first = self.times.iter().min();
+        let last = self.times.iter().max();
+        let inside = first.is_some_and(|t| *t <= start) && last.is_some_and(|t| *t >= end);
+        // Records that say nothing of their time: the whole session.
+        (self.records && self.times.is_empty())
+            || self.times.iter().any(near)
+            || (end < horizon && inside)
+    }
+}
+
+/// The times of every event file under `dir`, by session.
+fn times_in(dir: &Path, out: &mut HashMap<String, Known>) {
     for path in entries(dir) {
         if path.is_dir() {
-            sessions_in(&path, out);
+            times_in(&path, out);
         } else if let Some(event) = fs::read_to_string(&path)
             .ok()
             .and_then(|text| capture::Event::from_json(&text))
         {
-            out.insert(event.session);
+            out.entry(event.session).or_default().times.push(event.at);
         }
     }
+}
+
+/// A session's marker.
+struct Done {
+    until: u64,
+    lines: Vec<u64>,
+    written: SystemTime,
+}
+
+fn read_done(path: &Path) -> Option<Done> {
+    let text = fs::read_to_string(path).ok()?;
+    let written = fs::metadata(path).and_then(|m| m.modified());
+    let mut words = text.lines();
+    Some(Done {
+        until: words.next().and_then(|w| w.parse().ok()).unwrap_or(0),
+        lines: words
+            .filter_map(|w| u64::from_str_radix(w, 16).ok())
+            .collect(),
+        written: written.unwrap_or(UNIX_EPOCH),
+    })
+}
+
+fn write_done(space_dir: &Path, name: &str, until: u64, lines: &HashSet<u64>) -> io::Result<()> {
+    let mut body = format!("{until}\n");
+    for line in lines {
+        body.push_str(&format!("{line:x}\n"));
+    }
+    fs::create_dir_all(space_dir.join(DONE_DIR))?;
+    newfile::replace_private(&space_dir.join(DONE_DIR).join(name), &body)
 }
 
 /// The next line into `line`: `false` when it is longer than a hook payload
@@ -171,12 +249,23 @@ fn next_line(from: &mut impl BufRead, line: &mut Vec<u8>, most: usize) -> io::Re
     }
 }
 
+/// The turn being read.
+#[derive(Default)]
+struct Turn {
+    start: u64,
+    end: u64,
+    events: usize,
+    bytes: usize,
+    files: Vec<PathBuf>,
+}
+
 /// One session on its way into the queue.
 #[derive(Default)]
 struct Pass {
-    /// The folder the session began in, and when.
+    /// The folder the session began in, and the first turn taken.
     cwd: String,
     first: u64,
+    /// The end of its last turn, taken or not.
     last: u64,
     seq: u64,
     part: usize,
@@ -184,7 +273,19 @@ struct Pass {
     events: usize,
     turns: usize,
     bytes: usize,
+    had: usize,
+    turn: Turn,
+    lines: HashSet<u64>,
     refused: bool,
+}
+
+/// One transcript and what is held of its session.
+struct Session<'a> {
+    name: String,
+    id: &'a str,
+    tmp: PathBuf,
+    known: Known,
+    until: u64,
 }
 
 impl Take<'_> {
@@ -192,25 +293,29 @@ impl Take<'_> {
         let _lock = if self.dry_run {
             None
         } else {
-            let lock = Lock::take(&self.dir.join(LOCK_FILE))?;
-            let Some(lock) = lock else {
-                return Err(io::Error::other("another import of this space is running"));
-            };
+            let lock = take_lock(self.dir)?;
             // Left by an import that was killed.
             let _ = fs::remove_dir_all(self.dir.join(TMP_DIR));
             Some(lock)
         };
-        let mut live = HashSet::new();
+        let mut known = HashMap::new();
         for dir in [space::SPOOL_DIR, PARKED_DIR, EVENTS_DIR] {
-            sessions_in(&self.dir.join(dir), &mut live);
+            times_in(&self.dir.join(dir), &mut known);
         }
         let queued: HashSet<String> = entries(&self.dir.join(QUEUE_DIR))
             .iter()
-            .filter_map(|p| p.file_name()?.to_str()?.split_once('-'))
-            .map(|(_, session)| session.to_string())
+            .filter_map(|p| queued_session(p))
             .collect();
+        // Who holds each line already.
+        let mut seen = HashMap::new();
+        for path in entries(&self.dir.join(DONE_DIR)) {
+            let owner = path.file_name().unwrap_or_default().to_string_lossy();
+            for line in read_done(&path).map(|d| d.lines).unwrap_or_default() {
+                seen.insert(line, owner.to_string());
+            }
+        }
         let mut index = Index::open(self.dir)?;
-        let mut found = Found::default();
+        let mut files = Vec::new();
         for file in roots
             .iter()
             .flat_map(|r| entries(r))
@@ -219,42 +324,71 @@ impl Take<'_> {
             if file.extension().is_none_or(|e| e != "jsonl") {
                 continue;
             }
-            let Some(session) = file.file_stem().and_then(|s| s.to_str()) else {
+            let Some(id) = file.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let name = space::safe_name(session);
-            if queued.contains(&name) || self.dir.join(DONE_DIR).join(&name).exists() {
-                found.taken += 1;
-                continue;
+            let id = id.to_string();
+            let mut held: Known = known.remove(&id).unwrap_or_default();
+            for record in index.ask(|i| i.by_session(&id))? {
+                held.records = true;
+                held.forgotten |= record.deleted;
+                let times = record.sources.iter().filter_map(|s| captured_at(s));
+                held.times.extend(times.map(|nanos| nanos / 1_000_000_000));
             }
-            if live.contains(session) || !index.ask(|i| i.by_session(session))?.is_empty() {
-                found.live += 1;
-                continue;
-            }
-            let Ok(changed) = fs::metadata(&file).and_then(|m| m.modified()) else {
+            let changed = fs::metadata(&file).and_then(|m| m.modified()).ok();
+            files.push((!held.any(), changed, file, id, held));
+        }
+        // Captured sessions first, then oldest: a line that two hold is
+        // judged where the memory knows it, else in the one written first.
+        files.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+        let mut found = Found::default();
+        for (_, changed, file, id, held) in files {
+            let name = space::safe_name(&id);
+            let done = read_done(&self.dir.join(DONE_DIR).join(&name));
+            let Some(changed) = changed else {
                 found.unreadable += 1;
                 continue;
             };
-            if SystemTime::now()
+            // Gone through before, and not written since.
+            let same = done
+                .as_ref()
+                .is_some_and(|d| d.until > 0 && changed <= d.written);
+            if same || queued.contains(&name) {
+                found.taken += 1;
+            } else if held.forgotten {
+                found.live += 1;
+            } else if SystemTime::now()
                 .duration_since(changed)
                 .is_ok_and(|age| age < RUNNING)
             {
                 found.running += 1;
-                continue;
+            } else {
+                let session = Session {
+                    tmp: self.dir.join(TMP_DIR).join(&name),
+                    name,
+                    id: &id,
+                    known: held,
+                    until: done.map_or(0, |d| d.until),
+                };
+                self.session(&file, &session, &mut seen, &mut found)?;
             }
-            self.session(&file, session, &mut found)?;
         }
         Ok(found)
     }
 
     /// Reads one transcript into the queue, whole or not at all.
-    fn session(&self, file: &Path, session: &str, found: &mut Found) -> io::Result<()> {
+    fn session(
+        &self,
+        file: &Path,
+        session: &Session,
+        seen: &mut HashMap<u64, String>,
+        found: &mut Found,
+    ) -> io::Result<()> {
         let Ok(open) = fs::File::open(file) else {
             found.unreadable += 1;
             return Ok(());
         };
-        let name = space::safe_name(session);
-        let tmp = self.dir.join(TMP_DIR).join(&name);
+        let tmp = &session.tmp;
         let mut from = BufReader::new(open);
         let mut frozen = freeze::Session::new();
         let mut pass = Pass::default();
@@ -265,14 +399,22 @@ impl Take<'_> {
                 Ok(None) => break,
                 Err(_) => {
                     found.unreadable += 1;
-                    let _ = fs::remove_dir_all(&tmp);
+                    let _ = fs::remove_dir_all(tmp);
                     return Ok(());
                 }
             };
             match std::str::from_utf8(&line) {
                 Ok(text) if whole => {
-                    for payload in frozen.push_line(text) {
-                        self.payload(&payload, session, &tmp, &mut pass)?;
+                    let payloads = frozen.push_line(text, |uuid| {
+                        let line = record::keyed_id(&[uuid]) as u64;
+                        let other = seen.get(&line).is_some_and(|o| *o != session.name);
+                        if !other {
+                            pass.lines.insert(line);
+                        }
+                        other
+                    });
+                    for payload in payloads {
+                        self.payload(&payload, session, &mut pass)?;
                     }
                 }
                 _ => found.lines_skipped += 1,
@@ -283,8 +425,9 @@ impl Take<'_> {
         }
         if !pass.refused {
             for payload in frozen.finish().0 {
-                self.payload(&payload, session, &tmp, &mut pass)?;
+                self.payload(&payload, session, &mut pass)?;
             }
+            self.turn_ends(session, &mut pass)?;
         }
         let wanted = self.project.is_none_or(|key| {
             let own = project::key_for(Path::new(&pass.cwd)).project(self.config.machine_id);
@@ -292,23 +435,40 @@ impl Take<'_> {
         });
         if pass.refused {
             found.refused += 1;
-        } else if pass.events > 0 && wanted && pass.last >= self.since {
-            found.sessions += 1;
-            found.turns += pass.turns;
-            found.events += pass.events;
-            found.bytes += pass.bytes;
-            found.calls += pass.bytes.div_ceil(MAX_BATCH_CHARS).max(1);
-            if !self.dry_run {
-                let queue = self.dir.join(QUEUE_DIR);
-                fs::create_dir_all(&queue)?;
-                // The name sorts by the session's start: oldest first.
-                fs::rename(&tmp, queue.join(format!("{:020}-{name}", pass.first)))?;
-                fs::create_dir_all(self.dir.join(DONE_DIR))?;
-                fs::write(self.dir.join(DONE_DIR).join(&name), "")?;
+        } else if wanted && pass.last >= self.since {
+            if pass.events > 0 {
+                found.sessions += 1;
+                found.turns += pass.turns;
+                found.events += pass.events;
+                found.bytes += pass.bytes;
+                found.calls += pass.bytes.div_ceil(MAX_BATCH_CHARS).max(1);
+                found.had += pass.had;
+            } else if session.until > 0 {
+                found.taken += 1;
+            } else if pass.had > 0 {
+                found.live += 1;
             }
-            return Ok(());
+            for line in &pass.lines {
+                seen.insert(*line, session.name.clone());
+            }
+            if !self.dry_run {
+                if pass.events > 0 {
+                    let queue = self.dir.join(QUEUE_DIR);
+                    fs::create_dir_all(&queue)?;
+                    let _ = fs::remove_dir(tmp.join("turn"));
+                    // The name sorts by when what is taken began: oldest first.
+                    fs::rename(
+                        tmp,
+                        queue.join(format!("{:020}-{}", pass.first, session.name)),
+                    )?;
+                }
+                if pass.last > 0 {
+                    let until = pass.last.max(session.until);
+                    write_done(self.dir, &session.name, until, &pass.lines)?;
+                }
+            }
         }
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::remove_dir_all(tmp);
         Ok(())
     }
 
@@ -316,51 +476,102 @@ impl Take<'_> {
     fn payload(
         &self,
         payload: &crate::json::Value,
-        session: &str,
-        tmp: &Path,
+        session: &Session,
         pass: &mut Pass,
     ) -> io::Result<()> {
+        let stop = payload.str_at("hook_event_name") == Some("Stop");
         let at = match payload.get(capture::AT_FIELD) {
             Some(crate::json::Value::Num(at)) if *at > 0.0 => *at as u64,
             _ => return Ok(()),
         };
-        let Some(captured) = capture::read_payload("claude", payload, &self.private, at) else {
-            return Ok(());
-        };
-        let mut event = captured.event;
-        // The file names the session, whatever a copied line inside says.
-        event.session = session.to_string();
-        let admitted = hook::admits(&event, &captured.raw, self.config, self.dir, !self.dry_run);
-        if !admitted {
-            pass.refused = true;
+        if let Some(captured) = capture::read_payload("claude", payload, &self.private, at) {
+            let mut event = captured.event;
+            // The file names the session, whatever a copied line inside says.
+            event.session = session.id.to_string();
+            let admitted =
+                hook::admits(&event, &captured.raw, self.config, self.dir, !self.dry_run);
+            pass.refused |= !admitted;
+            if pass.cwd.is_empty() {
+                pass.cwd = event.cwd.clone();
+            }
+            capture::mark_outside(&mut event, &captured.raw);
+            let mode = helper_commands::Mode::of(self.config);
+            if !pass.refused
+                && !captured.private
+                && helper_commands::keep(mode, &mut event, &captured.raw)
+            {
+                let turn = &mut pass.turn;
+                if turn.events == 0 {
+                    turn.start = at;
+                }
+                turn.end = turn.end.max(at);
+                turn.events += 1;
+                turn.bytes += event.input.len() + event.output.len() + event.target.len();
+                if !self.dry_run {
+                    let dir = session.tmp.join("turn");
+                    fs::create_dir_all(&dir)?;
+                    pass.seq += 1;
+                    // Events of one second keep their order in the name.
+                    let nanos = u128::from(at) * 1_000_000_000 + u128::from(pass.seq);
+                    let stem = format!("{}{OLD}", newfile::stem(nanos));
+                    spool::write_named(&dir, &stem, &event.to_json())?;
+                    turn.files.push(dir.join(format!("{stem}.json")));
+                }
+            }
         }
-        if pass.refused || captured.private {
+        if stop && !pass.refused {
+            self.turn_ends(session, pass)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the turn read, unless the memory has it.
+    fn turn_ends(&self, session: &Session, pass: &mut Pass) -> io::Result<()> {
+        let turn = std::mem::take(&mut pass.turn);
+        if turn.events == 0 {
             return Ok(());
         }
-        capture::mark_outside(&mut event, &captured.raw);
+        pass.last = pass.last.max(turn.end);
+        let horizon = time::now_secs().saturating_sub(EVENT_RETENTION_DAYS * 86_400);
+        if turn.end <= session.until || session.known.covers(turn.start, turn.end, horizon) {
+            pass.had += 1;
+            for file in &turn.files {
+                fs::remove_file(file)?;
+            }
+            return Ok(());
+        }
         if pass.events == 0 {
-            (pass.cwd, pass.first) = (event.cwd.clone(), at);
+            pass.first = turn.start;
         }
-        pass.last = pass.last.max(at);
-        pass.events += 1;
-        pass.turns += usize::from(event.kind == Kind::TurnEnd);
-        pass.bytes += event.input.len() + event.output.len() + event.target.len();
-        pass.seq += 1;
-        if !self.dry_run {
-            let part = tmp.join(format!("{:05}", pass.part));
+        pass.events += turn.events;
+        pass.turns += 1;
+        pass.bytes += turn.bytes;
+        // A turn that never ends is cut, so a drain can hold a part.
+        for file in &turn.files {
+            if pass.in_part >= 5 * PART_EVENTS {
+                (pass.part, pass.in_part) = (pass.part + 1, 0);
+            }
+            let part = session.tmp.join(format!("{:05}", pass.part));
             fs::create_dir_all(&part)?;
-            // Events of one second keep their order in the name.
-            let nanos = u128::from(at) * 1_000_000_000 + u128::from(pass.seq);
-            spool::write_at(&part, nanos, &event.to_json())?;
+            fs::rename(file, part.join(file.file_name().unwrap_or_default()))?;
+            pass.in_part += 1;
         }
-        pass.in_part += 1;
-        if pass.in_part >= 5 * PART_EVENTS
-            || (pass.in_part >= PART_EVENTS && event.kind == Kind::TurnEnd)
-        {
+        if pass.in_part >= PART_EVENTS {
             (pass.part, pass.in_part) = (pass.part + 1, 0);
         }
         Ok(())
     }
+}
+
+fn take_lock(space_dir: &Path) -> io::Result<Lock> {
+    Lock::take(&space_dir.join(LOCK_FILE))?
+        .ok_or_else(|| io::Error::other("another import of this space is running"))
+}
+
+/// The session a folder of the queue holds.
+fn queued_session(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    Some(name.split_once('-')?.1.to_string())
 }
 
 /// Moves the next queued part into the spool; `false` when there is none. A
@@ -415,38 +626,70 @@ mod tests {
         json::to_string(&Value::Str(text.to_string()))
     }
 
-    /// A transcript of one turn that edits a file, written in the past.
-    fn transcript(root: &Path, session: &str, cwd: &Path, day: &str) {
+    /// One turn that edits a file, at ten o'clock of `day`; `of` names its
+    /// lines.
+    fn turn(session: &str, cwd: &Path, day: &str, of: &str) -> String {
         let cwd = quoted(&cwd.to_string_lossy());
         let head = |kind: &str, at: u8| {
             format!(
-                r#""type":"{kind}","sessionId":"{session}","cwd":{cwd},"timestamp":"{day}T10:00:0{at}Z""#
+                r#""type":"{kind}","uuid":"{of}-{day}-{at}","sessionId":"{session}","cwd":{cwd},"timestamp":"{day}T10:00:0{at}Z""#
             )
         };
-        let lines = [
+        [
             format!(
                 r#"{{{},"message":{{"content":"Move the acme staging port"}}}}"#,
                 head("user", 1)
             ),
             format!(
-                r#"{{{},"message":{{"content":[{{"type":"tool_use","id":"t1","name":"Edit","input":{{"file_path":"staging.toml","old_string":"port = 80","new_string":"port = 8443"}}}}]}}}}"#,
+                r#"{{{},"message":{{"content":[{{"type":"tool_use","id":"t{day}","name":"Edit","input":{{"file_path":"staging.toml","old_string":"port = 80","new_string":"port = 8443"}}}}]}}}}"#,
                 head("assistant", 2)
             ),
             format!(
-                r#"{{{},"message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"done"}}]}}}}"#,
+                r#"{{{},"message":{{"content":[{{"type":"tool_result","tool_use_id":"t{day}","content":"done"}}]}}}}"#,
                 head("user", 3)
             ),
             format!(
                 r#"{{{},"message":{{"content":[{{"type":"text","text":"The staging server listens on 8443 now; the old port is closed and the health check was moved with it."}}]}}}}"#,
                 head("assistant", 4)
             ),
-        ];
+        ]
+        .join("\n")
+    }
+
+    /// Writes a transcript last changed long enough ago to have ended.
+    fn write(root: &Path, session: &str, turns: &[String]) {
         let folder = root.join("-Users-me-acme");
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join(format!("{session}.jsonl"));
-        fs::write(&path, lines.join("\n")).unwrap();
+        fs::write(&path, turns.join("\n")).unwrap();
         let file = fs::File::options().write(true).open(path).unwrap();
         file.set_modified(SystemTime::now() - 2 * RUNNING).unwrap();
+    }
+
+    fn transcript(root: &Path, session: &str, cwd: &Path, day: &str) {
+        write(root, session, &[turn(session, cwd, day, session)]);
+    }
+
+    fn at(time: &str) -> u64 {
+        time::parse_iso_utc(time).unwrap()
+    }
+
+    fn space_and_folder(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let base = crate::newfile::scratch(name);
+        let (dir, root, cwd) = (base.join("space"), base.join("claude"), base.join("acme"));
+        fs::create_dir_all(dir.join(space::SPOOL_DIR)).unwrap();
+        fs::create_dir_all(&cwd).unwrap();
+        (dir, root, cwd)
+    }
+
+    /// A captured event waiting in the spool.
+    fn captured(dir: &Path, session: &str, time: &str) {
+        let event = capture::Event {
+            session: session.into(),
+            at: at(time),
+            ..capture::Event::default()
+        };
+        spool::write(&dir.join(space::SPOOL_DIR), &event.to_json()).unwrap();
     }
 
     fn take<'a>(dir: &'a Path, config: &'a space::Config, dry_run: bool) -> Take<'a> {
@@ -470,12 +713,8 @@ mod tests {
         transcript(&root, "s1", &cwd, "2026-03-01");
         // One captured live stays out.
         transcript(&root, "live", &cwd, "2026-03-01");
-        let spooled = capture::Event {
-            session: "live".into(),
-            ..capture::Event::default()
-        };
         fs::create_dir_all(dir.join(space::SPOOL_DIR)).unwrap();
-        spool::write(&dir.join(space::SPOOL_DIR), &spooled.to_json()).unwrap();
+        captured(&dir, "live", "2026-03-01T10:00:01Z");
         let config = space::Config::default();
         let roots = [root];
 
@@ -486,8 +725,9 @@ mod tests {
         let real = take(&dir, &config, false).all(&roots).unwrap();
         assert_eq!(real, dry);
         let again = take(&dir, &config, false).all(&roots).unwrap();
-        assert_eq!((again.sessions, again.taken), (0, 2));
+        assert_eq!((again.sessions, again.taken), (0, 3));
         assert_eq!(spool::list(&dir.join(space::SPOOL_DIR)).unwrap().len(), 1);
+        fs::remove_dir_all(dir.join(space::SPOOL_DIR)).unwrap();
 
         // Oldest session first, under names that say when it happened.
         assert!(feed(&dir));
@@ -498,7 +738,7 @@ mod tests {
         let at = time::parse_iso_utc("2026-03-01T10:00:01Z").unwrap();
         assert!(name.starts_with(&format!("{:020}", u128::from(at) * 1_000_000_000 + 1)));
         assert_eq!(dated(&dir, "s1", at + 999, at), at);
-        assert_eq!(dated(&dir, "live", at + 999, at), at + 999);
+        assert_eq!(dated(&dir, "never", at + 999, at), at + 999);
         assert!(feed(&dir));
         assert!(!feed(&dir));
         assert_eq!(status(&dir), None);
@@ -518,17 +758,7 @@ mod tests {
         let script = vec![reply(), reply(), reply()];
         let model = Box::new(Scripted::new("fake:1", script));
         let chain = Chain::new(vec![model], &dir);
-        let opts = Options {
-            space_dir: &dir,
-            machine: 7,
-            language: "English",
-            dry_run: false,
-            now: time::now_secs(),
-            judge: None,
-            user_check: None,
-            writer: Default::default(),
-            pace: Default::default(),
-        };
+        let opts = options(&dir);
         crate::drain::run_locked(&opts, &chain).unwrap();
 
         assert_eq!(status(&dir), None);
@@ -537,6 +767,64 @@ mod tests {
         assert!(!records.is_empty());
         let ended = time::parse_iso_utc("2026-03-01T10:00:04Z").unwrap();
         assert!(records.iter().all(|r| r.hlc / 1000 == ended), "{records:?}");
+    }
+
+    #[test]
+    fn only_the_turns_the_memory_lacks_are_taken() {
+        let (dir, root, cwd) = space_and_folder("old-sessions-part");
+        let days = ["2026-03-01", "2026-03-02", "2026-03-03"];
+        write(&root, "s1", &days.map(|d| turn("s1", &cwd, d, "s1")));
+        // Captured from the second turn on: an event of it, and an exchange
+        // alone of the third.
+        captured(&dir, "s1", "2026-03-02T10:00:04Z");
+        let end = u128::from(at("2026-03-03T10:00:05Z")) * 1_000_000_000;
+        let exchange = crate::record::Version {
+            id: 9,
+            hlc: 9,
+            machine: 7,
+            kind: "exchange".into(),
+            session: "s1".into(),
+            title: "Move the acme staging port".into(),
+            sources: vec![newfile::stem(end)],
+            ..crate::record::Version::default()
+        };
+        crate::log::append(&dir, 7, &[exchange]).unwrap();
+        let config = space::Config::default();
+
+        let found = take(&dir, &config, false).all(&[root]).unwrap();
+
+        assert_eq!((found.sessions, found.turns, found.had), (1, 1, 2));
+    }
+
+    #[test]
+    fn a_fork_brings_only_what_it_added() {
+        let (dir, root, cwd) = space_and_folder("old-sessions-fork");
+        let first = turn("s1", &cwd, "2026-03-01", "a");
+        write(&root, "s1", std::slice::from_ref(&first));
+        // The fork copies the history under its own id, lines and all.
+        let copy = first.replace(r#""sessionId":"s1""#, r#""sessionId":"s2""#);
+        write(&root, "s2", &[copy, turn("s2", &cwd, "2026-03-02", "b")]);
+        let config = space::Config::default();
+        let roots = [root];
+
+        let found = take(&dir, &config, false).all(&roots).unwrap();
+        assert_eq!((found.sessions, found.turns), (2, 2));
+        let again = take(&dir, &config, false).all(&roots).unwrap();
+        assert_eq!((again.sessions, again.taken), (0, 2));
+    }
+
+    fn options(dir: &Path) -> Options<'_> {
+        Options {
+            space_dir: dir,
+            machine: 7,
+            language: "English",
+            dry_run: false,
+            now: time::now_secs(),
+            judge: None,
+            user_check: None,
+            writer: Default::default(),
+            pace: Default::default(),
+        }
     }
 
     #[test]
