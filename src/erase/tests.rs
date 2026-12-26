@@ -267,6 +267,46 @@ fn a_topic_and_a_summary_go_on_under_a_new_id() {
 }
 
 #[test]
+fn records_that_wait_for_a_translation_and_suggested_permissions_go_too() {
+    let space = filled("erase-waiting");
+    let me = machine_of(&space);
+    let line = |id: u128, title: &str| {
+        let waits = version(id, 50, me, "decision", title, "");
+        json::to_string(&waits.to_json()) + "\n"
+    };
+    let kept = line(0x88, "Waits and stays") + "a line that cannot be read\n";
+    let gone = line(0x89, &format!("Waits with {SECRET}"));
+    // Killed between the log and this file, an import leaves a record in both.
+    let both = line(TARGET, TITLE);
+    fs::write(space.join(WAITING_FILE), format!("{both}{kept}{gone}")).unwrap();
+    let suggested = space.join(PERMISSIONS_DIR);
+    fs::create_dir_all(&suggested).unwrap();
+    let by_id = suggested.join(format!("{}.json", id_hex(TARGET)));
+    fs::write(&by_id, "{\"record\":{\"title\":\"In other words\"}}").unwrap();
+    fs::write(
+        suggested.join("other.json"),
+        "{\"record\":{\"title\":\"Stays\"}}",
+    )
+    .unwrap();
+
+    let request = Request {
+        phrase: SECRET.into(),
+        ..request()
+    };
+    let seen = plan(&space, &request).unwrap();
+    assert!(seen.records.iter().any(|f| f.record.id == 0x89));
+    {
+        let _import = Lock::take(&space.join(IMPORT_LOCK)).unwrap().unwrap();
+        assert!(run(&space, &request, &seen.seen).is_err());
+        assert!(jobs(&space).unwrap().is_empty());
+    }
+    run(&space, &request, &seen.seen).unwrap();
+    assert_eq!(fs::read_to_string(space.join(WAITING_FILE)).unwrap(), kept);
+    assert!(!by_id.exists() && suggested.join("other.json").exists());
+    assert_erased(&space);
+}
+
+#[test]
 fn nothing_goes_when_the_list_changed_or_somebody_works() {
     let space = filled("erase-changed");
     let seen = plan(&space, &request()).unwrap().seen;

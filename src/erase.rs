@@ -28,13 +28,23 @@ const JOB_MAGIC: &str = "quipu-erase 1";
 /// There while own packs in the store may hold what was erased: the numbers
 /// of those already looked at.
 pub const STORE_FILE: &str = "state/erase/store";
-/// Where Quipu leaves files that may repeat a session's or a person's text.
-const OTHER_DIRS: [&str; 4] = [
+/// Suggested permissions, one file for each, named by the record's id.
+const PERMISSIONS_DIR: &str = "state/permissions";
+/// Where Quipu keeps or leaves other files, each of which may repeat a
+/// session's or a person's text and can go whole.
+const OTHER_DIRS: [&str; 7] = [
+    PERMISSIONS_DIR,
+    "state/antigravity",
+    "arrival",
     "state/scratch",
     "state/claude-work",
     "state/codex-work",
     "state/agent-backups",
 ];
+/// Records of an import that wait for a translation, one per line, and the
+/// lock of whoever rewrites that file.
+const WAITING_FILE: &str = "state/import-waiting.jsonl";
+const IMPORT_LOCK: &str = "state/import.lock";
 /// Two texts share a passage when this many letters in a row are the same.
 /// A character of a script without spaces counts for three.
 const PASSAGE: usize = 40;
@@ -272,6 +282,39 @@ fn files_with(
     Ok((events, files))
 }
 
+/// The lines of the file of waiting records, each with its line end.
+fn waiting_lines(space_dir: &Path) -> io::Result<Vec<String>> {
+    match fs::read_to_string(space_dir.join(WAITING_FILE)) {
+        Ok(text) => Ok(text.split_inclusive('\n').map(str::to_string).collect()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn waiting_record(line: &str) -> Option<Version> {
+    Version::from_json(&json::parse(line.trim_end()).ok()?)
+}
+
+/// Takes the records `ids` out of those that wait for a translation. A line
+/// that cannot be read stays as it is.
+fn erase_waiting(space_dir: &Path, ids: &HashSet<u128>) -> io::Result<()> {
+    let gone = |line: &String| waiting_record(line).is_some_and(|v| ids.contains(&v.id));
+    if !waiting_lines(space_dir)?.iter().any(gone) {
+        return Ok(());
+    }
+    // An import that runs holds all of them and would write them back.
+    let _import = Lock::take(&space_dir.join(IMPORT_LOCK))?
+        .ok_or_else(|| io::Error::other("an import is running"))?;
+    let mut lines = waiting_lines(space_dir)?;
+    lines.retain(|line| !gone(line));
+    let path = space_dir.join(WAITING_FILE);
+    if lines.is_empty() {
+        remove(&path)
+    } else {
+        newfile::replace_private(&path, &lines.concat())
+    }
+}
+
 fn cited(versions: &[Version]) -> HashSet<&str> {
     let sources = versions.iter().flat_map(|v| &v.sources);
     sources.map(String::as_str).collect()
@@ -309,8 +352,8 @@ fn plan_io(space_dir: &Path, request: &Request) -> io::Result<Result<Plan, Strin
     }
     let mut why: HashMap<u128, Why> = HashMap::from([(request.id, Why::Goes)]);
     let mut versions: HashSet<(u128, (u64, u64))> = HashSet::new();
-    log::visit(space_dir, &|_| false, &mut |_, read| {
-        for v in log::decode(&read?).0 {
+    let mut look = |all: Vec<Version>| {
+        for v in all {
             if v.is_mark() || !versions.insert((v.id, v.identity())) {
                 continue;
             }
@@ -335,8 +378,16 @@ fn plan_io(space_dir: &Path, request: &Request) -> io::Result<Result<Plan, Strin
                 *entry = found;
             }
         }
+    };
+    log::visit(space_dir, &|_| false, &mut |_, read| {
+        look(log::decode(&read?).0);
         Ok(())
     })?;
+    let waiting: Vec<Version> = waiting_lines(space_dir)?
+        .iter()
+        .filter_map(|line| waiting_record(line))
+        .collect();
+    look(waiting.clone());
     let mut count: HashMap<u128, usize> = HashMap::new();
     for (id, _) in versions.iter().filter(|(id, _)| why.contains_key(id)) {
         *count.entry(*id).or_default() += 1;
@@ -344,7 +395,9 @@ fn plan_io(space_dir: &Path, request: &Request) -> io::Result<Result<Plan, Strin
 
     let mut plan = Plan::default();
     for (id, why) in why {
-        let Some(record) = head(id)? else {
+        // One that waits for a translation is not in the log yet.
+        let of_waiting = || waiting.iter().find(|v| v.id == id).cloned();
+        let Some(record) = head(id)?.or_else(of_waiting) else {
             continue;
         };
         let deleted = record.deleted;
@@ -383,6 +436,13 @@ pub fn run(space_dir: &Path, request: &Request, seen: &str) -> Result<Plan, Stri
     let text = |e: io::Error| format!("nothing was erased: {e}");
     let _drain = drain::exclusive(space_dir).map_err(text)?.ok_or(BUSY)?;
     let _sync = sync::exclusive(space_dir).map_err(text)?.ok_or(BUSY)?;
+    // An import holds the records that wait for a translation and writes them
+    // back at its end: one that runs is waited for by hand, before the job.
+    drop(
+        Lock::take(&space_dir.join(IMPORT_LOCK))
+            .map_err(text)?
+            .ok_or(BUSY)?,
+    );
     finish_all(space_dir).map_err(|e| format!("an earlier erasure cannot be finished: {e}"))?;
     let machine = space::read_config(space_dir).map_err(text)?.machine_id;
     if machine == 0 {
@@ -631,6 +691,15 @@ fn finish(space_dir: &Path, path: &Path) -> io::Result<()> {
             step()?;
             remove(&file)?;
         }
+    }
+    step()?;
+    erase_waiting(space_dir, &job.ids)?;
+    for id in &job.ids {
+        remove(
+            &space_dir
+                .join(PERMISSIONS_DIR)
+                .join(format!("{}.json", id_hex(*id))),
+        )?;
     }
     for file in &job.files {
         step()?;
