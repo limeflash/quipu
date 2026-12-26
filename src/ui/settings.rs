@@ -124,6 +124,14 @@ impl Server {
                 ]),
             ),
             (
+                "start_chars",
+                obj(vec![
+                    ("value", n(config.start_chars())),
+                    ("min", n(crate::start_block::DEFAULT)),
+                    ("max", n(crate::start_block::MAX)),
+                ]),
+            ),
+            (
                 "second_opinion",
                 obj(vec![
                     ("on", Value::Bool(!service.is_empty())),
@@ -203,6 +211,22 @@ impl Server {
         crate::pace::minutes(line.as_deref().unwrap_or("")).map_err(bad)?;
         let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
         space::set_line(&self.dir, "pace", line.as_deref())?;
+        Ok(obj(vec![("ok", Value::Bool(true))]))
+    }
+
+    /// `POST /api/settings/start-chars`: `chars`, the size of the block a
+    /// session starts with. The default takes the line out.
+    pub(super) fn settings_start_chars(&self, request: &Request) -> Answer {
+        use crate::start_block::{DEFAULT, MAX};
+        let body = self.changing(request)?;
+        let chars = body
+            .num_at("chars")
+            .map(|n| n as usize)
+            .filter(|n| (DEFAULT..=MAX).contains(n))
+            .ok_or_else(|| bad("chars is a number from 3200 to 9000"))?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let line = (chars != DEFAULT).then(|| chars.to_string());
+        space::set_line(&self.dir, "start_chars", line.as_deref())?;
         Ok(obj(vec![("ok", Value::Bool(true))]))
     }
 
@@ -521,6 +545,17 @@ mod tests {
             info.get("language").and_then(|l| l.str_at("code")),
             Some("ru")
         );
+
+        // The start block: within its bounds, and the default is no line.
+        let size = |chars: &str| post(&server, "/api/settings/start-chars", chars).0;
+        assert_eq!(size(",\"chars\":9001"), 400);
+        assert_eq!(size(",\"chars\":5000"), 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().start_chars(), 5000);
+        let (_, block) = ask(&server, "GET", "/api/block", "");
+        assert_eq!(block.num_at("budget"), Some(5000));
+        assert_eq!(size(",\"chars\":3200"), 200);
+        let config = std::fs::read_to_string(server.dir.join(space::CONFIG_FILE)).unwrap();
+        assert!(!config.contains("start_chars"), "{config}");
 
         // Kept out: a clean list, whole.
         let (status, _) = post(

@@ -609,6 +609,11 @@ pub fn status(args: &[String]) -> i32 {
     if health.writer.needs_model() && chain.has_provider(crate::chain::local::KIND) {
         println!("models: {}", crate::chain::local::LESS_EXACT);
     }
+    if let Ok(config) = space::read_config(&dir)
+        && let Some(line) = config.start_chars_note()
+    {
+        println!("{line}");
+    }
     match Index::open(&dir) {
         Ok(index) => {
             if let Ok(open) = crate::heads::open(&dir, &index)

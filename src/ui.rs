@@ -78,7 +78,7 @@ const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
 const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
-const POSTED: [&str; 29] = [
+const POSTED: [&str; 30] = [
     REOPEN_PATH,
     "/api/telegram/connect",
     "/api/telegram/code",
@@ -96,6 +96,7 @@ const POSTED: [&str; 29] = [
     "/api/settings/second-opinion",
     "/api/settings/pace",
     "/api/settings/deny",
+    "/api/settings/start-chars",
     "/api/index/rebuild",
     "/api/store/rotate",
     "/api/models/chain",
@@ -972,7 +973,9 @@ impl Server {
         let found = self
             .index()?
             .ask(|index| crate::context::gather(index, &project, &config))?;
-        let block = crate::context::render(
+        let budget = config.start_chars();
+        let block = crate::context::render_within(
+            budget,
             &project,
             "",
             "",
@@ -986,7 +989,7 @@ impl Server {
         Ok(obj(vec![
             ("project", Value::Str(project)),
             ("chars", n(block.as_ref().map_or(0, |b| b.chars().count()))),
-            ("budget", n(crate::context::BUDGET)),
+            ("budget", n(budget)),
             ("block", block.map_or(Value::Null, Value::Str)),
         ]))
     }
@@ -1594,6 +1597,7 @@ impl Server {
             ["settings", "pace"] => self.settings_pace(request),
             ["settings", "second-opinion"] => self.settings_second_opinion(request),
             ["settings", "deny"] => self.settings_deny(request),
+            ["settings", "start-chars"] => self.settings_start_chars(request),
             ["quality"] => self.quality(),
             ["agents"] => self.agents(),
             ["agents", "install"] => self.agent_change(request, true),

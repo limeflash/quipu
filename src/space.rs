@@ -137,6 +137,9 @@ pub struct Config {
     /// `arrival = on`: a session that moves into another project is given
     /// its memory (see `arrival`). Off by default.
     pub arrival: bool,
+    /// `start_chars`, as the config has it; read it through
+    /// [`Config::start_chars`].
+    start_chars: String,
     /// The language records are written in, as the config has it; read it
     /// through [`Config::language`], which supplies the default.
     language: String,
@@ -146,6 +149,16 @@ pub struct Config {
 const DEFAULT_LANGUAGE: &str = "English";
 
 impl Config {
+    /// Characters of the session-start block.
+    pub fn start_chars(&self) -> usize {
+        crate::start_block::chars(&self.start_chars)
+    }
+
+    /// See [`crate::start_block::note`].
+    pub fn start_chars_note(&self) -> Option<String> {
+        crate::start_block::note(&self.start_chars)
+    }
+
     pub fn language(&self) -> &str {
         if self.language.is_empty() {
             DEFAULT_LANGUAGE
@@ -192,6 +205,9 @@ fn parse_config(text: &str) -> Config {
         }
         if key.trim() == "arrival" {
             config.arrival = value.trim() == "on";
+        }
+        if key.trim() == "start_chars" {
+            config.start_chars = value.trim().to_string();
         }
         if key.trim() == "language" {
             config.language = value.trim().to_string();
