@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::api;
 use crate::app::{Screen, ctx};
 use crate::i18n::{tf, tn, tr};
-use crate::screens::slider::{Scale, Slider};
+use crate::screens::slider::{Scale, Slider, Zero};
 
 /// The shared state of the Models screen. All of it is `Copy`: signals.
 #[derive(Clone, Copy)]
@@ -474,12 +474,25 @@ fn field(
     }
 }
 
+fn no_limit() -> String {
+    tr("no limit").to_string()
+}
+
+fn short_limit(n: u64) -> String {
+    if n == 0 { no_limit() } else { crate::fmt::count(n) }
+}
+
 const HOURLY: Scale = Scale {
-    stops: &[5, 10, 15, 20, 30, 40, 60, 80, 100, 150, 200, 300, 500, 1000, 0],
     min: 1,
+    top: 500,
     max: 10_000,
     default: 0,
-    empty: Some("no limit"),
+    zero: Zero::Last,
+    empty: no_limit,
+    step: None,
+    ticks: &[(1, false), (10, false), (100, true), (0, false)],
+    short: short_limit,
+    under: None,
     say: |n| match n {
         0 => tr("No limit").to_string(),
         n => tn("{n} call an hour|{n} calls an hour", n),
@@ -487,11 +500,16 @@ const HOURLY: Scale = Scale {
     unit: "calls",
 };
 const DAILY: Scale = Scale {
-    stops: &[10, 20, 30, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 2000, 5000, 10_000, 0],
     min: 1,
+    top: 5000,
     max: 100_000,
     default: 0,
-    empty: Some("no limit"),
+    zero: Zero::Last,
+    empty: no_limit,
+    step: None,
+    ticks: &[(1, false), (50, false), (500, true), (0, false)],
+    short: short_limit,
+    under: None,
     say: |n| match n {
         0 => tr("No limit").to_string(),
         n => tn("{n} call in 24 hours|{n} calls in 24 hours", n),

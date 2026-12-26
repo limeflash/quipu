@@ -42,6 +42,11 @@ pub const LANGUAGES: &[(&str, &str, &[&[(&str, &str)]])] = &[
 /// Languages written from right to left: the page turns its layout over.
 const RIGHT_TO_LEFT: &[&str] = &["fa"];
 
+/// Whether the page's language is written from right to left.
+pub fn rtl() -> bool {
+    RIGHT_TO_LEFT.contains(&code())
+}
+
 /// Tells the browser the page's language and direction (fonts, line breaks,
 /// screen readers, and the mirrored layout of a right-to-left language).
 pub fn mark_document() {
@@ -53,7 +58,7 @@ pub fn mark_document() {
     };
     let code = code();
     let _ = root.set_attribute("lang", code);
-    let dir = if RIGHT_TO_LEFT.contains(&code) { "rtl" } else { "ltr" };
+    let dir = if rtl() { "rtl" } else { "ltr" };
     let _ = root.set_attribute("dir", dir);
 }
 

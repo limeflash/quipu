@@ -981,6 +981,8 @@ pub struct SettingsInfo {
 #[serde(default)]
 pub struct Choice {
     pub name: String,
+    /// The line of the config as it stands there.
+    pub value: String,
     /// Why the line of the config cannot be used, when it cannot.
     pub problem: Option<String>,
 }
@@ -990,6 +992,8 @@ pub struct Choice {
 pub struct Pace {
     /// 0 is off: a round after every turn.
     pub minutes: u64,
+    /// The line of the config as it stands there.
+    pub value: String,
     pub problem: Option<String>,
 }
 

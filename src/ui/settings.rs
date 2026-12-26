@@ -74,6 +74,7 @@ fn writer_of(config: &space::Config) -> Value {
     let names = Writer::ALL.map(|w| s(w.as_str()));
     obj(vec![
         ("name", s(writer.as_str())),
+        ("value", s(&config.writer)),
         ("options", Value::Arr(names.to_vec())),
         ("problem", problem),
     ])
@@ -89,6 +90,7 @@ fn helper_commands_of(config: &space::Config) -> Value {
     };
     obj(vec![
         ("name", s(mode.as_str())),
+        ("value", s(set)),
         (
             "options",
             Value::Arr(Mode::ALL.map(|m| s(m.as_str())).to_vec()),
@@ -104,6 +106,7 @@ fn pace_of(config: &space::Config) -> Value {
     };
     obj(vec![
         ("minutes", n(minutes as usize)),
+        ("value", s(&config.pace)),
         ("max", n(crate::pace::MAX_MINUTES as usize)),
         ("problem", problem),
     ])
@@ -581,6 +584,22 @@ mod tests {
         assert_eq!(named(), "exchanges");
         assert_eq!(post(&server, path, ",\"name\":\"model\"").0, 200);
         assert_eq!(space::read_config(&server.dir).unwrap().writer, "");
+    }
+
+    #[test]
+    fn a_line_that_says_nothing_known_is_shown_as_it_stands() {
+        let server = server("ui-odd-lines", "personal");
+        for (line, value) in [
+            ("writer", "modle"),
+            ("pace", "soon"),
+            ("helper_commands", "some"),
+        ] {
+            space::set_line(&server.dir, line, Some(value)).unwrap();
+            let (_, info) = ask(&server, "GET", "/api/settings", "");
+            let odd = info.get(line).unwrap();
+            assert_eq!(odd.str_at("value"), Some(value));
+            assert!(odd.str_at("problem").is_some(), "{line}");
+        }
     }
 
     #[test]
