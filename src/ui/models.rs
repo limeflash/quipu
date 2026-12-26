@@ -155,7 +155,7 @@ impl Server {
                 let custom = words
                     .iter()
                     .skip(2)
-                    .any(|w| w.contains('=') && !w.starts_with("hourly=") && *w != "api=responses");
+                    .any(|w| w.contains('=') && !crate::pace::is_limit(w) && *w != "api=responses");
                 obj(vec![
                     ("index", n(i)),
                     ("text", s(line)),
@@ -267,7 +267,7 @@ impl Server {
 
     /// `POST /api/models/chain`: `items`, the whole new list in order. An
     /// item is `{"keep": n}` (the n-th line as it is now) or a new model:
-    /// `{"kind", "model", "effort", "hourly"}`.
+    /// `{"kind", "model", "effort", "hourly", "daily"}`.
     pub(super) fn models_set_chain(&self, request: &Request) -> Answer {
         let body = self.changing(request)?;
         let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
@@ -293,6 +293,7 @@ impl Server {
             let model = item.str_at("model").unwrap_or("").trim();
             let effort = item.str_at("effort").unwrap_or("").trim();
             let hourly = item.num_at("hourly").unwrap_or(0);
+            let daily = item.num_at("daily").unwrap_or(0);
             if !KINDS.contains(&kind) {
                 return Err(bad("a model is ollama, opencode, claude or codex"));
             }
@@ -307,12 +308,18 @@ impl Server {
             if hourly > 10_000 {
                 return Err(bad("an hourly limit up to 10 000"));
             }
+            if daily > 100_000 {
+                return Err(bad("a daily limit up to 100 000"));
+            }
             let mut line = format!("{kind} {model}");
             if !effort.is_empty() {
                 line.push_str(&format!(" {effort}"));
             }
             if hourly > 0 {
                 line.push_str(&format!(" hourly={hourly}"));
+            }
+            if daily > 0 {
+                line.push_str(&format!(" daily={daily}"));
             }
             // Which format the model speaks is the provider's to say.
             if kind == "opencode"
@@ -414,7 +421,7 @@ mod tests {
         let (status, _) = post(
             &server,
             "/api/models/chain",
-            ",\"items\":[{\"keep\":2},{\"keep\":0},{\"kind\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"effort\":\"high\",\"hourly\":20}]",
+            ",\"items\":[{\"keep\":2},{\"keep\":0},{\"kind\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"effort\":\"high\",\"hourly\":20,\"daily\":90}]",
         );
         assert_eq!(status, 200);
         assert_eq!(
@@ -422,7 +429,7 @@ mod tests {
             [
                 "ollama glm-5.3-flash think url=https://example.com/api/chat",
                 "ollama deepseek-v4.1-flash",
-                "claude claude-sonnet-5-5 high hourly=20"
+                "claude claude-sonnet-5-5 high hourly=20 daily=90"
             ]
         );
         let config = fs::read_to_string(server.dir.join(space::CONFIG_FILE)).unwrap();

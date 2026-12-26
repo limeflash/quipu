@@ -431,6 +431,9 @@ fn block(args: &[String]) -> Option<String> {
         .read_to_end(&mut raw)
         .ok()?;
     let payload = json::parse(json::text_of(&raw)?).ok()?;
+    if payload.str_at("source") == Some("compact") {
+        crate::pace::start_now(&space_dir, name);
+    }
     block_for(&space_dir, name, &payload)
 }
 

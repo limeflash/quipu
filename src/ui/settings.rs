@@ -164,6 +164,19 @@ impl Server {
         Ok(obj(vec![("ok", Value::Bool(true)), ("name", s(name))]))
     }
 
+    /// `POST /api/settings/pace`: `minutes`, 0 for off.
+    pub(super) fn settings_pace(&self, request: &Request) -> Answer {
+        let body = self.changing(request)?;
+        let minutes = body
+            .num_at("minutes")
+            .ok_or_else(|| bad("the minutes are missing"))?;
+        let line = (minutes > 0).then(|| minutes.to_string());
+        crate::pace::minutes(line.as_deref().unwrap_or("")).map_err(bad)?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        space::set_line(&self.dir, "pace", line.as_deref())?;
+        Ok(obj(vec![("ok", Value::Bool(true))]))
+    }
+
     /// `POST /api/settings/second-opinion`: `on`, and when on `service`,
     /// `model`, `threshold`.
     pub(super) fn settings_second_opinion(&self, request: &Request) -> Answer {
@@ -421,6 +434,20 @@ mod tests {
                 .map(<[Value]>::len),
             Some(0)
         );
+
+        // The pace: minutes, or off.
+        let pace = |fields: &str| post(&server, "/api/settings/pace", fields).0;
+        assert_eq!([pace(",\"minutes\":2000"), pace("")], [400, 400]);
+        assert_eq!(pace(",\"minutes\":60"), 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().pace, "60");
+        let (_, status) = ask(&server, "GET", "/api/status", "");
+        let queue = status.get("queue").unwrap();
+        assert_eq!(
+            (queue.num_at("pace"), queue.num_at("events")),
+            (Some(60), Some(0))
+        );
+        assert_eq!(pace(",\"minutes\":0"), 200);
+        assert_eq!(space::read_config(&server.dir).unwrap().pace, "");
 
         // Language: only one of the list.
         assert_eq!(

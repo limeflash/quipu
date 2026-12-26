@@ -26,6 +26,7 @@ use crate::capture::{self, Kind};
 use crate::chain::{Call, Chain, Got, NoAnswer};
 use crate::index::Index;
 use crate::json::{self, Value};
+use crate::pace::{self, Pace};
 use crate::project::{self, Key};
 use crate::prompt::{self, Batch, Draft, Parsed};
 use crate::record::{
@@ -135,6 +136,7 @@ pub struct Options<'a> {
     /// Must also find a record about the user to be a lasting rule the user
     /// stated; `None` in a space without a `user_check` line.
     pub user_check: Option<&'a worth::Judge>,
+    pub pace: Pace,
 }
 
 /// A captured event and the spool file it is in.
@@ -961,9 +963,11 @@ impl Session<'_> {
         final_message: &str,
         want_summary: bool,
     ) -> Result<(), Fail> {
-        if let Some(why) = &self.report.no_model {
+        // A limit may have been reached by the part before.
+        let rest = || pace::rest(self.opts, self.chain);
+        if let Some(why) = self.report.no_model.clone().or_else(rest) {
             return Err(Fail {
-                why: why.clone(),
+                why,
                 cause: Cause::Model(Got::NotAsked),
             });
         }
@@ -1835,7 +1839,10 @@ pub fn drain(opts: &Options, chain: &Chain) -> io::Result<Report> {
 /// once instead of after half an hour.
 fn round(opts: &Options, chain: &Chain, alone: bool) -> io::Result<Report> {
     let spool = opts.space_dir.join(space::SPOOL_DIR);
-    let mut report = Report::default();
+    let mut report = Report {
+        no_model: pace::rest(opts, chain),
+        ..Report::default()
+    };
     recover_stale_claims(&spool, opts.now, alone);
     if !opts.dry_run {
         // Left by a process that was killed mid-write or mid-call.
@@ -2035,6 +2042,9 @@ pub fn run_locked(opts: &Options, chain: &Chain) -> io::Result<Option<Report>> {
             }
         }
     }
+    if total.calls > 0 && !opts.dry_run {
+        opts.pace.note(opts.space_dir, opts.now);
+    }
     // A backup that went a day unused is tried once with a small request,
     // so a lost sign-in or a refused key shows before it is needed. A dry
     // run or a drain that failed leaves it.
@@ -2222,18 +2232,23 @@ pub fn unpark(space_dir: &Path) -> io::Result<usize> {
 /// several drains. It is cut loose from the caller on purpose: the hook must
 /// return at once, and a signal sent to the agent's process group, or the
 /// MCP server ending, must not kill a drain in the middle of a model call.
+/// It waits for the space's pace, unlike one that a person starts.
 pub fn start_detached(space: &str) {
-    start_own_command("drain", space);
+    start_own(&["drain", "--space", space, "--quiet", "--paced"]);
 }
 
 /// Starts `quipu <command> --space <space> --quiet` as a process of its
 /// own, not waited for and not tied to the caller's console or process
 /// group.
 pub fn start_own_command(name: &str, space: &str) {
+    start_own(&[name, "--space", space, "--quiet"]);
+}
+
+fn start_own(args: &[&str]) {
     if std::env::var_os(space::NO_AUTODRAIN_ENV).is_some() {
         return;
     }
-    let Some(mut command) = own_command(&[name, "--space", space, "--quiet"]) else {
+    let Some(mut command) = own_command(args) else {
         return;
     };
     // Reaped from a thread of its own: a long-running server (the MCP one
@@ -2309,6 +2324,8 @@ pub struct Health {
     pub judge: Option<worth::Judge>,
     /// The check on records about the user this space asked for, if any.
     pub user_check: Option<worth::Judge>,
+    /// How often the program starts a round by itself.
+    pub pace: Pace,
     config: Option<space::Config>,
 }
 
@@ -2338,6 +2355,7 @@ impl Health {
             problems.push(problem);
             None
         });
+        let pace = Pace::of(config.as_ref(), &mut problems);
         Health {
             waiting,
             parked,
@@ -2345,6 +2363,7 @@ impl Health {
             problems,
             judge,
             user_check,
+            pace,
             config,
         }
     }
@@ -2377,6 +2396,7 @@ impl Health {
             now,
             judge: self.judge.as_ref(),
             user_check: self.user_check.as_ref(),
+            pace: self.pace,
         })
     }
 }
@@ -2505,10 +2525,10 @@ pub fn calls_by_day(space_dir: &Path, since: &str) -> Vec<DayCalls> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::chain::Class;
-    use crate::chain::tests::Scripted;
+    use crate::chain::tests::{Scripted, hourly};
 
     const NOW: u64 = 1_795_427_887;
 
@@ -2630,7 +2650,7 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
-    fn temp_space() -> PathBuf {
+    pub(crate) fn temp_space() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "quipu-drain-test-{}-{:x}",
             std::process::id(),
@@ -2641,7 +2661,7 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn spool(
+    pub(crate) fn spool(
         space: &Path,
         n: usize,
         session: &str,
@@ -2696,7 +2716,7 @@ mod tests {
     }
 
     /// A turn: a prompt, two edits, the end.
-    fn turn(space: &Path, session: &str, first: usize) {
+    pub(crate) fn turn(space: &Path, session: &str, first: usize) {
         spool(
             space,
             first,
@@ -2730,7 +2750,7 @@ mod tests {
         spool(space, first + 3, session, "turn_end", "", "", "", "Done.");
     }
 
-    const REPLY: &str = r#"{"records":[{"kind":"decision","title":"Hook does not fsync","what":"The capture hook renames the spool file without a flush.","why":"A flush costs milliseconds per tool call.","keywords":["fsync","spool"],"topic_key":"decision/hook-fsync","sources":[1]},
+    pub(crate) const REPLY: &str = r#"{"records":[{"kind":"decision","title":"Hook does not fsync","what":"The capture hook renames the spool file without a flush.","why":"A flush costs milliseconds per tool call.","keywords":["fsync","spool"],"topic_key":"decision/hook-fsync","sources":[1]},
       {"kind":"config","title":"Tests run with cargo test","what":"The project is tested with cargo test.","sources":[2]}],
       "summary":{"goal":"Make the hook fast","accomplished":["Removed the flush"],"files":["src/spool.rs"]}}"#;
 
@@ -2743,11 +2763,12 @@ mod tests {
             now: NOW,
             judge: None,
             user_check: None,
+            pace: Pace::default(),
         }
     }
 
     /// A round `minutes` later.
-    fn opts_after(space: &Path, minutes: u64) -> Options<'_> {
+    pub(crate) fn opts_after(space: &Path, minutes: u64) -> Options<'_> {
         Options {
             now: NOW + 60 * minutes,
             ..opts(space, false)
@@ -4042,9 +4063,8 @@ mod tests {
                 handed(&space, n, &report);
             }
             spool(&space, 20, "s1", "turn_end", "", "", "", "Done.");
-            let mut model = Scripted::new("fake:1", vec![Ok(r#"{"records":[]}"#), second]);
-            model.limit = limit;
-            let first = Chain::new(vec![Box::new(model)], &space);
+            let model = Scripted::new("fake:1", vec![Ok(r#"{"records":[]}"#), second]);
+            let first = Chain::new(vec![Box::new(model)], &space).limited(vec![hourly(limit)]);
             assert_eq!(drain(&opts(&space, false), &first).unwrap().calls, 1);
             assert!(titles(&space).is_empty());
             let then = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
@@ -4403,9 +4423,8 @@ mod tests {
         // the work is kept without the rule.
         let space = temp_space();
         turn(&space, "s1", 1);
-        let mut slow = Scripted::new("fake:1", vec![Ok(drafted); 9]);
-        slow.limit = 1;
-        let slow = Chain::new(vec![Box::new(slow)], &space);
+        let slow = Scripted::new("fake:1", vec![Ok(drafted); 9]);
+        let slow = Chain::new(vec![Box::new(slow)], &space).limited(vec![hourly(1)]);
         for hour in 0..3 {
             assert!(titles(&space).is_empty());
             drain(&opts_after(&space, 61 * hour), &slow).unwrap();
@@ -5664,9 +5683,6 @@ mod tests {
         }
         fn provider(&self) -> &str {
             "fake"
-        }
-        fn hourly_limit(&self) -> usize {
-            0
         }
         fn call(
             &self,
