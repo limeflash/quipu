@@ -21,6 +21,7 @@ mod hook;
 mod import;
 mod index;
 mod json;
+mod language;
 mod log;
 mod mcp;
 mod newfile;
@@ -90,6 +91,8 @@ usage: quipu <command>
                                    take the records of an export in
   import recallium --space <name> [--map FILE] [--port N] [--dry-run]
                                    take over the memories of a Recallium that runs on this machine
+  import translate --space <name> --next <n> | --apply <file>
+                                   records in another language wait: give a batch, take translations
   export --space <name> --out <file>
                                    write the current records to a file, one per line, in plain text
   rotate --space <name> --yes      a new key for the space; the other machines take the new pairing string
