@@ -153,6 +153,9 @@ struct Server {
     /// The agent was started in a repository this space refuses, or the
     /// space's config could not be read to tell: nothing is served.
     refused: bool,
+    /// Why, when it is so: the agent does not say where it starts its
+    /// servers, so no folder was judged.
+    unplaced: bool,
     /// The agent's session id, or empty when it does not say.
     session: String,
 }
@@ -411,6 +414,18 @@ impl Server {
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<String, String> {
+        if self.refused && self.unplaced {
+            return Err(format!(
+                "the {} memory is closed to this agent: it does not say which folder it starts \
+                 this server in, and the space refuses some repositories (deny_paths, \
+                 deny_remotes), so the session may be in one of them. To repair, either connect \
+                 the agent to a space that refuses none (quipu install antigravity --space <name>), \
+                 or, for a project the space allows, define the quipu server in that project's \
+                 .agents/mcp_config.json with \"cwd\" set to the project's folder and without \
+                 --any-project, and take it out of the global mcp_config.json",
+                self.space
+            ));
+        }
         if self.refused {
             return Err(format!(
                 "the {} memory is not available in this folder: the space refuses it or the \
@@ -589,6 +604,7 @@ pub fn run(args: &[String]) -> i32 {
         space: name.clone(),
         project,
         refused,
+        unplaced: any_project,
         session: std::env::var(SESSION_ENV).unwrap_or_default(),
     };
 
@@ -720,6 +736,7 @@ mod tests {
             space: "test".into(),
             project: Some("github.com/o/r".into()),
             refused: false,
+            unplaced: false,
             session: String::new(),
         }
     }
@@ -832,6 +849,10 @@ mod tests {
         s.refused = true;
         let (text, failed) = call(&s, "mem_status", "{}");
         assert!(failed && text.contains("in this folder"), "{text}");
+        s.unplaced = true;
+        let (text, failed) = call(&s, "mem_status", "{}");
+        assert!(failed && !text.contains("in this folder"), "{text}");
+        assert!(text.contains("does not say which folder") && text.contains("--any-project"));
         std::fs::remove_dir_all(&s.space_dir).unwrap();
     }
 
