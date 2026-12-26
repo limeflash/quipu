@@ -562,6 +562,10 @@ pub fn status(args: &[String]) -> i32 {
             outdated.repair(args.get("space").unwrap_or(""))
         );
     }
+    if let Some(line) = crate::arrival::status_line(&dir) {
+        println!("{line}");
+    }
+
     for line in closed_lines(&crate::hook::closed(&dir)) {
         println!("{line}");
     }

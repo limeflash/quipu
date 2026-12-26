@@ -358,7 +358,9 @@ fn capture_once(args: &[String]) -> Option<()> {
         }
     }
     drop(judged);
-    if record(&mut event, &captured.raw, &dir)? {
+    let turn_ended = record(&mut event, &captured.raw, &dir)?;
+    crate::arrival::after(agent, &dir, &config, &event, &payload);
+    if turn_ended {
         // The hook's job ends here (DESIGN.md §3.1): the drain is a process
         // of its own and is not waited for.
         crate::drain::start_detached(name);

@@ -134,6 +134,9 @@ pub struct Config {
     /// `pace = <minutes>`: how often the program starts a round by itself, as
     /// `pace::minutes` reads it; empty for off, which is the default.
     pub pace: String,
+    /// `arrival = on`: a session that moves into another project is given
+    /// its memory (see `arrival`). Off by default.
+    pub arrival: bool,
     /// The language records are written in, as the config has it; read it
     /// through [`Config::language`], which supplies the default.
     language: String,
@@ -186,6 +189,9 @@ fn parse_config(text: &str) -> Config {
         }
         if key.trim() == "pace" {
             config.pace = value.trim().to_string();
+        }
+        if key.trim() == "arrival" {
+            config.arrival = value.trim() == "on";
         }
         if key.trim() == "language" {
             config.language = value.trim().to_string();
