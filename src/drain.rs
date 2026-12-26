@@ -1281,7 +1281,7 @@ impl Session<'_> {
                 self.count(&call);
                 call.note = format!("checked a record about the user: {said}");
                 self.log_call(USER_SCOPE, &call, 0, 0, None);
-                Ok(said && self.user_check_agrees(&user))
+                Ok(said && self.user_check_agrees(&user)?)
             }
             Err(no) if no.got == Got::Unusable => Ok(false),
             Err(no) => Err(no),
@@ -1298,24 +1298,35 @@ impl Session<'_> {
 
     /// The space's decision model on the same words and statement, if it
     /// has one: on 98 unseen cases the writing model alone let in one
-    /// one-task request in four. No answer counts as no.
-    fn user_check_agrees(&mut self, user: &str) -> bool {
+    /// one-task request in four. Without its answer the rule waits, as
+    /// without the writing model's; that one works, so no other session does.
+    fn user_check_agrees(&mut self, user: &str) -> Result<bool, NoAnswer> {
         let Some(check) = self.opts.user_check else {
-            return true;
+            return Ok(true);
         };
         let (agrees, note) = match check.doubts_text(user) {
             Ok((doubted, opinion)) => (
-                !doubted,
+                Ok(!doubted),
                 format!("{}: p(rule)={:.2}", check.name, opinion.useful),
             ),
-            Err(why) => (false, format!("{}: no answer: {why}", check.name)),
+            Err(why) => {
+                let why = format!("{}: no answer: {why}", check.name);
+                let got = Got::Empty;
+                (
+                    Err(NoAnswer {
+                        why: why.clone(),
+                        got,
+                    }),
+                    why,
+                )
+            }
         };
         let line = Value::Obj(vec![
             ("at".to_string(), Value::Str(time::iso_utc(self.opts.now))),
             ("session".to_string(), Value::Str(self.id.clone())),
             ("project".to_string(), Value::Str(USER_SCOPE.to_string())),
             ("user_check".to_string(), Value::Str(note)),
-            ("agrees".to_string(), Value::Bool(agrees)),
+            ("agrees".to_string(), Value::Bool(agrees == Ok(true))),
         ]);
         self.append_call_line(&line);
         agrees
@@ -4356,16 +4367,25 @@ mod tests {
     }
 
     #[test]
-    fn the_user_check_must_also_agree_and_no_answer_is_no() {
+    fn the_user_check_must_also_agree_and_is_waited_for() {
         let space = temp_space();
         let drafted = r#"{"records":[{"kind":"preference","title":"User wants Rust for scripting","what":"The user said they always want Rust."}],"summary":{"goal":"Pick a language"}}"#;
         let said = r#"{"said": true, "lasting": true}"#;
+        let known = || {
+            Index::open(&space)
+                .unwrap()
+                .by_project(USER_SCOPE, 10)
+                .unwrap()
+        };
         for (n, p, kept) in [
             (1, Some(0.3), false),
             (10, None, false),
-            (20, Some(0.9), true),
+            // The same turn again.
+            (0, Some(0.9), true),
         ] {
-            turn(&space, "s1", n);
+            if n > 0 {
+                turn(&space, "s1", n);
+            }
             let check = worth::Judge::scripted(0.65, move |text| {
                 assert!(text.contains("User wants Rust for scripting"), "{text}");
                 p
@@ -4378,7 +4398,9 @@ mod tests {
                 &chain(&space, vec![Ok(drafted), Ok(said)]),
             )
             .unwrap();
-            assert_eq!(report.dropped, usize::from(!kept), "{p:?}");
+            assert_eq!(report.failed, usize::from(p.is_none()), "{p:?}");
+            assert_eq!(report.dropped, usize::from(p == Some(0.3)), "{p:?}");
+            assert_eq!(known().len(), usize::from(kept), "{p:?}");
         }
         let calls = fs::read_to_string(space.join(CALLS_FILE)).unwrap();
         assert_eq!(calls.matches("\"user_check\"").count(), 3);
