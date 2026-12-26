@@ -64,6 +64,14 @@ pub struct Taken {
     pub shortened: usize,
 }
 
+/// The place for the hold on lasting permissions. A rule that came with an
+/// import and allows an agent to push, publish or delete must not be in force
+/// before the person says yes. There is no such hold yet, so every record goes
+/// on as it is; every import passes here, translated and kept records too.
+fn hold_permissions(version: Version) -> Version {
+    version
+}
+
 impl Intake {
     /// `dry`: everything is counted and nothing is written.
     pub fn open(dir: &Path, limit: usize, dry: bool) -> Result<Intake, String> {
@@ -135,7 +143,7 @@ impl Intake {
                 let version = self.clean(version);
                 if self.speaks(&version) {
                     self.known.insert(version.id);
-                    fresh.push(version);
+                    fresh.push(hold_permissions(version));
                     Fate::Enters
                 } else {
                     self.taken.waiting += 1;
