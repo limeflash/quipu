@@ -191,3 +191,4 @@ input[type=range]::-moz-range-thumb{width:10px;height:10px;border:0;border-radiu
 .ch-text{display:flex;flex-direction:column;gap:2px;min-width:0;max-width:72ch}
 @media (max-width:760px){.edit-form{padding-left:14px!important}
 .model-row{grid-template-columns:24px minmax(0,1fr)!important}.model-row>:nth-child(n+3){grid-column:1/-1;justify-content:flex-start!important}}
+.calls-table{overflow-x:auto}.calls-table>div{min-width:632px}
