@@ -70,12 +70,17 @@ pub fn status_line(dir: &Path, space: &str) -> Option<String> {
     match load(dir) {
         Ok(waiting) if waiting.is_empty() => None,
         Ok(waiting) => Some(format!(
-            "import: {} record(s) are not in this space's language and wait for a translation: \
-             quipu import translate --space {space} --next {USUAL}",
-            waiting.len()
+            "import: {} record(s) are not in this space's language and wait for a translation: {}",
+            waiting.len(),
+            command(space)
         )),
         Err(e) => Some(format!("import: the waiting records cannot be read: {e}")),
     }
+}
+
+/// What gives the next records to translate.
+pub fn command(space: &str) -> String {
+    format!("quipu import translate --space {space} --next {USUAL}")
 }
 
 pub fn run(dir: &Path, args: &Args) -> Result<(), String> {

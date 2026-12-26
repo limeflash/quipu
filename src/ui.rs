@@ -80,7 +80,7 @@ const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
 const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
-const POSTED: [&str; 33] = [
+const POSTED: [&str; 35] = [
     REOPEN_PATH,
     "/api/permissions/answer",
     "/api/telegram/connect",
@@ -102,6 +102,8 @@ const POSTED: [&str; 33] = [
     "/api/settings/pace",
     "/api/settings/deny",
     "/api/settings/start-chars",
+    "/api/settings/helper-commands",
+    "/api/settings/arrival",
     "/api/index/rebuild",
     "/api/store/rotate",
     "/api/models/chain",
@@ -823,6 +825,7 @@ impl Server {
                         .collect(),
                 ),
             ),
+            ("writer", s(health.writer.as_str())),
             (
                 "queue",
                 obj(vec![
@@ -1607,6 +1610,9 @@ impl Server {
             ["settings", "second-opinion"] => self.settings_second_opinion(request),
             ["settings", "deny"] => self.settings_deny(request),
             ["settings", "start-chars"] => self.settings_start_chars(request),
+            ["settings", "helper-commands"] => self.settings_helper_commands(request),
+            ["settings", "arrival"] => self.settings_arrival(request),
+            ["import", "waiting"] => self.import_waiting(),
             ["quality"] => self.quality(),
             ["agents"] => self.agents(),
             ["agents", "install"] => self.agent_change(request, true),

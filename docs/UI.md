@@ -297,7 +297,7 @@ All but the last are `GET`, on `127.0.0.1` only, and answer JSON in UTF-8. The s
 
 | Request | Answers | For |
 |---|---|---|
-| `/api/status` | C.5; added: `"machine"`, this machine's id, so a page can say "this machine"; and `"sync"`: `null` for a space that stays on this machine, else `{"store": "folder", "paired": bool, "other_machines": [id], "last_cycle_at": time or null}`; and `"recall"`: `{"days": [[found, opened]] (7, oldest first), "reminders": n}`, searches that found something and how many were followed by opening a record they found | Overview |
+| `/api/status` | C.5; added: `"writer"`, who writes the records (`model`, `labels`, `agent`, `exchanges`); `"machine"`, this machine's id, so a page can say "this machine"; and `"sync"`: `null` for a space that stays on this machine, else `{"store": "folder", "paired": bool, "other_machines": [id], "last_cycle_at": time or null}`; and `"recall"`: `{"days": [[found, opened]] (7, oldest first), "reminders": n}`, searches that found something and how many were followed by opening a record they found | Overview |
 | `/api/projects` | `{"projects": [{"key": "github.com/example/shop-api", "records": 41, "sessions": 7, "last_written_at": "2026-11-24T09:12:40Z"}]}`, newest first | project filter, sidebar |
 | `/api/search?q=…&project=…&kind=…&limit=…&include_replaced=true` | `{"query", "project", "count", "results": [record]}` — C.4. `project` absent = every project. `limit` 1–50, default 10 | Records |
 | `/api/records/<id>` | one record (C.3); `<id>` is the full id or at least its first 6 characters | record detail |
@@ -553,8 +553,10 @@ Built in `src/ui/store.rs`. These are the first requests that change the machine
 | `GET /api/resources` | What Quipu takes on this machine: `os`, `version`, `processes` (three: `ui`, `mcp`, `background`: `count`, `rss_bytes`, `longest_up_secs`), `memory_bytes`, `disk` (`index`, `log`, `state`, `queue`, `program`), `records_by_hour` (24, newest last), `model_calls`, `tokens_in`, `tokens_out`, `index_bloated`. |
 | `POST /api/index/rebuild` | Throws the search index away and builds it again from the log. |
 | `POST /api/store/rotate` | `name` (the space's name, typed to confirm): a new key, everything written again under it. 409 "A sync is running" while a cycle holds the space. The new string is then fetched with `POST /api/pair/show`. |
-| `GET /api/settings` | `token`, `space`, `work`, `language` (`code`, `name`, `options`), `writer` (`name`, `options`, `problem`), `second_opinion` (`on`, `service`, `model`, `threshold`, `services`, `key_set`, `problem`), `deny` (the kept-out patterns). |
+| `GET /api/settings` | `token`, `space`, `work`, `language` (`code`, `name`, `options`), `writer` and `helper_commands` (`name`, `options`, `problem`), `pace` (`minutes`, 0 for off, `max`, `problem`), `start_chars` (`value`, `min`, `max`), `arrival` (true or false), `second_opinion` (`on`, `service`, `model`, `threshold`, `services`, `key_set`, `problem`), `deny` (the kept-out patterns). |
 | `POST /api/settings/language`, `/writer`, `/second-opinion`, `/deny` | `code`; `name` (one of `options`); `on`, `service`, `model`, `threshold` (never on in a `work` space; its key joins the keys card); `patterns` (the whole list, lower-cased, de-duplicated). Written at once. |
+| `POST /api/settings/pace`, `/start-chars`, `/helper-commands`, `/arrival` | `minutes`; `chars`; `name` (one of `options`); `on`. The default takes the line out of the config. |
+| `GET /api/import/waiting` | Imported records that wait for a translation: `count`, `language` (of the space), `command` (what hands them out). |
 | `GET /api/agents`, `POST /api/agents/install`, `/uninstall` | Where capture is installed for Claude Code and Codex (`installed`, `any`, `hooks.found` of `expected`, `mcp`, `paragraph`); install and uninstall put in or take out exactly three things, told by their mark, the changed files copied to `state/agent-backups` first. |
 | `GET /api/quality` | The last measurements, read only: hook ms per event, recall, record audit (a snapshot, or the space's own `quality.json`). |
 
