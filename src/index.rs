@@ -406,6 +406,14 @@ impl Index {
             .collect()
     }
 
+    /// How many live records have a version written at or after `since_ms`,
+    /// whoever wrote it: a model, a turn's end, a person or an import.
+    pub fn written_since(&self, since_ms: u64) -> io::Result<usize> {
+        let current = self.current()?;
+        let new = |e: &&Entry| !e.meta.deleted && e.meta.hlc >= since_ms;
+        Ok(current.iter().filter(new).count())
+    }
+
     /// Every project key that has records, with how many index entries name
     /// it (an upper bound on its records).
     pub fn projects(&self) -> io::Result<Vec<(String, usize)>> {
@@ -588,6 +596,22 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_records_of_a_day_are_counted_in_the_store() {
+        let space = temp_space();
+        let gone = Version {
+            deleted: true,
+            ..record(3, 200, "forgotten")
+        };
+        let rewritten = [record(4, 50, "first"), record(4, 200, "second")];
+        let all = [record(1, 99, "old"), record(2, 100, "new"), gone];
+        log::append(&space, 1, &all).unwrap();
+        log::append(&space, 1, &rewritten).unwrap();
+        // No call log is there: what no model wrote counts too.
+        assert_eq!(Index::open(&space).unwrap().written_since(100).unwrap(), 2);
+        fs::remove_dir_all(&space).unwrap();
     }
 
     fn record(id: u128, hlc: u64, title: &str) -> Version {

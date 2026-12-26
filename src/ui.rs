@@ -561,6 +561,11 @@ impl Server {
         let now = time::now_secs();
         let health = drain::Health::of(&self.dir);
         let day = drain::calls_since(&self.dir, &time::iso_utc(now.saturating_sub(86_400)));
+        // A store that cannot be read is said under `store`.
+        let written = self
+            .index()
+            .and_then(|index| index.written_since(now.saturating_sub(86_400) * 1000))
+            .unwrap_or(0);
         let pending = drain::pending(&self.dir, PENDING_FILES);
         let oldest = pending
             .iter()
@@ -742,7 +747,7 @@ impl Server {
                     (
                         "last_24h",
                         obj(vec![
-                            ("records", Value::Num(day.records as f64)),
+                            ("records", n(written)),
                             ("calls", Value::Num(day.calls as f64)),
                             ("input_tokens", Value::Num(day.input_tokens as f64)),
                             ("cached_tokens", Value::Num(day.cached_tokens as f64)),

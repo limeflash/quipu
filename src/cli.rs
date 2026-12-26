@@ -588,8 +588,8 @@ pub fn status(args: &[String]) -> i32 {
 
     let day = crate::drain::calls_since(&dir, &time::iso_utc(now.saturating_sub(86_400)));
     println!(
-        "compression, last 24 h: {} record(s) from {} call(s), {} input tokens ({} from cache), {} failed round(s)",
-        day.records, day.calls, day.input_tokens, day.cached_tokens, day.failed
+        "models, last 24 h: {} call(s), {} input tokens ({} from cache), {} failed round(s)",
+        day.calls, day.input_tokens, day.cached_tokens, day.failed
     );
     if let Some(line) = day.unknown_openings() {
         println!("prompts: {line}");
@@ -643,6 +643,10 @@ pub fn status(args: &[String]) -> i32 {
                         .collect::<Vec<_>>()
                         .join(" ")
                 );
+            }
+            match index.written_since(now.saturating_sub(86_400) * 1000) {
+                Ok(n) => println!("records, last 24 h: {n} written or changed"),
+                Err(e) => println!("records, last 24 h: cannot be read — {e}"),
             }
             let (runs, tail) = index.shape();
             println!(

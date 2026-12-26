@@ -2620,7 +2620,6 @@ impl Health {
 #[derive(Default)]
 pub struct Calls {
     pub calls: u64,
-    pub records: u64,
     pub input_tokens: u64,
     pub cached_tokens: u64,
     pub output_tokens: u64,
@@ -2675,7 +2674,6 @@ pub fn calls_since(space_dir: &Path, since: &str) -> Calls {
         } else {
             // An answer kept from an earlier round was counted then.
             total.calls += u64::from(v.num_at("attempts") != Some(0));
-            total.records += num("records");
             total.input_tokens += num("in");
             total.cached_tokens += num("cached");
             total.output_tokens += num("out");
