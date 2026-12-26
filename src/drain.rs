@@ -1012,10 +1012,10 @@ impl Session<'_> {
             let query = Query {
                 text: &subject,
                 project: Some(project),
-                limit: MAX_RELATED,
+                limit: 4 * MAX_RELATED,
                 ..Query::default()
             };
-            index
+            let mut found: Vec<Version> = index
                 .ask(|index| index.search(&query))?
                 .into_iter()
                 .filter(|hit| hit.superseded_by.is_none())
@@ -1024,7 +1024,11 @@ impl Session<'_> {
                 // Without a model the exchanges of later sessions are there
                 // already.
                 .filter(|r| r.kind != EXCHANGE || !self.came_later(r, &[]))
-                .collect()
+                .collect();
+            // An exchange takes only the room that decisions leave.
+            found.sort_by_key(|r| r.kind == EXCHANGE);
+            found.truncate(MAX_RELATED);
+            found
         };
         // What is already known about the user, so that a changed rule
         // revises its record instead of standing beside it.
@@ -2872,6 +2876,38 @@ mod tests {
         let closed = crate::hook::closed(&space);
         assert_eq!(closed.len(), 1);
         assert_eq!(closed[0].session, "s1");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn exchanges_of_earlier_sessions_leave_room_for_a_decision() {
+        let space = temp_space();
+        let earlier = |id: u128, kind: &str, title: &str| Version {
+            id: id << 100,
+            hlc: id as u64,
+            machine: 7,
+            kind: kind.into(),
+            title: title.into(),
+            session: "s0".into(),
+            ..Version::default()
+        };
+        let mut records = vec![earlier(
+            1,
+            "decision",
+            "Make the start of the hook fast, the rest may wait",
+        )];
+        records.extend((2..20).map(|id| earlier(id, EXCHANGE, "make the hook fast")));
+        crate::log::append(&space, 7, &records).unwrap();
+        turn(&space, "s1", 1);
+        // Only a record that the model was shown can be replaced.
+        let reply = format!(
+            r#"{{"records":[{{"kind":"decision","title":"The hook goes first","what":"It starts at once.","sources":[1],"supersedes":"{}"}}]}}"#,
+            id_hex(1 << 100)
+        );
+        drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+        let replaced = Index::open(&space).unwrap().superseded().unwrap();
+        let all = titles(&space);
+        assert!(replaced.contains_key(&(1 << 100)), "{replaced:?} {all:?}");
         fs::remove_dir_all(&space).unwrap();
     }
 
