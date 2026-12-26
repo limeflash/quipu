@@ -51,6 +51,8 @@ Global: `~/.gemini/GEMINI.md`, `~/.gemini/config/GEMINI.md`, the same two places
 | the MCP server | `~/.gemini/config/mcp_config.json` | §2 |
 | the paragraph | `~/.gemini/config/GEMINI.md`, which Gemini CLI does not share | §3 |
 
+`quipu status` warns when that file is over the 24,000 bytes, as the paragraph is put at its end.
+
 - **Session start.** The memory block is given as a system message.
 - **Prompt.** `lastUserInput` at `PreInvocation`, once: again only when it changes or `invocationNum` is 0. The same words sent twice in a row may be kept once. In a helper's conversation it is marked as a program's.
 - **Tool calls.** Writes, edits and commands with their output; a call with an `error` is a failed one. A command that only exits with an error is kept with its output. Reads and searches, whose arguments are not documented, are kept as their arguments, and every path in them meets the fence. Helper and interaction tools are dropped.

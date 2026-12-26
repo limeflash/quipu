@@ -116,7 +116,7 @@ impl Roots {
         self.home.join(".config/opencode/AGENTS.md")
     }
     /// Antigravity's own folder, which Gemini CLI does not read.
-    fn antigravity(&self, file: &str) -> PathBuf {
+    pub(crate) fn antigravity(&self, file: &str) -> PathBuf {
         self.home.join(".gemini/config").join(file)
     }
     fn settings(&self) -> PathBuf {

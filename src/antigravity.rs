@@ -193,7 +193,14 @@ pub fn status_line(space_dir: &Path) -> Option<String> {
         use_cli: false,
         claude_dir: None,
     };
-    if !crate::agents::standing("antigravity", &roots).any() {
+    status_of(space_dir, &roots)
+}
+
+/// Antigravity cuts an instruction file that is longer.
+const INSTRUCTIONS_LIMIT: u64 = 24_000;
+
+fn status_of(space_dir: &Path, roots: &crate::agents::Roots) -> Option<String> {
+    if !crate::agents::standing("antigravity", roots).any() {
         return None;
     }
     let config = crate::space::read_config(space_dir).ok()?;
@@ -202,8 +209,17 @@ pub fn status_line(space_dir: &Path) -> Option<String> {
     } else {
         "; its memory tools serve nothing, because this space refuses repositories"
     };
+    let file = roots.antigravity("GEMINI.md");
+    let cut = match std::fs::metadata(&file) {
+        Ok(m) if m.len() > INSTRUCTIONS_LIMIT => format!(
+            "\n  {} is over {INSTRUCTIONS_LIMIT} bytes and Antigravity cuts it, so the memory's \
+             paragraph may not reach the agent: shorten the file",
+            file.display()
+        ),
+        _ => String::new(),
+    };
     Some(format!(
-        "antigravity: prompts and tool calls are captured, the agent's answers are not{tools}"
+        "antigravity: prompts and tool calls are captured, the agent's answers are not{tools}{cut}"
     ))
 }
 
@@ -277,6 +293,27 @@ mod tests {
         assert!(last_prompt(&dir, "c1").exists());
         prune(&dir, days(crate::drain::EVENT_RETENTION_DAYS + 1));
         assert!(!last_prompt(&dir, "c1").exists());
+    }
+
+    #[test]
+    fn status_warns_of_an_instructions_file_that_gets_cut() {
+        let dir = crate::newfile::scratch("antigravity-status");
+        crate::space::init_in(&dir, "s").unwrap();
+        let space = dir.join("s");
+        let roots = crate::agents::Roots {
+            home: dir.clone(),
+            use_cli: false,
+            claude_dir: None,
+        };
+        let backups = dir.join("backups");
+        let binary = Path::new("/Users/me/bin/quipu");
+        crate::agents::install("antigravity", &roots, binary, "personal", &backups).unwrap();
+        assert!(!status_of(&space, &roots).unwrap().contains("cuts it"));
+        let file = roots.antigravity("GEMINI.md");
+        let mine = "x\n".repeat(INSTRUCTIONS_LIMIT as usize / 2);
+        let ours = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, mine + &ours).unwrap();
+        assert!(status_of(&space, &roots).unwrap().contains("cuts it"));
     }
 
     #[test]
