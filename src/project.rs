@@ -471,14 +471,19 @@ pub fn path_refused(dir: &Path, deny: &[String]) -> bool {
     path_rule(dir, deny).is_some()
 }
 
-/// The pattern of `deny` that names a folder `dir` is inside. A pattern is a
+/// The pattern of `deny` that names a folder `dir` is inside, or the
+/// repository that `dir` is a worktree of. A pattern is a
 /// folder (`~/` for the home folder), and any of its parts may hold `*`:
 /// `C:\Users\me\code\acme*` refuses every folder starting so there.
 pub fn path_rule<'a>(dir: &Path, deny: &'a [String]) -> Option<&'a str> {
     if deny.is_empty() {
         return None;
     }
-    let here = path_parts(dir);
+    // A worktree is its repository, wherever it lies.
+    let elsewhere = repository(dir)
+        .filter(|(_, git, common)| git != common)
+        .map(|(_, _, common)| path_parts(&normalised(&common)));
+    let places: Vec<Vec<String>> = std::iter::once(path_parts(dir)).chain(elsewhere).collect();
     let hit = deny.iter().find(|pattern| {
         rule_paths(pattern).any(|written| {
             let want = if pattern.contains('*') {
@@ -487,8 +492,9 @@ pub fn path_rule<'a>(dir: &Path, deny: &'a [String]) -> Option<&'a str> {
                 path_parts(&written)
             };
             !want.is_empty()
-                && want.len() <= here.len()
-                && want.iter().zip(&here).all(|(w, h)| matches(w, h))
+                && places.iter().any(|here| {
+                    want.len() <= here.len() && want.iter().zip(here).all(|(w, h)| matches(w, h))
+                })
         })
     });
     hit.map(|pattern| pattern.trim())
@@ -660,6 +666,9 @@ mod tests {
             key_for(&worktree),
             Key::Remote("github.com/owner/repo".into())
         );
+        let folder = [repo.to_string_lossy().into_owned()];
+        assert!(path_refused(&worktree.join("src"), &folder));
+        assert!(!path_refused(&base.join("other"), &folder));
 
         // The branch: none on the default one, the worktree's own otherwise.
         fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();

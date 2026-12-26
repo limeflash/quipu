@@ -3,10 +3,11 @@
 
 use std::path::Path;
 
+use crate::allowed::Allowed;
 use crate::index::Index;
 use crate::json::Value;
 use crate::record::{Version, id_hex, parse_id};
-use crate::{cli, hook, project, space, time, trust};
+use crate::{cli, hook, space, time, trust};
 
 pub const DEFAULT_PAGE: usize = 50;
 pub const MAX_PAGE: usize = 200;
@@ -21,6 +22,7 @@ pub const MAX_PAGE: usize = 200;
 pub fn page(
     space_dir: &Path,
     index: &mut Index,
+    allowed: &Allowed,
     session: &str,
     cursor: Option<&str>,
     limit: Option<usize>,
@@ -40,11 +42,7 @@ pub fn page(
         records = index
             .ask(|index| index.by_session(session))
             .map_err(failed)?;
-        records.retain(|r| {
-            !r.deleted
-                && trust::held(r).is_none()
-                && !project::key_refused(&r.project, &config.deny_remotes)
-        });
+        records.retain(|r| !r.deleted && trust::held(r).is_none() && allowed.project(&r.project));
     }
     let total = records.len();
     records.retain(|r| after.is_none_or(|after| (r.hlc, r.id) > after));
@@ -107,13 +105,18 @@ pub fn run(args: &[String]) -> i32 {
         Ok(limit) => limit,
         Err(_) => return cli::fail("--limit takes a number"),
     };
+    let allowed = match Allowed::here(&dir) {
+        Ok(allowed) => allowed,
+        Err(why) => return cli::fail(&why),
+    };
     let mut index = match Index::open(&dir) {
         Ok(index) => index,
         Err(e) => return cli::fail(&format!("cannot read the log: {e}")),
     };
     // Housekeeping is best effort: the index is correct without it.
     let _ = index.maintain();
-    let page = match page(&dir, &mut index, session, args.get("cursor"), limit) {
+    let cursor = args.get("cursor");
+    let page = match page(&dir, &mut index, &allowed, session, cursor, limit) {
         Ok(page) => page,
         Err(e) => return cli::fail(&e),
     };
@@ -193,9 +196,13 @@ mod tests {
         dir
     }
 
+    fn allowed(dir: &Path) -> Allowed {
+        Allowed::read(dir, None).unwrap()
+    }
+
     fn ask(dir: &Path, session: &str, cursor: Option<&str>, limit: Option<usize>) -> Value {
         let mut index = Index::open(dir).unwrap();
-        page(dir, &mut index, session, cursor, limit).unwrap()
+        page(dir, &mut index, &allowed(dir), session, cursor, limit).unwrap()
     }
 
     fn titles(page: &Value) -> Vec<&str> {
@@ -216,7 +223,17 @@ mod tests {
         let text = json::to_string(&rest);
         assert!(text.contains(&id_hex(3)) && text.contains(&time::iso_local(3)));
         let mut index = Index::open(&dir).unwrap();
-        assert!(page(&dir, &mut index, "0000-full-id", Some("2"), None).is_err());
+        assert!(
+            page(
+                &dir,
+                &mut index,
+                &allowed(&dir),
+                "0000-full-id",
+                Some("2"),
+                None
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -46,6 +46,9 @@ pub const SUMMARY: &str = "summary";
 /// out can still be found by search. Not in [`KINDS`], never in the
 /// session-start block.
 pub const EXCHANGE: &str = "exchange";
+/// The kind of the mark an erased record leaves (docs/DESIGN.md §4.1,
+/// "Erasing"): a deletion without any text.
+pub const ERASED: &str = "erased";
 /// Origin of a record the drain wrote from captured events.
 pub const CAPTURED: &str = "captured";
 /// Origin of a record written by hand (`quipu add`). The drain never
@@ -128,6 +131,22 @@ impl Version {
 
     pub fn newer_than(&self, other: &Version) -> bool {
         (self.hlc, self.machine) > (other.hlc, other.machine)
+    }
+
+    /// The mark that takes the place of an erased record.
+    pub fn mark(id: u128, hlc: u64, machine: u64) -> Version {
+        Version {
+            id,
+            hlc,
+            machine,
+            kind: ERASED.into(),
+            deleted: true,
+            ..Version::default()
+        }
+    }
+
+    pub fn is_mark(&self) -> bool {
+        self.kind == ERASED && self.deleted
     }
 
     /// The text of the body fields, for previews and for the index.

@@ -3,7 +3,9 @@
 mod access;
 mod agent_eval;
 mod agents;
+mod allowed;
 mod answer;
+mod antigravity;
 mod arrival;
 mod attacks;
 mod bucket;
@@ -14,6 +16,7 @@ mod cli;
 mod context;
 mod coverage;
 mod drain;
+mod erase;
 mod eval;
 mod freeze;
 mod grounding;
@@ -66,7 +69,7 @@ const USAGE: &str = "\
 usage: quipu <command>
 
   init --space <name>              create a space
-  hook <claude|codex|opencode|vibe> --space <name>
+  hook <claude|codex|opencode|vibe|antigravity> --space <name>
                                    capture one hook payload from stdin
   remind claude|codex --space <name>  UserPromptSubmit hook: a hint to search the memory, only
                                    with `remind = on` in the space's config (an experiment)
@@ -83,6 +86,10 @@ usage: quipu <command>
                                    make an earlier version current again; nothing is removed
   forget --space <name> <id>       take a record out of every answer, on every machine;
                                    restore brings it back
+  erase --space <name> <id> [--keep <id>,<id>]
+                                   remove a record's text for good, with the exchanges, summaries
+                                   and stored events that hold it, here, in the shared store and
+                                   on the other machines; shows all of it and asks, at a terminal
   move --space <name> --project <host/owner/repo> <session|#record>...
                                    put records those sessions wrote with no project into it,
                                    and records named by id from whatever project they are in
@@ -97,7 +104,8 @@ usage: quipu <command>
   status --space <name>            what is waiting, what was written, which models are ready
   context --space <name>           SessionStart hook: print the memory block for a new session
   mcp --space <name>               MCP server (stdio) with the memory's read tools
-  install <agent> --space <name>   connect an agent (claude-code, codex, opencode, vibe):
+  install <agent> --space <name>   connect an agent (claude-code, codex, opencode, vibe,
+                                antigravity):
                                    hooks, the MCP server and a paragraph in its instructions
   uninstall <agent> --space <name> take exactly those out again
   agents --space <name>            which agents are connected
@@ -198,6 +206,7 @@ fn main() {
         Some("history") => cli::history(&args[1..]),
         Some("restore") => cli::restore(&args[1..]),
         Some("forget") => cli::forget(&args[1..]),
+        Some("erase") => erase::command(&args[1..]),
         Some("move") => cli::move_records(&args[1..]),
         Some("install") => cli::agent_change(&args[1..], true),
         Some("uninstall") => cli::agent_change(&args[1..], false),

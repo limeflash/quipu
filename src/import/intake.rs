@@ -107,6 +107,8 @@ impl Intake {
             permission::kept_ids(dir)
                 .map_err(|e| format!("cannot read the permissions that wait: {e}"))?,
         );
+        // What was erased here does not come back from another memory.
+        known.extend(log::erased(dir).map_err(|e| format!("cannot read the log: {e}"))?);
         let mut waiting = translate::load(dir).map_err(|e| e.to_string())?;
         // A run that ended between the log and this file left both.
         waiting.retain(|_, v| !known.contains(&v.id));

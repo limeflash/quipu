@@ -34,6 +34,7 @@ use crate::search::{self, Query};
 use crate::view::View;
 use crate::{chain, cli, drain, space, time};
 
+mod erase;
 mod keys;
 mod models;
 mod permissions;
@@ -79,7 +80,7 @@ const REOPEN_PATH: &str = "/api/sessions/reopen";
 /// Closed sessions sent to the page; the rest are counted.
 const CLOSED_SHOWN: usize = 500;
 /// The requests that are sent with POST.
-const POSTED: [&str; 31] = [
+const POSTED: [&str; 33] = [
     REOPEN_PATH,
     "/api/permissions/answer",
     "/api/telegram/connect",
@@ -89,6 +90,8 @@ const POSTED: [&str; 31] = [
     "/api/telegram/test",
     "/api/telegram/disconnect",
     "/api/records/forget",
+    "/api/records/erase-plan",
+    "/api/records/erase",
     "/api/records/move",
     "/api/records/restore",
     "/api/agents/install",
@@ -624,6 +627,9 @@ impl Server {
         if let Some(line) = day.unknown_openings() {
             problem(line, None);
         }
+        if let Some(line) = drain::Calls::lost_rules(&self.dir, now) {
+            problem(line, None);
+        }
         let unfinished = crate::hook::closed(&self.dir)
             .iter()
             .filter(|c| c.why == crate::hook::Why::Unfinished)
@@ -669,7 +675,8 @@ impl Server {
                             "{} part(s) of the log are damaged and were read only in part.",
                             index.damaged
                         ),
-                        Some("reindex"),
+                        // The index may hold the last good copy.
+                        None,
                     );
                 }
                 let (summary, exchange) = (search::kind_hash(SUMMARY), search::kind_hash(EXCHANGE));
@@ -1577,6 +1584,8 @@ impl Server {
             ["records", "forget"] => self.record_change(request, true),
             ["records", "restore"] => self.record_change(request, false),
             ["records", "move"] => self.record_move(request),
+            ["records", "erase-plan"] => self.record_erase(request, false),
+            ["records", "erase"] => self.record_erase(request, true),
             ["records", id] => self.record(id),
             ["records", id, "history"] => self.history(id),
             ["sessions"] => self.sessions(request),
@@ -2029,7 +2038,7 @@ mod tests {
         }
     }
 
-    fn record(id: u128, secs: u64, kind: &str, project: &str, title: &str) -> Version {
+    pub(super) fn record(id: u128, secs: u64, kind: &str, project: &str, title: &str) -> Version {
         Version {
             id,
             hlc: secs * 1000,
