@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use crate::allowed::Allowed;
 use crate::capture::Event;
 use crate::context::{TITLE_LIMIT, inert, inert_cut};
 use crate::index::Index;
@@ -108,7 +109,7 @@ fn answer(
     let mark = dir.join(format!("{who}+{:08x}", search::kind_hash(&key)));
     if mark.exists()
         || project::fenced(&at, &config.deny_remotes, &config.deny_paths)
-        || project::key_refused(&key, &config.deny_remotes)
+        || !Allowed::of(config, Some(&key)).project(&key)
         || !context::nameable(&key)
     {
         return None;

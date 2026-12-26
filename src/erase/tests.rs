@@ -93,6 +93,7 @@ fn filled(name: &str) -> PathBuf {
             "00000000000000000006-1-eeee.json",
             what.as_str(),
         ),
+        ("state/answers", "s1", what.as_str()),
         ("state/scratch", "request.json", what.as_str()),
         ("state/agent-backups", "CLAUDE.md", "Be brief."),
     ] {
@@ -184,7 +185,7 @@ fn the_plan_shows_all_that_goes_and_touches_nothing() {
     assert_eq!(ids(&found.records), [TARGET, TOLD]);
     assert_eq!(found.records[0].versions, 3);
     assert_eq!(found.events.len(), 3, "{:?}", found.events);
-    assert_eq!(found.files.len(), 1, "{:?}", found.files);
+    assert_eq!(found.files.len(), 2, "{:?}", found.files);
     assert_eq!(everything(&space), before);
 
     // One left out stays; one of another kind with the same words is shown.

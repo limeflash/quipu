@@ -39,6 +39,7 @@ in another language and how many batches of translation that makes, and for each
 
 - `enter`: records that would come in;
 - `wait`: records in another language, which wait for a translation (step 5);
+- `ask`: lets an agent act without asking (push, publish, delete and the like). It is not in force until your person says yes on the page of `quipu ui`; tell them how many there are;
 - `fenced`: left out by the space's rules, or because the map does not name the project (step 3);
 - `no text`: Recallium did not give their full content; their numbers are listed;
 - `other`: left out by the map, or with a date that cannot be read;

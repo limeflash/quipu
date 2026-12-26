@@ -7,15 +7,14 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+
+use crate::newfile::ChangeLock;
 
 pub const CONFIG_FILE: &str = "config";
 pub const SPOOL_DIR: &str = "spool";
 /// Held while the config is read, changed and written. A file of its own:
 /// the config itself is replaced by each write.
 const CONFIG_LOCK: &str = "config.lock";
-/// How long a writer waits for another one.
-const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// Overrides the root of all spaces.
 pub const HOME_ENV: &str = "QUIPU_HOME";
@@ -266,34 +265,10 @@ pub fn set_line(dir: &std::path::Path, key: &str, value: Option<&str>) -> io::Re
     crate::newfile::replace_private(&path, &text)
 }
 
-/// One change of a space's config at a time, between processes as well as
-/// threads. The system releases the lock of a process that ended, however it
-/// ended; one that holds it and does not finish is an error, not a hang.
-fn lock_config(dir: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(dir.join(CONFIG_LOCK))?;
-    let deadline = Instant::now() + LOCK_WAIT;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "another program is changing this space's settings",
-                ));
-            }
-            Err(fs::TryLockError::Error(e)) => return Err(e),
-        }
-    }
+/// One change of a space's config at a time.
+fn lock_config(dir: &Path) -> io::Result<ChangeLock> {
+    let busy = "another program is changing this space's settings";
+    ChangeLock::take(&dir.join(CONFIG_LOCK), busy)
 }
 
 /// Sets or removes the `sync` line.

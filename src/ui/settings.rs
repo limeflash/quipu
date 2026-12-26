@@ -386,11 +386,15 @@ impl Server {
             .iter()
             .map(|(id, name, file)| {
                 let st = crate::agents::standing(id, &self.agents);
+                let outdated = crate::outdated::of(id, &self.agents);
                 obj(vec![
                     ("id", s(id)),
                     ("name", s(name)),
                     ("file", s(file)),
-                    ("installed", Value::Bool(st.installed())),
+                    (
+                        "installed",
+                        Value::Bool(st.installed() && outdated.is_none()),
+                    ),
                     ("any", Value::Bool(st.any())),
                     (
                         "hooks",
@@ -398,10 +402,14 @@ impl Server {
                     ),
                     ("mcp", Value::Bool(st.mcp)),
                     ("paragraph", Value::Bool(st.paragraph)),
-                    // The command that replaces an outdated plugin.
+                    // What is behind in it, and the command that repairs it.
+                    (
+                        "outdated",
+                        outdated.as_ref().map_or(Value::Null, |o| s(&o.says())),
+                    ),
                     (
                         "repair",
-                        st.outdated
+                        outdated
                             .as_ref()
                             .map_or(Value::Null, |o| s(&o.repair(&self.space))),
                     ),
@@ -415,6 +423,7 @@ impl Server {
             .map(|account| {
                 let roots = crate::agents::Roots::claude_config(account.dir);
                 let st = crate::agents::standing("claude-code", &roots);
+                let outdated = crate::outdated::of("claude-code", &roots);
                 let spaces = crate::agents::claude_spaces(&roots);
                 let elsewhere = spaces.iter().find(|x| **x != self.space).cloned();
                 let space = spaces.into_iter().next();
@@ -424,7 +433,14 @@ impl Server {
                     ("email", s(&account.email)),
                     ("used", s(&crate::time::iso_utc(account.used))),
                     ("space", space.map_or(Value::Null, |x| s(&x))),
-                    ("installed", Value::Bool(st.installed())),
+                    (
+                        "outdated",
+                        outdated.as_ref().map_or(Value::Null, |o| s(&o.says())),
+                    ),
+                    (
+                        "installed",
+                        Value::Bool(st.installed() && outdated.is_none()),
+                    ),
                     ("any", Value::Bool(st.any())),
                     (
                         "hooks",
@@ -466,24 +482,22 @@ impl Server {
         }
         let account_roots = account.map(|a| crate::agents::Roots::claude_config(a.dir));
         let (agent, roots) = match &account_roots {
-            Some(roots) => {
-                // One account, one space: another space's install is changed
-                // only from that space's page.
-                if let Some(other) = crate::agents::claude_spaces(roots)
-                    .into_iter()
-                    .find(|x| *x != self.space)
-                {
-                    return Err(Problem(
-                        409,
-                        format!(
-                            "this account is installed for the space {other}; change it from that space's page"
-                        ),
-                    ));
-                }
-                ("claude-code", roots)
-            }
+            Some(roots) => ("claude-code", roots),
             None => (agent, &self.agents),
         };
+        // An agent works for one space: writing this one's install would end
+        // the capture into the other without a word.
+        if let Some(other) = crate::agents::spaces(agent, roots)
+            .into_iter()
+            .find(|x| *x != self.space)
+        {
+            return Err(Problem(
+                409,
+                format!(
+                    "this agent is installed for the space {other}; change it from that space's page"
+                ),
+            ));
+        }
         let done = if put_in {
             let binary = std::env::current_exe().map_err(|e| bad(e.to_string()))?;
             crate::agents::install(agent, roots, &binary, &self.space, &backups)
@@ -816,6 +830,29 @@ mod tests {
             403,
             "no token"
         );
+    }
+
+    #[test]
+    fn an_agent_installed_for_another_space_is_not_changed() {
+        let server = server("ui-agents-other", "personal");
+        let binary = std::env::current_exe().unwrap();
+        let backups = server.dir.join("backups");
+        for (agent, ..) in crate::agents::AGENTS {
+            let roots = &server.agents;
+            let named = |space: &str| crate::agents::spaces(agent, roots) == [space];
+            crate::agents::install(agent, roots, &binary, "work", &backups).unwrap();
+            for change in ["install", "uninstall"] {
+                let path = format!("/api/agents/{change}");
+                let (status, answer) = post(&server, &path, &format!(",\"agent\":\"{agent}\""));
+                assert_eq!(status, 409, "{agent} {change}");
+                assert!(json::to_string(&answer).contains("the space work"));
+                assert!(named("work"), "{agent} {change}");
+            }
+            crate::agents::uninstall(agent, roots, &backups).unwrap();
+            let install = format!(",\"agent\":\"{agent}\"");
+            assert_eq!(post(&server, "/api/agents/install", &install).0, 200);
+            assert!(named("personal"), "{agent}");
+        }
     }
 
     #[test]

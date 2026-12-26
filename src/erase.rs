@@ -32,7 +32,8 @@ pub const STORE_FILE: &str = "state/erase/store";
 const PERMISSIONS_DIR: &str = "state/permissions";
 /// Where Quipu keeps or leaves other files, each of which may repeat a
 /// session's or a person's text and can go whole.
-const OTHER_DIRS: [&str; 7] = [
+const OTHER_DIRS: [&str; 8] = [
+    crate::kept_answer::DIR,
     PERMISSIONS_DIR,
     "state/antigravity",
     "arrival",

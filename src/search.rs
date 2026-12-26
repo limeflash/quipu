@@ -71,6 +71,8 @@ pub struct Query<'a> {
     /// Only this project key; `None` searches every project.
     pub project: Option<&'a str>,
     pub kind: Option<&'a str>,
+    /// Records that are not looked for: they take no place and raise no bar.
+    pub without: Option<&'a HashSet<u128>>,
     pub strict: bool,
     pub limit: usize,
     /// For the recency boost; 0 disables it.
@@ -453,6 +455,7 @@ impl Searcher<'_> {
                 .project
                 .is_none_or(|p| m.project == p || m.project == self.user)
             && self.kind.is_none_or(|k| m.kind == k)
+            && self.query.without.is_none_or(|ids| !ids.contains(&m.id))
     }
 
     /// Where the current version of record `id` is, if it is live and
@@ -646,12 +649,9 @@ fn newest(parts: &[&dyn Part], id: u128) -> io::Result<Option<(usize, u32)>> {
 /// When a version was written, by which machine, and of which record.
 type Written = (u64, u64, u128);
 
-/// Records that a live record has replaced: old id → the id that replaced it,
-/// the one written last when there are several. Only the current version of a
-/// record says what it replaced. Links that form a circle, as versions up to
-/// 0.3.1 wrote them when a project went back to an earlier choice, leave the
-/// record standing that was written last.
-pub fn superseded(parts: &[&dyn Part]) -> io::Result<HashMap<u128, u128>> {
+/// What each record is replaced by, as the current version of each live
+/// record says it.
+fn links(parts: &[&dyn Part]) -> io::Result<HashMap<u128, Vec<Written>>> {
     let mut links: HashMap<u128, Vec<Written>> = HashMap::new();
     for (at, part) in parts.iter().enumerate() {
         for (old, new) in part.supers()? {
@@ -664,6 +664,32 @@ pub fn superseded(parts: &[&dyn Part]) -> io::Result<HashMap<u128, u128>> {
             }
         }
     }
+    Ok(links)
+}
+
+/// Every record that stands in the place of `id`: what replaced it, what
+/// replaced that, and so on.
+pub fn successors(parts: &[&dyn Part], id: u128) -> io::Result<Vec<u128>> {
+    let links = links(parts)?;
+    let (mut found, mut next) = (Vec::new(), vec![id]);
+    while let Some(old) = next.pop() {
+        for (.., new) in links.get(&old).into_iter().flatten() {
+            if *new != id && !found.contains(new) {
+                found.push(*new);
+                next.push(*new);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Records that a live record has replaced: old id → the id that replaced it,
+/// the one written last when there are several. Only the current version of a
+/// record says what it replaced. Links that form a circle, as versions up to
+/// 0.3.1 wrote them when a project went back to an earlier choice, leave the
+/// record standing that was written last.
+pub fn superseded(parts: &[&dyn Part]) -> io::Result<HashMap<u128, u128>> {
+    let links = links(parts)?;
     let mut replaced = HashMap::new();
     for (&id, by) in &links {
         let mut by = by.clone();

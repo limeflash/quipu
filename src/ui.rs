@@ -566,6 +566,11 @@ impl Server {
         let now = time::now_secs();
         let health = drain::Health::of(&self.dir);
         let day = drain::calls_since(&self.dir, &time::iso_utc(now.saturating_sub(86_400)));
+        // A store that cannot be read is said under `store`.
+        let written = self
+            .index()
+            .and_then(|index| index.written_since(now.saturating_sub(86_400) * 1000))
+            .unwrap_or(0);
         let pending = drain::pending(&self.dir, PENDING_FILES);
         let oldest = pending
             .iter()
@@ -624,6 +629,9 @@ impl Server {
         if let Some(line) = day.unknown_openings() {
             problem(line, None);
         }
+        if let Some(line) = drain::Calls::lost_rules(&self.dir, now) {
+            problem(line, None);
+        }
         let unfinished = crate::hook::closed(&self.dir)
             .iter()
             .filter(|c| c.why == crate::hook::Why::Unfinished)
@@ -669,7 +677,8 @@ impl Server {
                             "{} part(s) of the log are damaged and were read only in part.",
                             index.damaged
                         ),
-                        Some("reindex"),
+                        // The index may hold the last good copy.
+                        None,
                     );
                 }
                 let (summary, exchange) = (search::kind_hash(SUMMARY), search::kind_hash(EXCHANGE));
@@ -747,7 +756,7 @@ impl Server {
                     (
                         "last_24h",
                         obj(vec![
-                            ("records", Value::Num(day.records as f64)),
+                            ("records", n(written)),
                             ("calls", Value::Num(day.calls as f64)),
                             ("input_tokens", Value::Num(day.input_tokens as f64)),
                             ("cached_tokens", Value::Num(day.cached_tokens as f64)),
@@ -1198,6 +1207,7 @@ impl Server {
         }
         let project = request.param("project").map(str::to_lowercase);
         let query = Query {
+            without: None,
             text,
             project: project.as_deref(),
             kind: request.param("kind").filter(|k| !k.is_empty()),

@@ -184,13 +184,10 @@ fn lately(index: &Index, config: &space::Config) -> std::io::Result<Vec<(String,
     if !config.deny_paths.is_empty() {
         return Ok(out);
     }
+    let allowed = crate::allowed::Allowed::of(config, None);
     for (newest, count) in index.latest_by_project()? {
         let key = index.read(&newest)?.project;
-        if key.is_empty()
-            || key == USER_SCOPE
-            || !nameable(&key)
-            || project::key_refused(&key, &config.deny_remotes)
-        {
+        if key.is_empty() || key == USER_SCOPE || !nameable(&key) || !allowed.project(&key) {
             continue;
         }
         out.push((key, count));
