@@ -832,6 +832,18 @@ pub fn forget(args: &[String]) -> i32 {
     }
 }
 
+/// The project a person names: a git address, or the key as Quipu writes it
+/// (`host/owner/repo`). That of a repository without a remote ends with its
+/// folder, on Windows `c:/…`, and is no address.
+fn project_key(text: &str) -> Option<String> {
+    let bare = text.trim().trim_matches('/');
+    let is_key = |text: &str| text.split('/').filter(|p| !p.is_empty()).count() >= 3;
+    let local = bare.starts_with(crate::project::LOCAL);
+    let address = || crate::project::normalize_remote(text).filter(|_| !local);
+    address()
+        .or_else(|| (is_key(bare) && (local || !bare.contains(':'))).then(|| bare.to_lowercase()))
+}
+
 /// `quipu move --space <name> --project <key> <session|#record>...`: puts the
 /// records those sessions wrote without a project, and the records named by
 /// id wherever they are, into `key`.
@@ -843,15 +855,7 @@ pub fn move_records(args: &[String]) -> i32 {
         Ok(dir) => dir,
         Err(code) => return code,
     };
-    // A git address, or the key as Quipu writes it (`host/owner/repo`).
-    let key = |text: &str| {
-        crate::project::normalize_remote(text).or_else(|| {
-            let text = text.trim().trim_matches('/');
-            (text.split('/').filter(|p| !p.is_empty()).count() >= 3 && !text.contains(':'))
-                .then(|| text.to_lowercase())
-        })
-    };
-    let Some(project) = args.get("project").and_then(key) else {
+    let Some(project) = args.get("project").and_then(project_key) else {
         return fail("--project takes a repository address, as host/owner/repo");
     };
     if args.rest.is_empty() {
@@ -1208,6 +1212,23 @@ fn join_pairing(dir: &std::path::Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_project_is_named_by_its_address_or_its_key() {
+        for (text, key) in [
+            ("git@github.com:Acme/App.git", Some("github.com/acme/app")),
+            ("github.com/Acme/App", Some("github.com/acme/app")),
+            (
+                "local/00ab/C:/Users/me/App",
+                Some("local/00ab/c:/users/me/app"),
+            ),
+            ("local/00ab/users/me/app/", Some("local/00ab/users/me/app")),
+            ("c:/users/me/app", None),
+            ("app", None),
+        ] {
+            assert_eq!(super::project_key(text).as_deref(), key, "{text}");
+        }
+    }
+
     #[test]
     fn a_switch_never_takes_the_next_flag_as_its_value() {
         let words: Vec<String> = ["x.json", "--force", "--map", "m.txt", "--dry-run"]
