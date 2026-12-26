@@ -640,6 +640,11 @@ pub fn status(args: &[String]) -> i32 {
     } else if chain.is_empty() {
         println!("models: none configured — capturing, not compressing");
     }
+    if health.writer == crate::writer::Writer::Labels
+        && let Some(line) = crate::keywords::status_line(&dir)
+    {
+        println!("{line}");
+    }
     for line in chain.status(now) {
         println!("models: {line}");
     }

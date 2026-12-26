@@ -216,8 +216,10 @@ fn follow(old: Version, hlc: u64, machine: u64) -> Version {
 
 /// Asks for the search words of those of `ids` that have none, and writes
 /// each as the next version of its record. The exchanges are on disk by then
-/// and stay whole without the words. After an error that is not the reply's
-/// the rest is not asked for. Returns the project of each call,
+/// and stay whole without the words. A few that failed at an earlier turn's
+/// end go along. After an error that is not the reply's the rest is not asked
+/// for; what failed or was not reached is asked for at a later turn's end.
+/// Returns the project of each call,
 /// what it cost, and why it gave nothing.
 pub fn label(
     opts: &Options,
@@ -226,11 +228,19 @@ pub fn label(
 ) -> io::Result<Vec<(String, Call, Option<String>)>> {
     let mut outcomes = Vec::new();
     let mut index = Index::open(opts.space_dir)?;
-    for id in ids {
-        let Some(old) = index.ask(|index| index.by_prefix(&id_hex(*id)))? else {
+    let mut later = keywords::waiting(opts.space_dir);
+    later.retain(|(id, _)| !ids.contains(id));
+    let again: Vec<_> = later.drain(..later.len().min(keywords::AGAIN)).collect();
+    let mut stopped = false;
+    for (id, tries) in ids.iter().map(|id| (*id, 0)).chain(again) {
+        let Some(old) = index.ask(|index| index.by_prefix(&id_hex(id)))? else {
             continue;
         };
         if old.deleted || !old.keywords.is_empty() {
+            continue;
+        }
+        if stopped {
+            later.push((id, tries));
             continue;
         }
         match keywords::ask(chain, &old, opts.now) {
@@ -246,12 +256,12 @@ pub fn label(
             Err(no) => {
                 let unusable = no.got == Got::Unusable;
                 outcomes.push((old.project, Call::default(), Some(no.why)));
-                if !unusable {
-                    break;
-                }
+                later.push((id, tries + u32::from(unusable)));
+                stopped = !unusable;
             }
         }
     }
+    keywords::keep_waiting(opts.space_dir, &later)?;
     Ok(outcomes)
 }
 
@@ -482,6 +492,39 @@ mod tests {
             with("make the hook fast", "hook"),
         ];
         assert_eq!(found, wanted);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn search_words_that_failed_are_asked_for_again_and_not_for_ever() {
+        use crate::chain::Class;
+        let dir = space_with("labels");
+        let mut n = 0;
+        let mut turn = |asked: &str, script: Vec<Result<&'static str, Class>>| {
+            put(&dir, n + 1, prompt(asked));
+            put(&dir, n + 2, end("Done."));
+            n += 2;
+            let model = crate::chain::tests::Scripted::new("fake:1", script);
+            let chain = Chain::new(vec![Box::new(model)], &dir);
+            let health = Health::of(&dir);
+            let opts = health.options(&dir, false, NOW + n as u64 * 600).unwrap();
+            run_locked(&opts, &chain).unwrap().unwrap();
+            let without = |r: &Version| r.keywords.is_empty();
+            let left = records(&dir).into_iter().filter(without).count();
+            (left, keywords::waiting(&dir).len())
+        };
+        const WORDS: Result<&str, Class> = Ok(r#"{"keywords": ["hook"]}"#);
+        const NONE: Result<&str, Class> = Ok("no");
+        assert_eq!(
+            turn("the first question", vec![Err(Class::Transient)]),
+            (1, 1)
+        );
+        assert_eq!(turn("the second question", vec![WORDS, WORDS]), (0, 0));
+        // A model that answers and gives no word: three times, each with its
+        // one repair, and the exchange stays as it is.
+        assert_eq!(turn("the third question", vec![NONE, NONE]), (1, 1));
+        assert_eq!(turn("the fourth question", vec![WORDS, NONE, NONE]), (1, 1));
+        assert_eq!(turn("the fifth question", vec![WORDS, NONE, NONE]), (1, 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
