@@ -24,6 +24,8 @@
 
 <h3 align="center"><a href="https://github.com/limeflash/quipu/releases"><ins>Скачать Quipu</ins></a> &nbsp;·&nbsp; <a href="#установка"><ins>Установка</ins></a> &nbsp;·&nbsp; <a href="#возможности"><ins>Обзор →</ins></a></h3>
 
+https://github.com/user-attachments/assets/7c5d43ec-5258-44c4-8039-e7938fc8e41d
+
 <p align="center">
   <picture>
     <img src="docs/screenshots/overview.webp" width="960" alt="Страница «Обзор» локального веб-интерфейса Quipu: два разрешения, которые ждут ответа, записи по проектам в виде карты точек и то, как часто агенты пользовались памятью за неделю">
