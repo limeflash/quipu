@@ -255,7 +255,7 @@ Copy-Item -Recurse -Force ui\dist "$env:USERPROFILE\.local\bin\ui"
 
 Put `~/.local/bin` (`%USERPROFILE%\.local\bin`) on `PATH`. The page's files live in `ui/` beside the binary.
 
-**Linux:** the same as macOS without the `codesign` part. Sync needs OpenSSL's library (`libcrypto.so.3` or `libcrypto.so.1.1`), which most systems have, and sync through a bucket needs a full `curl` 7.75 or newer; everything else works without them.
+**Linux:** the same as macOS without the `codesign` part. Sync needs OpenSSL's library (`libcrypto.so.3` or `libcrypto.so.1.1`), which most systems have, and sync through a bucket needs a full `curl` 7.75 or newer; everything else works without them. On Alpine and other systems with musl it is untested, and sync may not work.
 
 </details>
 
@@ -265,7 +265,7 @@ Put `~/.local/bin` (`%USERPROFILE%\.local\bin`) on `PATH`. The page's files live
 quipu ui --space personal
 ```
 
-The page opens in the browser. Under Settings, press **Install** for each agent you use, and set the model and its key there too. From a terminal, `quipu install <agent> --space personal` does the same (`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), and `quipu agents --space personal` shows what is connected.
+The page opens in the browser. If it does not (a browser installed as a snap, like Ubuntu's Firefox, may not read the file it is opened with), open the address that the command prints. Under Settings, press **Install** for each agent you use, and set the model and its key there too. From a terminal, `quipu install <agent> --space personal` does the same (`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), and `quipu agents --space personal` shows what is connected.
 
 | Agent | What Install connects |
 |---|---|

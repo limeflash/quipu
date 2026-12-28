@@ -169,7 +169,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
         Ok(dir) => dir,
         Err(code) => return code,
     };
-    let exe = std::env::current_exe().unwrap_or_default();
+    let exe = crate::drain::own_program().unwrap_or_default();
     let started = stamp(&exe);
     if std::fs::create_dir_all(folder(&dir)).is_err() {
         return 1;

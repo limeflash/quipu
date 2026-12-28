@@ -89,10 +89,28 @@ fn start_own(args: &[&str]) {
     }
 }
 
+/// Where this program is installed. An update removes the file and puts a new
+/// one in its place; for a process that still runs the old one Linux then
+/// gives the path with " (deleted)" after it. That is no file, and must not be
+/// started or written into an agent's settings.
+pub fn own_program() -> std::io::Result<std::path::PathBuf> {
+    std::env::current_exe().map(installed_at)
+}
+
+fn installed_at(exe: std::path::PathBuf) -> std::path::PathBuf {
+    let before = exe
+        .to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"));
+    match before {
+        Some(path) if cfg!(target_os = "linux") && !exe.exists() => path.into(),
+        _ => exe,
+    }
+}
+
 /// This program with `args`, set to run on after the caller has ended, with
 /// no input, output or console of the caller's.
 pub fn own_command(args: &[&str]) -> Option<std::process::Command> {
-    let mut command = std::process::Command::new(std::env::current_exe().ok()?);
+    let mut command = std::process::Command::new(own_program().ok()?);
     command
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -188,6 +206,24 @@ mod tests {
             .unwrap();
         assert_eq!(report.records, 3);
         assert!(Lock::take(&lock).unwrap().is_some(), "the lock is released");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_process_older_than_an_update_names_the_new_program() {
+        let space = temp_space();
+        let program = space.join("quipu");
+        let gone = space.join("quipu (deleted)");
+        let named = if cfg!(target_os = "linux") {
+            program.clone()
+        } else {
+            gone.clone()
+        };
+        assert_eq!(installed_at(gone.clone()), named);
+        assert_eq!(installed_at(program.clone()), program);
+        // A file that really has this name keeps it.
+        fs::write(&gone, "x").unwrap();
+        assert_eq!(installed_at(gone.clone()), gone);
         fs::remove_dir_all(&space).unwrap();
     }
 

@@ -2146,12 +2146,11 @@ fn foot_line(st: State) -> String {
 fn folder_card(st: State) -> impl IntoView {
     // The server takes a full path only, so the field shows the shape of
     // one on this system instead of the design's `~/Sync/quipu`.
-    let windows = window()
-        .navigator()
-        .user_agent()
-        .is_ok_and(|agent| agent.contains("Windows"));
-    let placeholder = if windows {
+    let agent = window().navigator().user_agent().unwrap_or_default();
+    let placeholder = if agent.contains("Windows") {
         "C:\\Users\\you\\Sync\\quipu"
+    } else if agent.contains("Linux") {
+        "/home/you/Sync/quipu"
     } else {
         "/Users/you/Sync/quipu"
     };

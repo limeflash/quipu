@@ -18,10 +18,12 @@ case "$(uname -s)" in
       aarch64 | arm64) asset="quipu-linux-arm64.tar.gz" ;;
       *) echo "Quipu has no Linux build for $(uname -m); build it from source (see README)." >&2; exit 1 ;;
     esac
-    # The program is linked against glibc: a system with musl (Alpine) cannot
-    # start it.
-    if ! getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
-      echo "The Linux build needs glibc 2.28 or newer; on this system build Quipu from source (see README)." >&2
+    # The program is linked against glibc 2.28: an older system or one with musl
+    # (Alpine) cannot start it, nor can a 32-bit system on a 64-bit kernel.
+    glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null | cut -d' ' -f2)" || glibc=""
+    oldest="$(printf '%s\n' 2.28 "$glibc" | sort -V | head -n 1)"
+    if [ "$oldest" != 2.28 ] || [ "$(getconf LONG_BIT)" != 64 ]; then
+      echo "The Linux build needs a 64-bit system with glibc 2.28 or newer; on this one build Quipu from source (see README)." >&2
       exit 1
     fi
     ;;
@@ -55,13 +57,22 @@ echo "SHA-256 matches: $actual"
 
 tar -xzf "$tmp/$asset" -C "$tmp"
 mkdir -p "$bin_dir"
-# A running copy must be removed, not overwritten: macOS kills a binary whose
-# file changed under it.
-rm -f "$bin_dir/quipu"
-cp "$tmp/quipu/quipu" "$bin_dir/quipu"
+# Tried under another name first, so that a program that does not start here
+# leaves the installed one as it was.
+new="$bin_dir/quipu.new"
+rm -f "$new"
+cp "$tmp/quipu/quipu" "$new"
 if [ "$(uname -s)" = Darwin ]; then
-  codesign --force --sign - "$bin_dir/quipu" 2>/dev/null || true
+  codesign --force --sign - "$new" 2>/dev/null || true
 fi
+if ! "$new" --version >/dev/null; then
+  rm -f "$new"
+  echo "The downloaded program does not start on this system; nothing was installed." >&2
+  exit 1
+fi
+# A running copy must be replaced, not overwritten: macOS kills a binary whose
+# file changed under it.
+mv -f "$new" "$bin_dir/quipu"
 rm -rf "$bin_dir/ui"
 cp -R "$tmp/quipu/ui" "$bin_dir/ui"
 echo "Installed $bin_dir/quipu"
