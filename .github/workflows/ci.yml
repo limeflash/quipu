@@ -14,9 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS and Windows are both first-class: a test that passes on one
-        # only is a bug.
-        os: [macos-latest, windows-latest]
+        # All three are first-class: a test that passes on only some of them
+        # is a bug.
+        os: [macos-latest, windows-latest, ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +33,20 @@ jobs:
           if cargo tree --prefix none --edges normal,build,dev | tail -n +2 | grep -q .; then
             echo "Cargo.toml must have no dependencies (see DEPENDENCIES.md)"; exit 1
           fi
+
+  # The program of a Linux release, built as release.yml builds it and tried
+  # on the oldest system it is meant for (glibc 2.28, OpenSSL 1.1).
+  linux-package:
+    name: linux package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: sh scripts/build-linux.sh --test
 
   ui:
     name: page

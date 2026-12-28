@@ -1,6 +1,6 @@
 name: Release
 
-# A tag `v*` builds the program for macOS and Windows, packs each with the
+# A tag `v*` builds the program for macOS, Windows and Linux, packs each with the
 # page, publishes them with their SHA-256 sums and a signed record of how
 # they were built, and has VirusTotal scan every file.
 on:
@@ -33,6 +33,10 @@ jobs:
             name: macos-universal
           - os: windows-latest
             name: windows-x64
+          - os: ubuntu-24.04
+            name: linux-x64
+          - os: ubuntu-24.04-arm
+            name: linux-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +61,11 @@ jobs:
         run: |
           cargo build --release
           cp target/release/quipu.exe stage/quipu/
+      - name: Build (Linux, against an old glibc)
+        if: runner.os == 'Linux'
+        run: |
+          sh scripts/build-linux.sh
+          cp target/linux/release/quipu stage/quipu/
       - name: Pack
         shell: bash
         run: |

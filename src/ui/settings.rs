@@ -502,7 +502,7 @@ impl Server {
             ));
         }
         let done = if put_in {
-            let binary = std::env::current_exe().map_err(|e| bad(e.to_string()))?;
+            let binary = crate::drain::own_program().map_err(|e| bad(e.to_string()))?;
             crate::agents::install(agent, roots, &binary, &self.space, &backups)
         } else {
             crate::agents::uninstall(agent, roots, &backups)

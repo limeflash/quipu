@@ -4,7 +4,7 @@ Short and honest. Nothing here is a promise or a date; the order can change with
 
 ## Done
 
-- **Capture** for Claude Code, Codex, OpenCode and Mistral Vibe, with secrets redacted before disk and a hook that takes a few milliseconds on macOS and Windows.
+- **Capture** for Claude Code, Codex, OpenCode and Mistral Vibe, with secrets redacted before disk and a hook that takes a few milliseconds on macOS and Windows (not measured on Linux yet).
 - **Records written by a model**: a background drain, a model chain with fallback, validation, merging into existing records instead of duplicating them.
 - **Storage and search on `std`**: an append-only log, an index, lexical search with a fallback ladder.
 - **Recall**: the session-start block and an MCP server with five read tools.
@@ -15,7 +15,7 @@ Short and honest. Nothing here is a promise or a date; the order can change with
 - **Import** from an engram export.
 - **The eval harness**: hook and search latency, redaction, record quality, recall, cost.
 - Running daily on macOS and Windows in place of the memory it replaced.
-- **Prebuilt releases** for macOS and Windows, built by CI from a tag, and CI on both operating systems for every change.
+- **Prebuilt releases** for macOS, Windows and Linux (x86-64 and ARM), built by CI from a tag, and CI on all three systems for every change.
 
 ## Next
 
@@ -26,7 +26,6 @@ Short and honest. Nothing here is a promise or a date; the order can change with
 
 ## Later, or only if a measurement asks for it
 
-- **Linux.** Not started. It needs an answer for encryption and key storage that keeps both rules: no crates, and no cryptography written here.
 - **Background consolidation** of records and richer project cards.
 - **Log compaction** and rotation of the files that only grow today.
 

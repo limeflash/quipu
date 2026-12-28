@@ -1,7 +1,7 @@
 //! Authenticated encryption for what leaves the machine (docs/DESIGN.md
 //! §7.2): AES-256-GCM, done by the operating system. Nothing here is
-//! cryptography; it is the calls into CommonCrypto on macOS and into BCrypt
-//! on Windows, and the checks around them.
+//! cryptography; it is the calls into CommonCrypto on macOS, OpenSSL on Linux,
+//! and BCrypt on Windows, and the checks around them.
 //!
 //! - A sealed text is the ciphertext followed by the 16-byte tag.
 //! - Before the first use in a process the library is given a published
@@ -11,6 +11,7 @@
 //!   declared in no public header (§7.2, variant A). They are looked up by
 //!   name at run time, so a system without them gives [`Error::Unavailable`]
 //!   and not a program that fails to start.
+//! - On Linux libcrypto is loaded at run time so it may be absent at startup.
 //! - On any other system there is no encryption, and so no sync.
 
 use std::fmt;
@@ -520,7 +521,273 @@ mod os {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+mod os {
+    use super::{Error, KEY_LEN, NONCE_LEN, TAG_LEN};
+    use std::ffi::{c_char, c_int, c_void};
+    use std::io::Read;
+    use std::ptr;
+    use std::sync::OnceLock;
+
+    type Init = unsafe extern "C" fn(
+        *mut c_void,
+        *const c_void,
+        *mut c_void,
+        *const u8,
+        *const u8,
+    ) -> c_int;
+    type Update = unsafe extern "C" fn(*mut c_void, *mut u8, *mut c_int, *const u8, c_int) -> c_int;
+    type Final = unsafe extern "C" fn(*mut c_void, *mut u8, *mut c_int) -> c_int;
+
+    // SAFETY: These declarations match the dynamic loader's public C interface.
+    #[link(name = "dl")]
+    unsafe extern "C" {
+        fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    struct Functions {
+        new: unsafe extern "C" fn() -> *mut c_void,
+        free: unsafe extern "C" fn(*mut c_void),
+        cipher: unsafe extern "C" fn() -> *const c_void,
+        encrypt_init: Init,
+        encrypt_update: Update,
+        encrypt_final: Final,
+        decrypt_init: Init,
+        decrypt_update: Update,
+        decrypt_final: Final,
+        ctrl: unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut c_void) -> c_int,
+    }
+
+    fn functions() -> Result<&'static Functions, Error> {
+        static FOUND: OnceLock<Option<Functions>> = OnceLock::new();
+        FOUND
+            .get_or_init(|| {
+                // SAFETY: The names are terminated and the library stays loaded for the process lifetime.
+                let handle = unsafe {
+                    let mut handle = dlopen(c"libcrypto.so.3".as_ptr(), 2);
+                    if handle.is_null() {
+                        handle = dlopen(c"libcrypto.so.1.1".as_ptr(), 2);
+                    }
+                    handle
+                };
+                if handle.is_null() {
+                    return None;
+                }
+                macro_rules! symbol {
+                ($name:literal, $ty:ty) => {{
+                    // SAFETY: The handle is live and each name identifies the stated OpenSSL function.
+                    let address = unsafe { dlsym(handle, concat!($name, "\0").as_ptr().cast()) };
+                    if address.is_null() {
+                        return None;
+                    }
+                    // SAFETY: POSIX permits converting a dlsym result to its matching function pointer.
+                    unsafe { std::mem::transmute::<*mut c_void, $ty>(address) }
+                }};
+            }
+                Some(Functions {
+                    new: symbol!("EVP_CIPHER_CTX_new", unsafe extern "C" fn() -> *mut c_void),
+                    free: symbol!("EVP_CIPHER_CTX_free", unsafe extern "C" fn(*mut c_void)),
+                    cipher: symbol!("EVP_aes_256_gcm", unsafe extern "C" fn() -> *const c_void),
+                    encrypt_init: symbol!("EVP_EncryptInit_ex", Init),
+                    encrypt_update: symbol!("EVP_EncryptUpdate", Update),
+                    encrypt_final: symbol!("EVP_EncryptFinal_ex", Final),
+                    decrypt_init: symbol!("EVP_DecryptInit_ex", Init),
+                    decrypt_update: symbol!("EVP_DecryptUpdate", Update),
+                    decrypt_final: symbol!("EVP_DecryptFinal_ex", Final),
+                    ctrl: symbol!(
+                        "EVP_CIPHER_CTX_ctrl",
+                        unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut c_void) -> c_int
+                    ),
+                })
+            })
+            .as_ref()
+            .ok_or(Error::Unavailable)
+    }
+
+    struct Context {
+        ptr: *mut c_void,
+        functions: &'static Functions,
+    }
+
+    impl Drop for Context {
+        fn drop(&mut self) {
+            // SAFETY: The context was created by this library and is freed exactly once.
+            unsafe { (self.functions.free)(self.ptr) }
+        }
+    }
+
+    fn check(status: c_int) -> Result<(), Error> {
+        if status == 1 {
+            Ok(())
+        } else {
+            Err(Error::Library(status.into()))
+        }
+    }
+
+    fn context(
+        key: &[u8; KEY_LEN],
+        nonce: &[u8; NONCE_LEN],
+        encrypt: bool,
+    ) -> Result<Context, Error> {
+        let functions = functions()?;
+        // SAFETY: The loaded constructor takes no arguments.
+        let ptr = unsafe { (functions.new)() };
+        if ptr.is_null() {
+            return Err(Error::Library(-1));
+        }
+        let context = Context { ptr, functions };
+        let init = if encrypt {
+            functions.encrypt_init
+        } else {
+            functions.decrypt_init
+        };
+        // SAFETY: The context is live; the cipher is supplied by the same library.
+        check(unsafe {
+            init(
+                ptr,
+                (functions.cipher)(),
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+            )
+        })?;
+        // SAFETY: The context is initialized and the IV length fits in c_int.
+        check(unsafe { (functions.ctrl)(ptr, 0x9, NONCE_LEN as c_int, ptr::null_mut()) })?;
+        // SAFETY: Key and nonce have the lengths required by AES-256-GCM.
+        check(unsafe {
+            init(
+                ptr,
+                ptr::null(),
+                ptr::null_mut(),
+                key.as_ptr(),
+                nonce.as_ptr(),
+            )
+        })?;
+        Ok(context)
+    }
+
+    fn update(
+        context: &Context,
+        input: &[u8],
+        output: Option<&mut [u8]>,
+        encrypt: bool,
+    ) -> Result<usize, Error> {
+        let update = if encrypt {
+            context.functions.encrypt_update
+        } else {
+            context.functions.decrypt_update
+        };
+        let mut output = output;
+        let mut total = 0;
+        for chunk in input.chunks(1 << 30) {
+            let mut written = 0;
+            let out = match output.as_deref_mut() {
+                Some(out) => out[total..].as_mut_ptr(),
+                None => ptr::null_mut(),
+            };
+            // SAFETY: Each chunk fits in c_int and the output has room for the GCM input.
+            check(unsafe {
+                update(
+                    context.ptr,
+                    out,
+                    &mut written,
+                    chunk.as_ptr(),
+                    chunk.len() as c_int,
+                )
+            })?;
+            if output.is_some() {
+                if written < 0 || written as usize != chunk.len() {
+                    return Err(Error::Library(-1));
+                }
+                total += written as usize;
+            }
+        }
+        Ok(total)
+    }
+
+    pub fn seal(
+        key: &[u8; KEY_LEN],
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        plain: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let context = context(key, nonce, true)?;
+        update(&context, aad, None, true)?;
+        let mut out = vec![0; plain.len() + TAG_LEN];
+        let written = update(&context, plain, Some(&mut out[..plain.len()]), true)?;
+        let mut final_len = 0;
+        // SAFETY: The output has spare tag space for finalization and the context is live.
+        check(unsafe {
+            (context.functions.encrypt_final)(
+                context.ptr,
+                out[written..].as_mut_ptr(),
+                &mut final_len,
+            )
+        })?;
+        if final_len != 0 {
+            return Err(Error::Library(-1));
+        }
+        // SAFETY: The tag destination has TAG_LEN writable bytes after the ciphertext.
+        check(unsafe {
+            (context.functions.ctrl)(
+                context.ptr,
+                0x10,
+                TAG_LEN as c_int,
+                out[plain.len()..].as_mut_ptr().cast(),
+            )
+        })?;
+        Ok(out)
+    }
+
+    pub fn open(
+        key: &[u8; KEY_LEN],
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        sealed: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let len = sealed
+            .len()
+            .checked_sub(TAG_LEN)
+            .ok_or(Error::NotAuthentic)?;
+        let (body, tag) = sealed.split_at(len);
+        let context = context(key, nonce, false)?;
+        update(&context, aad, None, false)?;
+        // The extra space also gives finalization a valid destination for empty text.
+        let mut out = vec![0; len + TAG_LEN];
+        let written = update(&context, body, Some(&mut out[..len]), false)?;
+        let mut tag = <[u8; TAG_LEN]>::try_from(tag).map_err(|_| Error::NotAuthentic)?;
+        // SAFETY: The tag is writable and has the exact length required by the control call.
+        check(unsafe {
+            (context.functions.ctrl)(context.ptr, 0x11, TAG_LEN as c_int, tag.as_mut_ptr().cast())
+        })?;
+        let mut final_len = 0;
+        // SAFETY: The context is live and the output has spare space for finalization.
+        let status = unsafe {
+            (context.functions.decrypt_final)(
+                context.ptr,
+                out[written..].as_mut_ptr(),
+                &mut final_len,
+            )
+        };
+        if status != 1 {
+            return Err(Error::NotAuthentic);
+        }
+        if final_len != 0 {
+            return Err(Error::Library(-1));
+        }
+        out.truncate(len);
+        Ok(out)
+    }
+
+    pub fn random(out: &mut [u8]) -> Result<(), Error> {
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(out))
+            .map_err(|error| Error::Library(error.raw_os_error().unwrap_or(-1).into()))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod os {
     use super::{Error, KEY_LEN, NONCE_LEN};
 

@@ -578,12 +578,14 @@ Not built: acknowledgements and compaction, the server, `local_only` for a named
 
 ### 7.2 Cryptography — none written here
 
-| Need | macOS | Windows |
-|---|---|---|
-| Authenticated encryption of packs | AES-256-GCM, CommonCrypto | AES-256-GCM, BCrypt (`BCRYPT_CHAIN_MODE_GCM`) |
-| Random keys, nonces, ids | `CCRandomGenerateBytes` | `BCryptGenRandom` |
-| Key storage | `sync.key` in the space, mode 0600 (§7.3) | the same file (§7.3) |
-| TLS, S3 request signing | system `curl` | system `curl` |
+| Need | macOS | Windows | Linux |
+|---|---|---|---|
+| Authenticated encryption of packs | AES-256-GCM, CommonCrypto | AES-256-GCM, BCrypt (`BCRYPT_CHAIN_MODE_GCM`) | AES-256-GCM, OpenSSL's `libcrypto` (`EVP_aes_256_gcm`) |
+| Random keys, nonces, ids | `CCRandomGenerateBytes` | `BCryptGenRandom` | `/dev/urandom` |
+| Key storage | `sync.key` in the space, mode 0600 (§7.3) | the same file (§7.3) | the same file, mode 0600 |
+| TLS, S3 request signing | system `curl` | system `curl` | system `curl` |
+
+**Linux (decided by the owner, 2026-12-28).** `libcrypto.so.3`, else `libcrypto.so.1.1`, is opened at run time (`dlopen`), as the two undeclared functions are on macOS: a system without it runs everything but sync. The reasons and what was rejected are in DEPENDENCIES.md. The known-answer test below guards it like the others, and the packs are the same bytes. The released program is linked against glibc 2.28 (`scripts/build-linux.sh`), so it starts on systems from about 2018 on; one linked statically with musl would start anywhere but cannot open a library at run time.
 
 - One random 256-bit key per space, with an epoch number for rotation; a fresh random 96-bit nonce per pack; the header as associated data.
 - A known-answer self-test (a published AES-GCM vector) runs before the first encryption in a process, so a changed OS library fails closed.

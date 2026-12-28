@@ -1861,7 +1861,7 @@ fn secret_key() -> io::Result<String> {
 /// The built interface: where `--assets` or the environment says, else
 /// beside the program, else in the source tree the program was built in.
 fn find_assets(named: Option<&str>) -> Option<PathBuf> {
-    let beside = std::env::current_exe().ok().and_then(|exe| {
+    let beside = crate::drain::own_program().ok().and_then(|exe| {
         let dir = exe.parent()?.to_path_buf();
         Some([dir.join("ui"), dir.join("../../ui/dist")])
     });

@@ -148,7 +148,7 @@ impl Server {
             size("state"),
             size("spool") + size("events"),
         );
-        let program = std::env::current_exe()
+        let program = crate::drain::own_program()
             .ok()
             .and_then(|p| fs::metadata(p).ok())
             .map_or(0, |m| m.len());

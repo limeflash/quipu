@@ -52,7 +52,7 @@ pub use calls::{Calls, calls_by_day, calls_since};
 pub use events::EVENT_RETENTION_DAYS;
 pub(crate) use events::EVENTS_DIR;
 pub(crate) use failures::PARKED_DIR;
-pub use process::{Lock, exclusive, start_detached};
+pub use process::{Lock, exclusive, own_program, start_detached};
 pub use waiting::{Health, Pending, pending};
 
 /// A still-running turn is flushed once it has this many changes.
