@@ -28,7 +28,7 @@ If `quipu` is not found afterwards, call it by its full path from the script's o
 On Linux with musl (Alpine) the released program does not start: say so, and offer to build from
 source (`cargo build --release`, see the README); it is untested there, and sync may not work.
 Sync on Linux needs OpenSSL's library
-(`libcrypto.so.3` or `libcrypto.so.1.1`), which most systems have, and sync through a bucket a full
+(`libcrypto.so.3` or `libcrypto.so.1.1`), which most systems have, and sync through a bucket needs
 `curl` 7.75 or newer.
 
 ## 2. Check it

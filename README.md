@@ -255,7 +255,7 @@ Copy-Item -Recurse -Force ui\dist "$env:USERPROFILE\.local\bin\ui"
 
 Put `~/.local/bin` (`%USERPROFILE%\.local\bin`) on `PATH`. The page's files live in `ui/` beside the binary.
 
-**Linux:** the same as macOS without the `codesign` part. Sync needs OpenSSL's library (`libcrypto.so.3` or `libcrypto.so.1.1`), which most systems have, and sync through a bucket needs a full `curl` 7.75 or newer; everything else works without them. On Alpine and other systems with musl it is untested, and sync may not work.
+**Linux:** the same as macOS without the `codesign` part. Sync needs OpenSSL's library (`libcrypto.so.3` or `libcrypto.so.1.1`), which most systems have, and sync through a bucket needs `curl` 7.75 or newer (RHEL 8, Debian 11 and Ubuntu 20.04 have an older one; a shared folder works there); everything else works without them. On Alpine and other systems with musl it is untested, and sync may not work.
 
 </details>
 

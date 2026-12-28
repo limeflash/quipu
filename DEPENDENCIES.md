@@ -8,7 +8,7 @@ Quipu has **no crates**. `[dependencies]` in `Cargo.toml` stays empty, and so do
 | JSON, MCP (JSON-RPC over stdio), hook input | Written here |
 | Hashing, IDs, time | Written here, or `std` |
 | Secret redaction | Written here |
-| HTTPS (model calls, sync between machines) | The system `curl` binary, started as a child process: shipped with macOS and with Windows 10 1803+; on Linux a package that most systems have |
+| HTTPS (model calls, sync between machines) | The system `curl` binary, started as a child process: shipped with macOS and with Windows 10 1803+; on Linux a package that most systems have (sync through a bucket needs 7.75 or newer) |
 | Encryption of synced memory | The OS's own libraries through `extern` declarations in `std`: CommonCrypto on macOS, BCrypt (CNG) on Windows, OpenSSL's `libcrypto` on Linux (below). Never cryptography written here. The key is a private file, `sync.key` (docs/DESIGN.md §7.3) |
 
 Why `curl` and not a TLS crate: TLS and cryptography are the code most dangerous to write ourselves, and a TLS crate pulls a tree of others. The system `curl` is maintained and patched by the OS vendor, and no foreign code is compiled into our binary.

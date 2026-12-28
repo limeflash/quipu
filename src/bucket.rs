@@ -333,11 +333,11 @@ fn curl_trouble(exit: Option<i32>, stderr: &str) -> Option<(Trouble, String)> {
     let said = stderr.trim().lines().last().unwrap_or("").trim();
     match exit {
         Some(0) => None,
-        // 2: curl does not know the option. 4: it does, but its library was
-        // built without it, as in the small curl of some Linux systems.
+        // 2: curl does not know the option. 4: it does and its library does
+        // not, as with the curl 7.61 of RHEL 8 and its relatives.
         Some(2 | 4) => Some((
             Trouble::NoCurl,
-            "the curl on this machine cannot sign a request to a bucket (it needs a full curl, 7.75 or newer)"
+            "the curl on this machine cannot sign a request to a bucket (it needs 7.75 or newer)"
                 .into(),
         )),
         Some(5 | 6 | 7 | 28 | 35 | 52 | 56 | 60) => Some((
