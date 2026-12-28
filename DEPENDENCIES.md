@@ -8,10 +8,12 @@ Quipu has **no crates**. `[dependencies]` in `Cargo.toml` stays empty, and so do
 | JSON, MCP (JSON-RPC over stdio), hook input | Written here |
 | Hashing, IDs, time | Written here, or `std` |
 | Secret redaction | Written here |
-| HTTPS (model calls, sync between machines) | The system `curl` binary, started as a child process: shipped with macOS and with Windows 10 1803+ |
-| Encryption of synced memory | The OS's own libraries through `extern` declarations in `std`: CommonCrypto on macOS, BCrypt (CNG) on Windows. Never cryptography written here. The key is a private file, `sync.key` (docs/DESIGN.md §7.3) |
+| HTTPS (model calls, sync between machines) | The system `curl` binary, started as a child process: shipped with macOS and with Windows 10 1803+; on Linux a package that most systems have |
+| Encryption of synced memory | The OS's own libraries through `extern` declarations in `std`: CommonCrypto on macOS, BCrypt (CNG) on Windows, OpenSSL's `libcrypto` on Linux (below). Never cryptography written here. The key is a private file, `sync.key` (docs/DESIGN.md §7.3) |
 
 Why `curl` and not a TLS crate: TLS and cryptography are the code most dangerous to write ourselves, and a TLS crate pulls a tree of others. The system `curl` is maintained and patched by the OS vendor, and no foreign code is compiled into our binary.
+
+Why `libcrypto` on Linux (owner's yes: 2026-12-28): Linux has no encryption library of its own that every program can call, and OpenSSL's is the one that distributions install and patch. It is not a build dependency and nothing of it is compiled into our binary: `libcrypto.so.3`, or `libcrypto.so.1.1` on an older system, is looked up when encryption is first needed. Without it Quipu still captures and searches; sync alone says that it is unavailable. Rejected: the kernel's own interface (`AF_ALG`), which is not there on every system (container runtimes may block it); starting the `openssl` program, whose `enc` command does not support GCM.
 
 ## Foreign data
 

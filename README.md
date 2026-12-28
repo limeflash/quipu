@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <img alt="macOS and Windows" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-d97706?style=flat-square&labelColor=1c1917">
+  <img alt="macOS, Windows and Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-d97706?style=flat-square&labelColor=1c1917">
   <img alt="Written in Rust 1.100" src="https://img.shields.io/badge/Rust-1.100-d97706?style=flat-square&logo=rust&logoColor=white&labelColor=1c1917">
   <img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-d97706?style=flat-square&labelColor=1c1917">
   <a href="DEPENDENCIES.md"><img alt="The memory core has zero dependencies" src="https://img.shields.io/badge/dependencies-0-d97706?style=flat-square&labelColor=1c1917"></a>
@@ -159,8 +159,8 @@ Also:
 - **Work and personal apart by construction.** A *space* is its own directory, key, store and model chain. A process opens exactly one, and every command takes `--space` with no default. Deny lists (`deny_remotes`, `deny_paths`) drop events from repositories that must not be there, before disk.
 - **Closed sessions.** A session that names a refused folder or repository is closed: it gets nothing from the memory and is not recorded, whatever it does next. `quipu status` lists closed sessions with the time and the rule. A call that could not be checked in time closes its session only until a process of its own has checked it, seconds as a rule. A new session has the memory at once; to open a closed one, its owner presses *Open session* on the Security page, or runs `quipu reopen --space <name> <session>` in a terminal. Away from the computer it can be done from a phone: connect a Telegram bot of your own on the same page, and it writes when a session is closed and opens it when you say so. No path, project or text of the work goes to Telegram.
 - **Zero crates in the memory.** Storage, index, full-text search, JSON, the MCP server and the HTTP server behind the page are written here on `std`. HTTPS goes through the system `curl`.
-- **No cryptography written here.** Encryption is the OS's: CommonCrypto on macOS, BCrypt (CNG) on Windows, called through `extern`. The key is a private file in the space's folder, `sync.key`. A backup is a copy of the folder `~/.quipu`, keys included.
-- **macOS and Windows are both first-class.** A test that passes on only one of them is a bug.
+- **No cryptography written here.** Encryption is the OS's: CommonCrypto on macOS, BCrypt (CNG) on Windows, OpenSSL's `libcrypto` on Linux, called through `extern`. The key is a private file in the space's folder, `sync.key`. A backup is a copy of the folder `~/.quipu`, keys included.
+- **macOS, Windows and Linux are all first-class.** A test that passes on only some of them is a bug.
 
 The one exception to "zero crates" is the page itself: `ui/` is a separate package (Leptos, compiled to WebAssembly) that the memory binary neither links nor depends on. See [DEPENDENCIES.md](DEPENDENCIES.md).
 
@@ -193,7 +193,7 @@ Protocols, every arm and the caveats are in [docs/DESIGN.md §12](docs/DESIGN.md
 
 ## Install
 
-**macOS**
+**macOS and Linux** (x86-64 or ARM, glibc 2.28 or newer)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/limeflash/quipu/main/install.sh | sh
@@ -254,6 +254,8 @@ Copy-Item -Recurse -Force ui\dist "$env:USERPROFILE\.local\bin\ui"
 ```
 
 Put `~/.local/bin` (`%USERPROFILE%\.local\bin`) on `PATH`. The page's files live in `ui/` beside the binary.
+
+**Linux:** the same as macOS without the `codesign` part. Sync needs OpenSSL's library (`libcrypto.so.3` or `libcrypto.so.1.1`), which most systems have; everything else works without it.
 
 </details>
 
@@ -348,7 +350,7 @@ No code was copied from any of these. Ideas were, and each note names what was t
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). The short version: `std` only, no crates in the memory itself; no cryptography written here; tests pass on both macOS and Windows; a claim about quality comes with the number that backs it.
+See [CONTRIBUTING.md](CONTRIBUTING.md). The short version: `std` only, no crates in the memory itself; no cryptography written here; tests pass on macOS, Windows and Linux; a claim about quality comes with the number that backs it.
 
 ## License
 

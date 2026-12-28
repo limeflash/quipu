@@ -7,12 +7,12 @@ Thanks for looking. Quipu is small on purpose; these rules keep it that way.
 - **The standard library only.** The memory (`Cargo.toml` at the root) has no crates: not in
   `[dependencies]`, `[dev-dependencies]` or `[build-dependencies]`. HTTPS goes through the system
   `curl` as a child process; cryptography through the operating system (CommonCrypto on macOS,
-  BCrypt/CNG on Windows) via `extern` declarations. The key is a private file, `sync.key`.
+  BCrypt/CNG on Windows, OpenSSL's `libcrypto` on Linux) via `extern` declarations. The key is a private file, `sync.key`.
   Nobody writes cryptography here. CI fails a pull request that adds a dependency.
   A new one needs an entry in [DEPENDENCIES.md](DEPENDENCIES.md) with the reason first.
   The web page in `ui/` is a crate of its own and has the few crates listed there.
-- **macOS and Windows are both first-class.** A test that passes on one only is a bug. CI runs
-  every test on both.
+- **macOS, Windows and Linux are all first-class.** A test that passes on only some of them is a
+  bug. CI runs every test on all three.
 - **Capture never blocks the agent** and never waits on the network. Redaction happens before
   anything touches the disk.
 - **Work and personal stay apart by construction**, not by a filter applied later.

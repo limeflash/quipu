@@ -9,7 +9,7 @@ step fails. Do not invent flags: every command below exists.
 
 Pick the one for this machine:
 
-- **macOS**
+- **macOS or Linux** (x86-64 or ARM, glibc 2.28 or newer)
 
   ```sh
   curl -fsSL https://raw.githubusercontent.com/limeflash/quipu/main/install.sh | sh
@@ -25,8 +25,9 @@ The script downloads the latest release, checks it against the published SHA-256
 `quipu` into `~/.local/bin` (Windows: `%USERPROFILE%\.local\bin`) and creates the space `personal`.
 If `quipu` is not found afterwards, call it by its full path from the script's output.
 
-Linux has no release yet: say so, and offer to build from source (`cargo build --release`, see
-the README).
+On Linux with musl (Alpine) the released program does not start: say so, and offer to build from
+source (`cargo build --release`, see the README). Sync on Linux needs OpenSSL's library
+(`libcrypto.so.3` or `libcrypto.so.1.1`), which most systems have.
 
 ## 2. Check it
 

@@ -1,0 +1,36 @@
+#!/bin/sh
+# Build the Linux program of a release: target/linux/release/quipu.
+#
+# A program linked on a new system does not start on one with an older glibc,
+# so it is linked in AlmaLinux 8 (glibc 2.28, 2018), with the compiler that
+# rust-toolchain.toml names, taken from this machine. Needs docker and rustup.
+# --test also runs the tests there, with that system's OpenSSL 1.1.
+set -eu
+cd "$(dirname "$0")/.."
+
+toolchain="$(rustc --print sysroot)"
+what="cargo build --release --locked"
+if [ "${1:-}" = --test ]; then
+  what="cargo test --release --locked && $what"
+fi
+
+docker run --rm \
+  -v "$PWD:/src" -w /src \
+  -v "$toolchain:/rust:ro" \
+  -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR=/src/target/linux \
+  -e OWNER="$(id -u):$(id -g)" \
+  almalinux:8 sh -euc "
+    dnf install -y -q gcc git openssl-libs procps-ng >/dev/null
+    useradd -m builder
+    mkdir -p /src/target/linux && chown -R builder /src/target/linux
+    su builder -c 'export PATH=/rust/bin:\$PATH CARGO_HOME=/tmp/cargo CARGO_TARGET_DIR=/src/target/linux; $what'
+    chown -R \$OWNER /src/target/linux
+  "
+
+target/linux/release/quipu --version
+needs="$(objdump -T target/linux/release/quipu | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+echo "needs $needs"
+if [ "$(printf '%s\n' GLIBC_2.28 "$needs" | sort -V | tail -1)" != GLIBC_2.28 ]; then
+  echo "The program needs a newer glibc than 2.28." >&2
+  exit 1
+fi
