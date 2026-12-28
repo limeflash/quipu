@@ -24,6 +24,8 @@
 
 <h3 align="center"><a href="https://github.com/limeflash/quipu/releases"><ins>Download Quipu</ins></a> &nbsp;·&nbsp; <a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#features"><ins>Take the tour →</ins></a></h3>
 
+https://github.com/user-attachments/assets/837f31e0-7345-49e3-ae28-b8124a582515
+
 <p align="center">
   <picture>
     <img src="docs/screenshots/overview.webp" width="960" alt="The Overview page of Quipu's local web interface: two permissions that wait for an answer, records by project as a map of dots, and how often agents used the memory this week">
