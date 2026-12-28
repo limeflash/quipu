@@ -20,7 +20,10 @@ docker run --rm \
   -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR=/src/target/linux \
   -e OWNER="$(id -u):$(id -g)" \
   almalinux:8 sh -euc "
-    dnf install -y -q gcc git openssl-libs procps-ng >/dev/null
+    # The image's own curl is the minimal one, which cannot sign requests to a
+    # bucket; an installed system has the full one.
+    dnf install -y -q --allowerasing gcc git openssl-libs procps-ng curl libcurl >/dev/null
+    curl --version | head -1
     useradd -m builder
     mkdir -p /src/target/linux && chown -R builder /src/target/linux
     su builder -c 'export PATH=/rust/bin:\$PATH CARGO_HOME=/tmp/cargo CARGO_TARGET_DIR=/src/target/linux; $what'
