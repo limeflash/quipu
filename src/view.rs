@@ -256,7 +256,7 @@ fn passage(text: &str, query: &str) -> Option<String> {
     }
     let mut words: Vec<String> = crate::search::tokenize(query)
         .into_iter()
-        .filter(|w| w.chars().count() >= 3)
+        .filter(|w| w.chars().count() >= 3 || w.chars().all(crate::search::han_or_kana))
         .collect();
     words.sort();
     words.dedup();
@@ -267,7 +267,7 @@ fn passage(text: &str, query: &str) -> Option<String> {
     let rest: String = text.chars().skip(PASSAGE_HEAD).collect();
     // Sentences, or lines; a very long one is cut to a window.
     let pieces: Vec<String> = rest
-        .split_inclusive(['\n', '.', '!', '?'])
+        .split_inclusive(['\n', '.', '!', '?', '。', '！', '？'])
         .map(|p| p.trim().chars().take(PASSAGE / 2).collect::<String>())
         .filter(|p| p.chars().count() > 2)
         .collect();
@@ -363,6 +363,18 @@ pub fn search_json(query: &str, project: Option<&str>, views: &[View]) -> Value 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_passage_finds_a_chinese_sentence() {
+        let text = format!(
+            "{}账单由后台任务生成。{}",
+            "无关的内容。".repeat(60),
+            "其他说明。".repeat(60)
+        );
+        let found = passage(&text, "账单").unwrap();
+        assert!(found.contains("账单由后台任务生成。"), "{found}");
+        assert!(found.chars().count() <= PASSAGE + 10);
+    }
 
     fn record() -> Version {
         Version {

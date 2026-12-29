@@ -21,7 +21,7 @@ use crate::record::{Version, fnv64};
 /// hashes of project and kind, and the special term prefixes. Change any of
 /// them and raise this; a run written under another version is then not
 /// opened, and the index is rebuilt from the log.
-pub const INDEXING: u32 = 2;
+pub const INDEXING: u32 = 3;
 
 /// Field weights: title, keywords, topic key, body. Starting values from
 /// docs/engram.md §5.3; to be tuned on the recall set.
@@ -356,12 +356,17 @@ const STOPWORDS: &[&str] = &[
 
 /// Lowercase runs of letters and digits, at least two characters. A
 /// `camelCase` word also gives its parts, so `parseConfig` is found by
-/// `config`.
+/// `config`. Chinese and Japanese put no spaces between words: a run of
+/// their characters gives every two neighbours (`账单金额` → `账单`, `单金`,
+/// `金额`), and ends a Latin word that it touches.
 fn words(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut Vec<String>| {
-        if word.chars().count() >= 2 {
+        if word.chars().next().is_some_and(han_or_kana) {
+            let chars: Vec<char> = word.chars().collect();
+            out.extend(chars.windows(2).map(|pair| pair.iter().collect::<String>()));
+        } else if word.chars().count() >= 2 {
             let mut parts = Vec::new();
             let mut part = String::new();
             let mut prev_lower = false;
@@ -382,6 +387,13 @@ fn words(text: &str) -> Vec<String> {
     };
     for c in text.chars() {
         if c.is_alphanumeric() {
+            if word
+                .chars()
+                .next_back()
+                .is_some_and(|last| han_or_kana(last) != han_or_kana(c))
+            {
+                flush(&mut word, &mut out);
+            }
             word.push(c);
         } else {
             flush(&mut word, &mut out);
@@ -389,6 +401,12 @@ fn words(text: &str) -> Vec<String> {
     }
     flush(&mut word, &mut out);
     out
+}
+
+/// Whether `c` is Chinese or Japanese, written without spaces between words.
+/// Korean is not: it puts spaces between them.
+pub(crate) fn han_or_kana(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
 }
 
 /// Every three consecutive characters of a word, packed into one number.
@@ -876,6 +894,17 @@ mod tests {
         );
         assert_eq!(tokenize("Пароль-ключ"), ["пароль", "ключ"]);
         assert!(tokenize("a . - _").is_empty());
+    }
+
+    #[test]
+    fn chinese_is_cut_into_pairs() {
+        assert_eq!(tokenize("账单金额"), ["账单", "单金", "金额"]);
+        assert_eq!(
+            tokenize("用Stripe付款，v2版本"),
+            ["stripe", "付款", "v2", "版本"]
+        );
+        assert_eq!(tokenize("データ保存"), ["デー", "ータ", "タ保", "保存"]);
+        assert_eq!(tokenize("결제 오류"), ["결제", "오류"]);
     }
 
     #[test]
