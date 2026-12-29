@@ -8,7 +8,7 @@ use crate::prompt::Draft;
 use crate::record::{
     self, BY_HAND, CAPTURED, EVOLVING, EXCHANGE, LEARNING, USER_KINDS, USER_SCOPE, Version, id_hex,
 };
-use crate::search::{Query, tokenize};
+use crate::search::{Query, whole_words};
 use crate::trust;
 
 use super::events::{STALE_CLAIM_SECS, captured_at};
@@ -33,7 +33,7 @@ fn normalized(text: &str) -> String {
 /// Share of words two texts have in common.
 fn likeness(a: &str, b: &str) -> f32 {
     let set = |text: &str| {
-        let mut words = tokenize(text);
+        let mut words = whole_words(text);
         words.sort();
         words.dedup();
         words
@@ -66,8 +66,8 @@ fn denials(text: &str) -> usize {
 
 /// How much a text says: its length plus a bonus for words the other lacks.
 fn richness(text: &str, other: &str) -> usize {
-    let theirs = tokenize(other);
-    let mut mine = tokenize(text);
+    let theirs = whole_words(other);
+    let mut mine = whole_words(text);
     let count = mine.len();
     mine.sort();
     mine.dedup();
@@ -381,9 +381,9 @@ impl Session<'_> {
             let changed = if version.project == USER_SCOPE {
                 normalized(&old_text) != normalized(&text)
             } else {
-                let known = tokenize(&old_text);
+                let known = whole_words(&old_text);
                 denials(&old_text) != denials(&text)
-                    || tokenize(&text).iter().any(|word| !known.contains(word))
+                    || whole_words(&text).iter().any(|word| !known.contains(word))
             };
             let keep_text =
                 later || !changed && richness(&old_text, &text) >= richness(&text, &old_text);
@@ -454,6 +454,38 @@ mod tests {
             "the richer text is kept"
         );
         fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_chinese_fact_made_of_the_same_characters_is_not_lost() {
+        for (old, new) in [
+            ("请求超时为5秒。", "请求超时为8秒。"),
+            ("主库用MySQL，缓存用Redis。", "主库用Redis，缓存用MySQL。"),
+            ("回复用英文，注释用中文。", "回复用中文，注释用英文。"),
+            (
+                "不允许访问外部网络和内部数据库。",
+                "允许访问外部网络和内部数据库。",
+            ),
+        ] {
+            let space = temp_space();
+            for (session, from, what) in [("s1", 1, old), ("s2", 10, new)] {
+                turn(&space, session, from);
+                let reply = format!(
+                    r#"{{"records":[{{"kind":"config","title":"服务设置","what":"{what}","sources":[2]}}],"summary":{{"goal":"More"}}}}"#
+                );
+                drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+            }
+            let hits = Index::open(&space)
+                .unwrap()
+                .search(&Query {
+                    text: "服务设置",
+                    kind: Some("config"),
+                    ..Query::default()
+                })
+                .unwrap();
+            assert!(hits.iter().any(|h| h.record.what == new), "{new}");
+            fs::remove_dir_all(&space).unwrap();
+        }
     }
 
     #[test]

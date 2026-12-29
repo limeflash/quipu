@@ -185,7 +185,7 @@ pub fn index_fields(v: &Version) -> Fields {
     let mut grams = Vec::new();
     let mut len = 0.0;
     for (field, text) in fields.iter().enumerate() {
-        for word in tokenize(text) {
+        for word in cut_terms(text, Cut::Index) {
             len += WEIGHTS[field];
             grams.extend(trigrams(&word));
             let tf = terms.entry(word).or_default();
@@ -206,10 +206,21 @@ pub fn index_fields(v: &Version) -> Fields {
     (terms, grams, len)
 }
 
-/// Words for the index and for queries: [`words`], each reduced to its
+/// Words of a query, as the index has them: [`words`], each reduced to its
 /// singular by [`stem`], so `hook` and `hooks` are one term.
 pub fn tokenize(text: &str) -> Vec<String> {
-    words(text).into_iter().map(|w| stem(&w)).collect()
+    cut_terms(text, Cut::Query)
+}
+
+/// Words to compare two texts by, with Chinese and Japanese left whole. Pairs
+/// say nothing about order: `主库用MySQL，缓存用Redis` and the same with the
+/// two names swapped have the same ones, and are not the same fact.
+pub fn whole_words(text: &str) -> Vec<String> {
+    cut_terms(text, Cut::Whole)
+}
+
+fn cut_terms(text: &str, cut: Cut) -> Vec<String> {
+    words(text, cut).into_iter().map(|w| stem(&w)).collect()
 }
 
 /// English plurals only: `hooks` → `hook`, `classes` → `class`,
@@ -354,59 +365,99 @@ const STOPWORDS: &[&str] = &[
     "еще",
 ];
 
+/// What [`words`] does with a run of Chinese or Japanese characters.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    /// Nothing: it is one word, with the Latin letters and digits in it.
+    Whole,
+    /// Pairs, and every border with another script.
+    Index,
+    /// Pairs, and a border only where a single character stands at it.
+    Query,
+}
+
 /// Lowercase runs of letters and digits, at least two characters. A
 /// `camelCase` word also gives its parts, so `parseConfig` is found by
-/// `config`. Chinese and Japanese put no spaces between words: a run of
-/// their characters gives every two neighbours (`账单金额` → `账单`, `单金`,
-/// `金额`), and ends a Latin word that it touches.
-fn words(text: &str) -> Vec<String> {
+/// `config`.
+///
+/// Chinese and Japanese put no spaces between words: a run of their
+/// characters gives every two neighbours (`账单金额` → `账单`, `单金`,
+/// `金额`) and is kept apart from a Latin word or a number that it touches.
+/// The word with the one character next to it is a term too (`清理C盘` →
+/// `理c`, `c盘`). The index has all of these; a query asks for one only where
+/// a side is a single character, which gives no term of its own: `C盘` finds
+/// `清理C盘缓存`, and `Stripe付款` still finds `Stripe 付款`.
+fn words(text: &str, cut: Cut) -> Vec<String> {
     let mut out = Vec::new();
-    let mut word = String::new();
-    let flush = |word: &mut String, out: &mut Vec<String>| {
-        if word.chars().next().is_some_and(han_or_kana) {
-            let chars: Vec<char> = word.chars().collect();
-            out.extend(chars.windows(2).map(|pair| pair.iter().collect::<String>()));
-        } else if word.chars().count() >= 2 {
-            let mut parts = Vec::new();
-            let mut part = String::new();
-            let mut prev_lower = false;
-            for c in word.chars() {
-                if c.is_uppercase() && prev_lower && !part.is_empty() {
-                    parts.push(std::mem::take(&mut part));
-                }
-                prev_lower = c.is_lowercase();
-                part.extend(c.to_lowercase());
-            }
-            parts.push(part);
-            if parts.len() > 1 {
-                out.extend(parts.into_iter().filter(|p| p.chars().count() >= 2));
-            }
-            out.push(word.to_lowercase());
+    for run in text.split(|c: char| !c.is_alphanumeric()) {
+        if cut == Cut::Whole || !run.chars().any(han_or_kana) {
+            spaced(run, &mut out);
+            continue;
         }
-        word.clear();
-    };
-    for c in text.chars() {
-        if c.is_alphanumeric() {
-            if word
-                .chars()
-                .next_back()
-                .is_some_and(|last| han_or_kana(last) != han_or_kana(c))
-            {
-                flush(&mut word, &mut out);
+        // One script each, so the first character tells which.
+        let mut pieces: Vec<Vec<char>> = Vec::new();
+        for c in run.chars() {
+            match pieces.last_mut() {
+                Some(piece) if han_or_kana(piece[0]) == han_or_kana(c) => piece.push(c),
+                _ => pieces.push(vec![c]),
             }
-            word.push(c);
-        } else {
-            flush(&mut word, &mut out);
+        }
+        for (i, piece) in pieces.iter().enumerate() {
+            if han_or_kana(piece[0]) {
+                out.extend(piece.windows(2).map(String::from_iter));
+            } else {
+                spaced(&String::from_iter(piece), &mut out);
+            }
+            let Some(next) = pieces.get(i + 1) else {
+                continue;
+            };
+            if cut == Cut::Index || piece.len() == 1 || next.len() == 1 {
+                let border = if han_or_kana(piece[0]) {
+                    piece[piece.len() - 1..].iter().chain(next)
+                } else {
+                    piece.iter().chain(&next[..1])
+                };
+                out.push(border.collect::<String>().to_lowercase());
+            }
         }
     }
-    flush(&mut word, &mut out);
     out
 }
 
+/// The terms of one word of a script that puts spaces between words.
+fn spaced(word: &str, out: &mut Vec<String>) {
+    if word.chars().count() < 2 {
+        return;
+    }
+    let mut parts = Vec::new();
+    let mut part = String::new();
+    let mut prev_lower = false;
+    for c in word.chars() {
+        if c.is_uppercase() && prev_lower && !part.is_empty() {
+            parts.push(std::mem::take(&mut part));
+        }
+        prev_lower = c.is_lowercase();
+        part.extend(c.to_lowercase());
+    }
+    parts.push(part);
+    if parts.len() > 1 {
+        out.extend(parts.into_iter().filter(|p| p.chars().count() >= 2));
+    }
+    out.push(word.to_lowercase());
+}
+
 /// Whether `c` is Chinese or Japanese, written without spaces between words.
-/// Korean is not: it puts spaces between them.
+/// Korean is not: it puts spaces between them. The first range is `々`, `〆`
+/// and `〇`, which stand inside words (`人々`); the last but one is halfwidth
+/// kana.
 pub(crate) fn han_or_kana(c: char) -> bool {
-    matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
+    matches!(c as u32, 0x3005..=0x3007 | 0x3040..=0x30FF | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF66..=0xFF9F | 0x20000..=0x323AF)
+}
+
+/// Whether a word of a query tells one sentence from another: a short one of
+/// a script with spaces mostly does not.
+pub(crate) fn telling(word: &str) -> bool {
+    word.chars().count() >= 3 || word.chars().any(han_or_kana)
 }
 
 /// Every three consecutive characters of a word, packed into one number.
@@ -901,10 +952,44 @@ mod tests {
         assert_eq!(tokenize("账单金额"), ["账单", "单金", "金额"]);
         assert_eq!(
             tokenize("用Stripe付款，v2版本"),
-            ["stripe", "付款", "v2", "版本"]
+            ["用stripe", "stripe", "付款", "v2", "版本"]
         );
         assert_eq!(tokenize("データ保存"), ["デー", "ータ", "タ保", "保存"]);
         assert_eq!(tokenize("결제 오류"), ["결제", "오류"]);
+        assert_eq!(tokenize("人々"), ["人々"]);
+        assert_eq!(tokenize("ｶﾀｶﾅ"), ["ｶﾀ", "ﾀｶ", "ｶﾅ"]);
+    }
+
+    #[test]
+    fn a_part_of_a_chinese_run_is_found_across_the_border_with_another_script() {
+        for (query, text) in [
+            ("C盘", "清理C盘缓存"),
+            ("第3章", "见第3章节"),
+            ("5月", "在5月份上线"),
+            ("用Stripe", "使用Stripe付款"),
+            ("Stripe付款", "Stripe 的付款"),
+            ("A股", "看A股行情"),
+        ] {
+            let index = cut_terms(text, Cut::Index);
+            for term in tokenize(query) {
+                assert!(index.contains(&term), "{term} of {query} in {text}");
+            }
+        }
+        assert!(!cut_terms("清理D盘", Cut::Index).contains(&"c盘".to_string()));
+        assert!(!cut_terms("在12月上线", Cut::Index).contains(&"2月".to_string()));
+        assert!(tokenize("库 5 C，章").is_empty());
+    }
+
+    #[test]
+    fn texts_are_compared_by_whole_runs() {
+        assert_eq!(
+            whole_words("超时5秒，用parseConfig"),
+            ["超时5秒", "用parse", "config", "用parseconfig"]
+        );
+        assert_ne!(
+            whole_words("回复用英文，注释用中文"),
+            whole_words("回复用中文，注释用英文")
+        );
     }
 
     #[test]

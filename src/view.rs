@@ -256,7 +256,7 @@ fn passage(text: &str, query: &str) -> Option<String> {
     }
     let mut words: Vec<String> = crate::search::tokenize(query)
         .into_iter()
-        .filter(|w| w.chars().count() >= 3 || w.chars().all(crate::search::han_or_kana))
+        .filter(|w| crate::search::telling(w))
         .collect();
     words.sort();
     words.dedup();
