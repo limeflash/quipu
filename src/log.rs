@@ -266,7 +266,7 @@ fn remove_segment(path: &Path) {
     let _ = fs::remove_file(path.with_extension(COVERS));
 }
 
-/// A name for an output that no segment has or had. An output made again
+/// A name that no segment has, nor one of `originals` had. An output made again
 /// from an earlier one starts with the same record, so its name differs in
 /// the random part alone: with the name of an input it would replace that
 /// input, and then be removed as one, with every record it holds.
@@ -694,7 +694,9 @@ fn write_segment(
 
     let body = encode(versions);
 
-    let path = newfile::create(&dir, &newfile::stem(u128::from(first.hlc)), EXT, |tmp| {
+    // Segments written one after another may share a clock value.
+    let stem = free_stem(&dir, &[], || newfile::stem(u128::from(first.hlc)));
+    let path = newfile::create(&dir, &stem, EXT, |tmp| {
         let mut file = File::create_new(tmp)?;
         file.write_all(body.as_bytes())?;
         // Unlike the hook, the log is flushed: a record is not lost to a
