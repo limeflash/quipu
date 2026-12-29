@@ -266,6 +266,21 @@ fn remove_segment(path: &Path) {
     let _ = fs::remove_file(path.with_extension(COVERS));
 }
 
+/// A name for an output that no segment has or had. An output made again
+/// from an earlier one starts with the same record, so its name differs in
+/// the random part alone: with the name of an input it would replace that
+/// input, and then be removed as one, with every record it holds.
+fn free_stem(dir: &Path, originals: &[String], mut next: impl FnMut() -> String) -> String {
+    loop {
+        let stem = next();
+        let name = format!("{stem}.{EXT}");
+        let taken = dir.join(&name).exists() || dir.join(format!("{stem}.{COVERS}")).exists();
+        if !taken && !originals.contains(&name) {
+            return stem;
+        }
+    }
+}
+
 fn compact_dir(dir: &Path, policy: &Policy, done: &mut Compacted) -> io::Result<()> {
     let Some(root) = dir.parent() else {
         return Ok(());
@@ -410,7 +425,8 @@ fn compact_dir(dir: &Path, policy: &Policy, done: &mut Compacted) -> io::Result<
         if taken.len() < policy.min_inputs.max(2) || versions.is_empty() {
             continue;
         }
-        let stem = newfile::stem(u128::from(versions[0].hlc));
+        let order = u128::from(versions[0].hlc);
+        let stem = free_stem(dir, &originals, || newfile::stem(order));
         let list = originals.join("\n") + "\n";
         newfile::create(dir, &stem, COVERS, |tmp| {
             let mut file = File::create_new(tmp)?;
@@ -939,6 +955,18 @@ mod tests {
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    #[test]
+    fn an_output_never_takes_the_name_of_a_segment() {
+        let dir = newfile::scratch("log-free-stem");
+        fs::write(dir.join(format!("a.{EXT}")), "").unwrap();
+        fs::write(dir.join(format!("b.{COVERS}")), "").unwrap();
+        let mut names = ["a", "b", "c", "d"].iter().map(|n| n.to_string());
+        let originals = [format!("c.{EXT}")];
+        let stem = free_stem(&dir, &originals, || names.next().unwrap());
+        assert_eq!(stem, "d");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
