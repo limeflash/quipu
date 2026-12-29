@@ -473,7 +473,7 @@ pub fn trigrams(word: &str) -> Vec<u64> {
 /// How many results a search returns when the query does not say.
 pub const DEFAULT_LIMIT: usize = 5;
 
-fn is_stopword(term: &str) -> bool {
+pub(crate) fn is_stopword(term: &str) -> bool {
     STOPWORDS.iter().any(|word| stem(word) == term)
 }
 

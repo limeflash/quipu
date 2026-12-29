@@ -8,7 +8,7 @@ use crate::prompt::Draft;
 use crate::record::{
     self, BY_HAND, CAPTURED, EVOLVING, EXCHANGE, LEARNING, USER_KINDS, USER_SCOPE, Version, id_hex,
 };
-use crate::search::{Query, whole_words};
+use crate::search::{Query, is_stopword, whole_words};
 use crate::trust;
 
 use super::events::{STALE_CLAIM_SECS, captured_at};
@@ -62,6 +62,61 @@ fn denials(text: &str) -> usize {
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .filter(|word| WORDS.contains(word) || word.ends_with("n't"))
         .count()
+}
+
+/// The values in a text, in its order: every number, digit run by digit run
+/// (`1.2.3` is three), and every letter that stands alone (`5 s`, `5s`,
+/// `drive C`). [`whole_words`] has neither the short ones nor the order. Left
+/// out are words of one letter, `e.g.`, and the endings in `it's` and
+/// `file(s)`.
+fn values(text: &str) -> Vec<String> {
+    let text = text
+        .to_lowercase()
+        .replace('\u{2019}', "'")
+        .replace("e.g.", " ")
+        .replace("i.e.", " ");
+    let mut out = Vec::new();
+    // The two characters before the run.
+    let mut before = (' ', ' ');
+    let chars: Vec<char> = text.chars().collect();
+    for run in chars.chunk_by(|a, b| {
+        a.is_alphanumeric() && b.is_alphanumeric() && a.is_numeric() == b.is_numeric()
+    }) {
+        let word = String::from_iter(run);
+        if run[0].is_numeric() {
+            let negative = before.1 == '-' && !before.0.is_alphanumeric();
+            out.push(if negative { format!("-{word}") } else { word });
+        } else if run.len() == 1 && run[0].is_alphabetic() {
+            let ending = match before {
+                (c, '\'') => c.is_alphanumeric() || "`\")]".contains(c),
+                (c, '(') => c.is_alphabetic() && word == "s",
+                _ => false,
+            };
+            // The Russian second is spelled as the word for "with".
+            let second =
+                word == "с" && (before.1.is_numeric() || before.1 == ' ' && before.0.is_numeric());
+            let is_word = is_stopword(&word) || ["i", "а"].contains(&word.as_str());
+            if !ending && (second || !is_word) {
+                out.push(word);
+            }
+        }
+        for c in run {
+            before = (before.1, *c);
+        }
+    }
+    out
+}
+
+/// Whether `new` states something that `old` does not: a word it lacks, a
+/// value it lacks or has in another place, or a "not" that came or went.
+fn says_otherwise(old: &str, new: &str) -> bool {
+    let known = whole_words(old);
+    let had = values(old);
+    let mut had = had.iter();
+    denials(old) != denials(new)
+        || whole_words(new).iter().any(|word| !known.contains(word))
+        // Values that only went away change nothing: the rest are in order.
+        || !values(new).iter().all(|value| had.any(|h| h == value))
 }
 
 /// How much a text says: its length plus a bonus for words the other lacks.
@@ -376,14 +431,12 @@ impl Session<'_> {
                 continue;
             }
             // What changed has its last wording, however short: a rule by any
-            // difference, another fact by a word that is new ("port 5433") or
-            // by a "not" that came or went.
+            // difference, another fact by a word or a value that is new ("port
+            // 5433", "8 s") or by a "not" that came or went.
             let changed = if version.project == USER_SCOPE {
                 normalized(&old_text) != normalized(&text)
             } else {
-                let known = whole_words(&old_text);
-                denials(&old_text) != denials(&text)
-                    || whole_words(&text).iter().any(|word| !known.contains(word))
+                says_otherwise(&old_text, &text)
             };
             let keep_text =
                 later || !changed && richness(&old_text, &text) >= richness(&text, &old_text);
@@ -485,6 +538,79 @@ mod tests {
                 .unwrap();
             assert!(hits.iter().any(|h| h.record.what == new), "{new}");
             fs::remove_dir_all(&space).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_fact_that_differs_in_one_character_has_the_new_wording() {
+        for (old, new) in [
+            ("The request timeout is 5 s.", "The request timeout is 8 s."),
+            ("The request timeout is 5 s.", "The request timeout is 5 m."),
+            (
+                "Backups are written to drive C.",
+                "Backups are written to drive D.",
+            ),
+            (
+                "The parser is pinned to 1.2.3.",
+                "The parser is pinned to 1.3.2.",
+            ),
+            ("请求超时为 5 秒。", "请求超时为 8 秒。"),
+        ] {
+            let space = temp_space();
+            for (session, from, what) in [("s1", 1, old), ("s2", 10, new)] {
+                turn(&space, session, from);
+                let reply = format!(
+                    r#"{{"records":[{{"kind":"config","title":"Service settings","what":"{what}","sources":[2]}}],"summary":{{"goal":"More"}}}}"#
+                );
+                drain(&opts(&space, false), &chain(&space, vec![Ok(&reply)])).unwrap();
+            }
+            let hits = Index::open(&space)
+                .unwrap()
+                .search(&Query {
+                    text: "service settings",
+                    kind: Some("config"),
+                    ..Query::default()
+                })
+                .unwrap();
+            assert_eq!(hits.len(), 1, "one record, with a history: {new}");
+            assert_eq!(hits[0].record.what, new);
+            fs::remove_dir_all(&space).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_value_counts_by_its_place_and_not_by_how_it_is_written() {
+        for (old, new) in [
+            ("Timeout 5 s, 3 retries", "Timeout 3 s, 3 retries"),
+            ("Timeout 5 s, 3 retries", "Timeout 3 s, 5 retries"),
+            ("Port 5432, then 5433", "Port 5433, then 5432"),
+            ("Written to drive 'C'", "Written to drive 'D'"),
+            ("Waits 1,5 s", "Waits 5,1 s"),
+            ("The offset is -5 here", "The offset is 5"),
+            ("Waits 5 (m) here", "Waits 5 (s)"),
+            ("Таймаут 5 м.", "Таймаут 5 с."),
+        ] {
+            assert!(says_otherwise(old, new), "{new}");
+        }
+        for (old, new) in [
+            ("It gives up after 5s", "It gives up after 5 s"),
+            ("Retries are 5 by default", "Retries are '5'"),
+            ("Signs with S3 v4 headers", "Signs with S3's v4 headers"),
+            ("Pinned to v1.2.3 here", "Pinned to 1.2.3."),
+            ("The threshold is 0,5", "The threshold is 0.5"),
+            ("Removes the stale files", "Removes the stale file(s)"),
+            ("A cache (Redis) is used", "A cache, e.g. Redis, is used"),
+            ("Reads cargo's config", "Reads `cargo`'s config"),
+            ("Timeout is 5 s, set here", "A timeout is 5 s. I set here"),
+            ("The hook's file isn't read", "The hook’s file isn’t read"),
+            ("Waits 5 s, then 3 retries", "Waits 5 s"),
+            ("Порог 5, не менять", "А порог 5"),
+        ] {
+            let fresh: Vec<_> = whole_words(new)
+                .into_iter()
+                .filter(|w| !whole_words(old).contains(w))
+                .collect();
+            assert!(!says_otherwise(old, new), "{new}: {fresh:?}");
         }
     }
 
