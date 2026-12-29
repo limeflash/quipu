@@ -213,6 +213,24 @@ fn the_plan_shows_all_that_goes_and_touches_nothing() {
 }
 
 #[test]
+fn a_phrase_is_found_in_the_event_that_ends_a_record() {
+    let space = space::init_in(&newfile::scratch("erase-event"), "personal").unwrap();
+    let me = machine_of(&space);
+    let asked = version(TARGET, 100, me, "config", TITLE, "It is a router.");
+    let beside = Version {
+        ends_when: format!("{SECRET} is changed"),
+        ..version(TOLD, 200, me, "config", "A stand-in", "Use the old rack.")
+    };
+    log::append(&space, me, &[asked, beside]).unwrap();
+    let request = Request {
+        phrase: SECRET.into(),
+        ..request()
+    };
+    let plan = plan(&space, &request).unwrap();
+    assert_eq!(plan.records.len(), 2);
+}
+
+#[test]
 fn erased_text_is_nowhere_and_cannot_come_back() {
     let space = filled("erase");
     let kept = others(&space);

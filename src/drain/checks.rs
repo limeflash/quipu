@@ -67,7 +67,11 @@ impl Session<'_> {
         if !draft.sources.is_empty() || prompts.iter().all(|p| p.trim().is_empty()) {
             return Ok(None);
         }
-        let user = said_message(prompts, &format!("{}. {}", draft.title, draft.what));
+        let mut statement = format!("{}. {}", draft.title, draft.what);
+        if !draft.ends_when.is_empty() {
+            statement.push_str(&format!(" Ends when: {}", draft.ends_when));
+        }
+        let user = said_message(prompts, &statement);
         let said = kept.check("said", &user, || self.stated_and_lasting(&user))?;
         let Some(allows) = said else {
             return Ok(None);

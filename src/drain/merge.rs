@@ -193,6 +193,7 @@ impl Session<'_> {
     /// before lessons had a kind of their own, then becomes the lesson.
     fn known_trap(&self, record: &Version) -> bool {
         [LEARNING, "bugfix", "discovery"].contains(&record.kind.as_str())
+            && !record.temporary()
             && record.topic_key.is_empty()
             && record.origin != BY_HAND
             && !record.deleted
@@ -253,6 +254,31 @@ impl Session<'_> {
         }
         // What later work has said of the same thing stands.
         let replaced = index.superseded()?;
+        // More about a temporary record does not make it last: it keeps its
+        // event until a draft replaces it. A draft with a topic, or one that
+        // replaces it or a lasting record, is about the usual state.
+        let more = draft.updates.iter().filter_map(shown).find(|r| {
+            r.temporary()
+                && r.origin != BY_HAND
+                && r.project == project
+                && !draft
+                    .supersedes
+                    .iter()
+                    .filter_map(shown)
+                    .any(|s| s.id == r.id || !s.temporary())
+        });
+        if let Some(old) = more
+            && draft.ends_when.is_empty()
+            && draft.topic_key.is_empty()
+            && draft.kind != LEARNING
+        {
+            draft.ends_when.clone_from(&old.ends_when);
+        }
+        // A temporary record reaches no lasting one, whatever the model named.
+        let temporary = !draft.ends_when.is_empty();
+        if temporary {
+            draft.topic_key.clear();
+        }
         let ids = draft.updates.iter().chain(&draft.supersedes);
         let mut named: Vec<u128> = ids.filter_map(shown).map(|r| r.id).collect();
         if !draft.topic_key.is_empty() {
@@ -281,20 +307,22 @@ impl Session<'_> {
             .supersedes
             .iter()
             .filter_map(shown)
+            .filter(|r| !temporary || r.temporary())
             .map(|r| r.id)
             .take(MAX_SUPERSEDES)
             .collect();
         // The record this draft continues, which stays in its project: one
         // this session captured itself, but no exchange, which holds what was
         // said, and none that was replaced, or the draft would stay hidden
-        // with it. Two kinds may name a record of an earlier session: a changed
-        // rule about the user, and a trap met again.
+        // with it. Three may name a record of an earlier session: a changed
+        // rule about the user, a trap met again, and a temporary state.
         let continued = draft.updates.iter().filter_map(shown).find(|r| {
-            r.project == project
+            r.temporary() == temporary
+                && r.project == project
                 && r.kind != EXCHANGE
                 && !replaced.contains_key(&r.id)
                 && (mine.iter().any(|m| m.id == r.id)
-                    || (about_user && r.origin != BY_HAND && !r.deleted)
+                    || ((about_user || temporary) && r.origin != BY_HAND && !r.deleted)
                     || (draft.kind == LEARNING && self.known_trap(r)))
         });
         let mut version = self.place(draft, trust, project, cited, index, continued)?;
@@ -331,6 +359,7 @@ impl Session<'_> {
             trust: trust.to_string(),
             branch: self.branches.get(project).cloned().unwrap_or_default(),
             until: draft.until.clone(),
+            ends_when: draft.ends_when.clone(),
             ..Version::default()
         };
 
@@ -353,7 +382,7 @@ impl Session<'_> {
         if !draft.topic_key.is_empty() && EVOLVING.contains(&version.kind.as_str()) {
             let (id, closed) = index.topic(project, &draft.topic_key)?;
             match index.by_prefix(&id_hex(id))? {
-                Some(old) if old.origin == BY_HAND && !old.deleted => {}
+                Some(old) if (old.origin == BY_HAND || old.temporary()) && !old.deleted => {}
                 Some(old) if !old.deleted => {
                     self.rewrites(&mut version, &old);
                     version.kind = old.kind;
@@ -416,9 +445,19 @@ impl Session<'_> {
             limit: 5,
             ..Query::default()
         };
-        for hit in index.search(&query)? {
+        let mut hits = index.search(&query)?;
+        // The usual state and its stand-in are alike: a draft without the
+        // condition belongs to the one whose words it has.
+        if hits.iter().any(|hit| hit.record.temporary()) {
+            let alike = |old: &Version| likeness(&format!("{} {}", old.title, old.what), &text);
+            hits.sort_by(|a, b| alike(&b.record).total_cmp(&alike(&a.record)));
+        }
+        for hit in hits {
             let old = hit.record;
             let old_text = format!("{} {}", old.title, old.what);
+            if version.temporary() && !old.temporary() {
+                continue;
+            }
             let later = self.came_later(&old, &version.sources);
             let mut replaced = self.outdated.iter().filter(|_| !later);
             if old.origin == BY_HAND
@@ -438,6 +477,23 @@ impl Session<'_> {
             } else {
                 says_otherwise(&old_text, &text)
             };
+            // Likeness alone does not end a temporary record: that the usual
+            // state is told again does not say that it is back. What follows
+            // is less alike, and must not take the words of the stand-in.
+            if !version.temporary() && old.temporary() && changed {
+                break;
+            }
+            // A fact that changed has the last day it was told with, or none.
+            let until = if later || !changed && version.until.is_empty() {
+                old.until.clone()
+            } else {
+                version.until.clone()
+            };
+            let ends_when = if version.temporary() && !later {
+                version.ends_when.clone()
+            } else {
+                old.ends_when.clone()
+            };
             let keep_text =
                 later || !changed && richness(&old_text, &text) >= richness(&text, &old_text);
             self.rewrites(&mut version, &old);
@@ -454,9 +510,13 @@ impl Session<'_> {
                     seen: version.seen,
                     sources: version.sources,
                     based_on: version.based_on,
+                    until,
+                    ends_when,
                     ..old
                 });
             }
+            version.until = until;
+            version.ends_when = ends_when;
             version.topic_key = old.topic_key;
             return Ok(version);
         }
@@ -478,6 +538,250 @@ mod tests {
     use crate::record::short_id;
     use std::fs;
     use std::path::Path;
+
+    /// Drains one turn of `session` with a reply that holds one record.
+    fn told(space: &Path, session: &str, from: usize, record: &str) {
+        turn(space, session, from);
+        let reply = format!(r#"{{"records":[{record}],"summary":{{"goal":"More"}}}}"#);
+        drain(&opts(space, false), &chain(space, vec![Ok(&reply)])).unwrap();
+    }
+
+    /// The records of kind `config` that stand, oldest first.
+    fn standing(space: &Path) -> Vec<Version> {
+        let index = Index::open(space).unwrap();
+        let replaced = index.superseded().unwrap();
+        let mut out = index.by_project("", 50).unwrap();
+        out.retain(|r| r.kind == "config" && !r.deleted && !replaced.contains_key(&r.id));
+        out.sort_by_key(|r| r.hlc);
+        out
+    }
+
+    const LASTING: &str = r#"{"kind":"config","title":"Hook package source","what":"All packages of this project come from the registry.","topic_key":"config/source","sources":[2]}"#;
+
+    fn mirror(what: &str, more: &str) -> String {
+        format!(
+            r#"{{"kind":"config","title":"Hook package source","what":"All packages of this project come from the {what}.","sources":[2]{more}}}"#
+        )
+    }
+
+    const EVENT: &str = r#","ends_when":"the registry answers again""#;
+
+    #[test]
+    fn a_temporary_record_leaves_the_lasting_one_and_is_closed_by_a_link() {
+        for named in ["updates", "supersedes", "topic_key", ""] {
+            let space = temp_space();
+            told(&space, "s1", 1, LASTING);
+            let usual = standing(&space).remove(0);
+            let link = match named {
+                "" => String::new(),
+                "topic_key" => r#","topic_key":"config/source""#.into(),
+                _ => format!(r#","{named}":"{}""#, short_id(usual.id)),
+            };
+            // In the same session, where `updates` would rewrite.
+            told(
+                &space,
+                "s1",
+                10,
+                &mirror("mirror", &format!("{EVENT}{link}")),
+            );
+            let both = standing(&space);
+            assert_eq!(both.len(), 2, "{named}");
+            assert_eq!(both[0], usual, "{named}: untouched");
+            assert!(both[1].temporary() && both[1].topic_key.is_empty());
+
+            let closes = |id| {
+                format!(
+                    r#"{{"kind":"config","title":"Registry is back","what":"The registry works, no mirror is needed.","supersedes":"{}"}}"#,
+                    short_id(id)
+                )
+            };
+            told(&space, "s1", 20, &closes(both[1].id));
+            let after = standing(&space);
+            assert_eq!(after.len(), 2, "{named}");
+            assert_eq!(after[0], usual);
+            assert!(after[1].supersedes.contains(&both[1].id) && !after[1].temporary());
+
+            // The next outage is a record of its own.
+            told(&space, "s3", 30, &mirror("mirror", EVENT));
+            let again = standing(&space);
+            assert_eq!(again.len(), 3, "{named}");
+            assert!(again[2].temporary() && again[2].id != both[1].id);
+            fs::remove_dir_all(&space).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_temporary_record_met_again_keeps_or_changes_its_event() {
+        let space = temp_space();
+        told(&space, "s1", 1, LASTING);
+        told(&space, "s2", 10, &mirror("mirror", EVENT));
+        let usual = standing(&space).remove(0);
+        let first = standing(&space).remove(1);
+
+        // Said again without the condition: confirmed, still temporary, and
+        // the lasting record like it does not take the words.
+        told(&space, "s3", 20, &mirror("mirror", ""));
+        let now = standing(&space);
+        assert_eq!((now.len(), &now[0]), (2, &usual));
+        assert_eq!((now[1].id, &now[1].ends_when), (first.id, &first.ends_when));
+        assert!(now[1].sources.iter().max() > first.sources.iter().max());
+
+        // The usual state told again ends nothing.
+        told(&space, "s4", 30, &mirror("registry", ""));
+        let now = standing(&space);
+        assert_eq!(now.len(), 2);
+        assert!(now.iter().any(|r| r.id == first.id && r.temporary()));
+
+        // Only the event changed.
+        let other = r#","ends_when":"the new registry is open""#;
+        told(&space, "s5", 40, &mirror("mirror", other));
+        let now = standing(&space);
+        assert_eq!(now.len(), 2);
+        let stand_in = now.iter().find(|r| r.temporary()).unwrap();
+        assert_eq!(
+            (stand_in.id, &*stand_in.ends_when),
+            (first.id, "the new registry is open")
+        );
+
+        // A session of before, read late, does not bring the old event back.
+        told(&space, "s6", 34, &mirror("mirror", EVENT));
+        let now = standing(&space);
+        let stand_in = now.iter().find(|r| r.temporary()).unwrap();
+        assert_eq!(stand_in.ends_when, "the new registry is open");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn more_about_a_temporary_record_does_not_make_it_last() {
+        let space = temp_space();
+        told(&space, "s1", 1, LASTING);
+        told(&space, "s2", 10, &mirror("mirror", EVENT));
+        let first = standing(&space).remove(1);
+        for (session, from) in [("s2", 20), ("s3", 30)] {
+            let more = format!(
+                r#"{{"kind":"config","title":"Hook mirror wants a token","what":"Set MIRROR_TOKEN in session {session}.","updates":"{}"}}"#,
+                short_id(first.id)
+            );
+            told(&space, session, from, &more);
+            let now = standing(&space);
+            assert_eq!(now.len(), 2, "{session}");
+            let stand_in = now.iter().find(|r| r.id == first.id).unwrap();
+            assert_eq!(stand_in.ends_when, first.ends_when);
+            assert!(stand_in.what.contains(session));
+        }
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_stand_in_read_late_does_not_come_after_the_state_it_stood_in_for() {
+        let space = temp_space();
+        turn(&space, "s1", 1);
+        turn(&space, "s2", 10);
+        let reply =
+            |record: &str| format!(r#"{{"records":[{record}],"summary":{{"goal":"More"}}}}"#);
+        let late = || Err(Class::Transient);
+        let usual = reply(LASTING);
+        for (minute, script) in [(0, vec![late()]), (3, vec![Ok(&*usual), late()])] {
+            drain(&opts_after(&space, minute), &chain(&space, script)).unwrap();
+        }
+        let link = format!(
+            r#"{EVENT},"supersedes":"{}""#,
+            short_id(standing(&space)[0].id)
+        );
+        let older = reply(&mirror("mirror", &link));
+        drain(&opts_after(&space, 6), &chain(&space, vec![Ok(&older)])).unwrap();
+        let now = standing(&space);
+        assert!(now.len() == 1 && !now[0].temporary());
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_lesson_does_not_end_a_temporary_record_or_take_its_place() {
+        let space = temp_space();
+        told(&space, "s1", 1, &mirror("mirror", EVENT));
+        let id = standing(&space)[0].id;
+        let lesson = format!(
+            r#"{{"kind":"learning","title":"Hook package source","what":"The mirror lags by a day.","updates":"{}"}}"#,
+            short_id(id)
+        );
+        told(&space, "s1", 10, &lesson);
+        assert!(standing(&space)[0].temporary());
+
+        // A temporary finding of another session is no trap met again.
+        let finding = format!(
+            r#"{{"kind":"discovery","title":"Hook mirror lags by a day","what":"New versions are missing."{EVENT}}}"#
+        );
+        told(&space, "s2", 20, &finding);
+        let lesson = r#"{"kind":"learning","title":"Hook mirror lags by a day","what":"Wait a day after a release."}"#;
+        told(&space, "s3", 30, lesson);
+        let all = Index::open(&space).unwrap().by_project("", 50).unwrap();
+        let count = |kind: &str| all.iter().filter(|r| r.kind == kind).count();
+        assert_eq!((count("discovery"), count("learning")), (1, 2));
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_stand_in_told_in_other_words_does_not_reach_the_lasting_record() {
+        let long = |what: &str, more: &str| {
+            format!(
+                r#"{{"kind":"config","title":"Hook package source","what":"All packages and all images of this project always {what}.","sources":[2]{more}}}"#
+            )
+        };
+        let space = temp_space();
+        told(&space, "s1", 1, &long("come from the registry", ""));
+        told(&space, "s2", 10, &long("come from the mirror", EVENT));
+        let before = standing(&space);
+        assert_eq!(before.len(), 2);
+        told(&space, "s3", 20, &long("now come from the mirror", ""));
+        let now = standing(&space);
+        assert_eq!(&now[..2], &before[..]);
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn a_stand_in_that_became_the_usual_state_replaces_both() {
+        let space = temp_space();
+        told(&space, "s1", 1, LASTING);
+        told(&space, "s1", 10, &mirror("mirror", EVENT));
+        let [usual, stand_in] = &standing(&space)[..] else {
+            panic!("two records");
+        };
+        let good = format!(
+            r#"{{"kind":"config","title":"Hook packages for good","what":"The registry is given up, the mirror stays.","updates":"{}","supersedes":["{}","{}"]}}"#,
+            short_id(stand_in.id),
+            short_id(usual.id),
+            short_id(stand_in.id)
+        );
+        told(&space, "s1", 20, &good);
+        let now = standing(&space);
+        assert!(now.len() == 1 && !now[0].temporary(), "{now:?}");
+        fs::remove_dir_all(&space).unwrap();
+    }
+
+    #[test]
+    fn the_last_day_of_a_fact_survives_when_it_is_met_again() {
+        let day = r#","until":"2027-03-01""#;
+        let other = r#","until":"2027-01-01""#;
+        // (told first, told again, with a new word, the day it then has)
+        for (first, second, more, kept) in [
+            (day, "", "", "2027-03-01"),
+            ("", day, "", "2027-03-01"),
+            (other, day, "", "2027-03-01"),
+            (other, day, " only", "2027-03-01"),
+            (day, "", " only", ""),
+        ] {
+            let space = temp_space();
+            told(&space, "s1", 1, &mirror("mirror", first));
+            told(&space, "s2", 10, &mirror(&format!("mirror{more}"), second));
+            let now = standing(&space);
+            assert_eq!(
+                (now.len(), &*now[0].until),
+                (1, kept),
+                "{first} {second} {more}"
+            );
+            fs::remove_dir_all(&space).unwrap();
+        }
+    }
 
     #[test]
     fn the_same_fact_again_reinforces_instead_of_duplicating() {

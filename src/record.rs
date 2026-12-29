@@ -112,6 +112,10 @@ pub struct Version {
     /// After it the record is kept for history but left out of the
     /// session-start block.
     pub until: String,
+    /// The event that ends a temporary stand-in, one line. Empty for a
+    /// record that holds until something changes (DESIGN.md §3.11). An older
+    /// version of Quipu drops it from a record it takes in.
+    pub ends_when: String,
     /// The person was asked about this permission and said yes (see
     /// `permission`). Never set by the drain, and lost when it rewrites the
     /// record: the yes was to these words.
@@ -119,6 +123,29 @@ pub struct Version {
 }
 
 impl Version {
+    /// Whether the record stands in for the usual state for a while.
+    pub fn temporary(&self) -> bool {
+        !self.ends_when.is_empty()
+    }
+
+    /// When work last showed what the record says, in seconds. Not `hlc`:
+    /// moving or restoring a record writes a version and confirms nothing.
+    pub fn confirmed_at(&self) -> u64 {
+        self.sources
+            .iter()
+            .filter_map(|s| crate::drain::events::captured_at(s))
+            .max()
+            .map(|n| n / 1_000_000_000)
+            .unwrap_or(self.hlc / 1000)
+    }
+
+    /// Whether a temporary record was last confirmed so long ago that it may
+    /// well be over. A time as far in the future comes of a wrong clock.
+    pub fn long_unconfirmed(&self, now: u64) -> bool {
+        const UNCONFIRMED_SECS: u64 = 14 * 24 * 60 * 60;
+        self.temporary() && self.confirmed_at().abs_diff(now) > UNCONFIRMED_SECS
+    }
+
     /// Whether the record's `until` day is before `today` (`YYYY-MM-DD`).
     pub fn ended(&self, today: &str) -> bool {
         !self.until.is_empty() && self.until.as_str() < today
@@ -185,6 +212,7 @@ impl Version {
             ("topic_key", &self.topic_key),
             ("branch", &self.branch),
             ("until", &self.until),
+            ("ends_when", &self.ends_when),
         ] {
             if !value.is_empty() {
                 m.push((key.to_string(), s(value)));
@@ -276,12 +304,31 @@ impl Version {
             trust: text("trust"),
             branch: text("branch"),
             until: text("until"),
+            ends_when: text("ends_when"),
             based_on: v.str_at("base").and_then(|base| {
                 let (hlc, machine) = base.split_once('-')?;
                 Some((hlc.parse().ok()?, u64::from_str_radix(machine, 16).ok()?))
             }),
         })
     }
+}
+
+/// Most characters of [`Version::ends_when`].
+const EVENT_LIMIT: usize = 160;
+
+/// The event of a temporary record as it is kept: one line, redacted before
+/// it is cut, or half a secret would be left.
+pub fn event_line(text: &str) -> String {
+    let text = crate::redact::redact(text);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(EVENT_LIMIT)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 pub fn id_hex(id: u128) -> String {
@@ -350,6 +397,23 @@ mod tests {
         assert!(!text.contains("\"why\""), "empty fields must be omitted");
         let tomb = Version { deleted: true, ..v };
         assert_eq!(Version::from_json(&tomb.to_json()), Some(tomb));
+    }
+
+    #[test]
+    fn temporary_round_trip_and_confirmation_age() {
+        let mut v = sample();
+        assert!(!json::to_string(&v.to_json()).contains("ends_when"));
+        assert_eq!(Version::from_json(&v.to_json()), Some(v.clone()));
+        v.ends_when = "service returns".into();
+        v.sources = vec![format!("{:020}-1-abcd", 100_000_000_000_u64)];
+        assert_eq!(Version::from_json(&v.to_json()), Some(v.clone()));
+        assert_eq!(v.confirmed_at(), 100);
+        assert!(!v.long_unconfirmed(100 + 14 * 86400));
+        assert!(v.long_unconfirmed(100 + 15 * 86400));
+        // A clock an hour behind, and one a month behind.
+        v.sources = vec![format!("{:020}-1-abcd", 40 * 86400 * 1_000_000_000_u64)];
+        assert!(!v.long_unconfirmed(40 * 86400 - 3600));
+        assert!(v.long_unconfirmed(10 * 86400));
     }
 
     #[test]

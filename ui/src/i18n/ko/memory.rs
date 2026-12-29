@@ -219,6 +219,22 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "고정됨. 순서와 상관없이 지도에서 색을 유지합니다",
     ),
+    // A record: temporary
+    ("Temporary, until: {event}", "임시, 종료 조건: {event}"),
+    ("temporary", "임시"),
+    (
+        "A temporary stand-in. Agents are given it with a note to check first whether this has happened. Last confirmed {day}",
+        "임시로 대신하는 기록이에요. 에이전트에게는 이 일이 이미 일어났는지 먼저 확인하라는 메모와 함께 제공돼요. 마지막 확인: {day}",
+    ),
+    (
+        "It was a temporary stand-in. Kept for history. Last confirmed {day}",
+        "임시로 대신하던 기록이에요. 이력으로 보관돼요. 마지막 확인: {day}",
+    ),
+    ("Left out of the session-start block because it was deleted", "삭제되어 세션 시작 블록에서 제외돼요"),
+    (
+        "Can be listed in the session-start block of {project}, as a title with its event, while it is among the newest. If long unconfirmed, it goes after the others",
+        "최신 기록에 속하는 동안 {project}의 세션 시작 블록에 제목과 종료 조건으로 들어갈 수 있어요. 오래 확인되지 않으면 다른 기록 뒤에 놓여요",
+    ),
     // Overview: agents using the memory, a column of bricks for each day
     (
         "Agents used the memory",

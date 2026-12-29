@@ -98,6 +98,7 @@ A **record** is a sequence of immutable **versions**. The newest version by `(hl
 | `trust` | The lowest level of what the record was made from: `external` (its batch read something from outside this machine), `user` (said by the user, confirmed by the second check), or empty for local work. A rewrite never raises it. Added 2026-12-06 (gbrain.md §2) |
 | `branch` | The branch the work was on when it was not the repository's default one (`origin/HEAD`, else `main` or `master`); empty on the default branch, a detached head and outside a repository. Read from the worktree's `HEAD` when the batch is drained, not at capture, so a checkout in between files it under the new branch. Shown on the record; it does not filter anything yet. Added 2026-12-20 |
 | `until` | The last day the record holds, `YYYY-MM-DD`, given by the model only for a fact that stops on a date the log states (an expiry, a planned outage). After that day the record is kept and found, marked `ended`, and left out of the session-start block. Added 2026-12-20 |
+| `ends_when` | The event that ends a temporary stand-in ("registry.npmjs.org answers again"), one line of at most 160 characters. Empty for everything else (§3.11). Added 2026-12-29 |
 
 - **Body shape — decision:** keep the fork's What/Why/Where/Learned topic record, and apply Honcho's *explicit-fact contract* to its text: self-contained, no unresolved pronouns, absolute dates, identifiers verbatim, each record cites its sources. **Source:** the fork's shape is the one with a measurement (45 useful of 60, lessons.md); the contract is honcho.md §2.2 (`deriver/prompts.py:69-87`) and §10.1.1. **Rejected for now:** Honcho's one-atomic-fact-per-row. It is unmeasured on coding sessions (honcho.md §10.3.1) and multiplies rows; it is eval arm B (§12.2), and replaces the default only if it wins there.
 - **Two levels — decision:** `captured`/`agent`/`imported` records are *explicit*: session-pure, changed only by their own writer path. `derived` records may span sessions and must cite existing ids. **Source:** honcho.md §1.2, §4.2 safeguards (`agent_tools.py:770-830, 1380-1391`), §10.1.3. It also keeps sync conflicts to keyed records and cards.
@@ -294,6 +295,40 @@ A captured record about the user that lets an agent do something hard to take ba
 - **Switching** from `model` works off what waited for a model: an exchange already written gets what its turn did as its next version. Switching back does not redo those turns.
 - **Search words** (`labels`) are written as the next version of an exchange that is on disk already. When the model gives none, the queue empties all the same and the exchange is asked for again (`state/without-words`): at most five such with the exchanges of a turn's end, each until a model that answers has given nothing usable three times; an unreachable model or a limit does not count. At most the 500 latest wait, and `quipu status` counts them. Each exchange is a request of its own and shows nothing else, at most 6,000 characters of it, so that a small model on this machine is enough. It is asked for English words and, for an exchange in another language, for the main words of that one too. Of the reply only a list of words is read: at most twelve, each redacted and of at most four words and 40 characters. A sentence is dropped, so is anything else the model says, and a reply with no usable word is sent back once.
 - **What is lost:** no decisions, lessons, rules about the user or summaries are drawn from the work. `quipu status` says so.
+
+### 3.11 Temporary records (2026-12-29)
+
+"Use this mirror until the registry is back" is true for a while and has no date. `until` cannot hold it, so it stood as current until something replaced it, and what replaced it could be missed. Worse, it could itself replace the lasting fact ("packages come from the registry"), which is the one that holds once the registry is back.
+
+A record with `ends_when` is **temporary**: it stands in for the usual state until the event named there. The event is written so that a reader can check it.
+
+**A temporary record never replaces or rewrites a lasting one.** The code keeps this, whatever the model names. Both stand, the temporary one marked. Only a draft that names it in `supersedes` closes it, by the link and never by rewriting it: a link goes by id, so it also holds against a later version of the temporary record from a machine that was offline.
+
+| Step of §3.4 | The draft is temporary | The draft is lasting |
+|---|---|---|
+| `supersedes` | Reaches temporary records only | As before |
+| 1. Continuation | Only of a temporary record, also one of an earlier session | Of a temporary record: the draft is more about it and takes over its event ("the mirror wants a token" does not make the mirror last). With a topic key, or when it also replaces a lasting record, it is about the usual state and continues only a lasting one |
+| 2. Topic key | It has none: the key belongs to the usual state | As before |
+| Lesson met again | A lesson is never temporary | Never lands on a temporary record |
+| 3–4. The same again, stored one lasting | Passed over: the draft stands beside it | As before |
+| 3–4. The same again, stored one temporary | Reinforced; the draft's event is taken unless the record came later | Nothing new in it: reinforced, `ends_when` stays. Something changed: a record of its own, which also leaves a lasting one that is less alike as it was. Likeness alone ends nothing: the usual state told again does not say that it is back |
+
+**Its age** counts from the last confirmation: the newest time among `sources`, and `hlc` only when they hold none. Moving or restoring a record writes a new version and confirms nothing.
+
+**Reading.** Everything is compared at read time, so a machine that slept is no special case.
+- `mem_search`, `mem_get` and the timeline mark it and say when it was last confirmed; the first two add a note to check the event first. A replaced, deleted or ended record has no such note.
+- The session-start block and the block of a second project name the event after the title. Not confirmed for 14 days *(tune: a guess, not measured)*, it goes behind the other recent records, where a full block may have no room for it, but is not hidden for its age: a stand-in in daily use is not written down again, so silence does not show that it is over, and "no merges during the freeze" must not vanish. A time further than that in the future counts as long ago, not as fresh.
+- With `until` as well, whichever comes first ends it.
+- Search ranking is unchanged.
+
+**The event is text like any other field**: redacted, part of what a person is asked about in a permission (§3.10; the same permission with another event is not asked about again), read by the detector of planted orders (§7), searched by an erasure. It is not indexed; the writer names it in `what` too.
+
+**An older version of Quipu drops the field** when it takes in or rewrites a record, and the record is then an ordinary one. So the reading side is released first, and the writer sets the field only in a version after it.
+
+**By hand:** taking a temporary record away is the ordinary `forget`; the lasting one beside it was never gone. `restore` refuses a temporary record that was replaced, since it would replace the state that holds now.
+
+**Not done:** checking the event (network, commands), timers, deleting, finding conditions in records written before.
+
 
 ## 4. Storage and search
 

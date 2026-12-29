@@ -43,6 +43,9 @@ pub struct Draft {
     pub sources: Vec<usize>,
     /// The last day the record holds, `YYYY-MM-DD`, or empty.
     pub until: String,
+    /// The event that ends a temporary stand-in, or empty (DESIGN.md §3.11).
+    /// Not asked for yet.
+    pub ends_when: String,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -425,10 +428,25 @@ pub fn parse(reply: &str, want_summary: bool, events: usize) -> Result<Parsed, S
             parsed.dropped += 1;
             continue;
         }
+        let mut until = valid_day(&text(record, "until"));
+        let mut ends_when = text(record, "ends_when");
+        if ["null", "none", "n/a", "unknown"].contains(&ends_when.trim().to_lowercase().as_str())
+            || kind == crate::record::LEARNING
+        {
+            ends_when.clear();
+        }
+        let day = valid_day(&ends_when);
+        if !day.is_empty() {
+            if until.is_empty() {
+                until = day;
+            }
+            ends_when.clear();
+        }
         // A key is kept only where it means something, and once per reply:
         // two records on one key would overwrite each other.
         let mut topic_key = text(record, "topic_key").to_lowercase();
-        if !EVOLVING.contains(&kind.as_str())
+        if !ends_when.is_empty()
+            || !EVOLVING.contains(&kind.as_str())
             || !valid_topic_key(&topic_key)
             || used_keys.contains(&topic_key)
         {
@@ -475,7 +493,8 @@ pub fn parse(reply: &str, want_summary: bool, events: usize) -> Result<Parsed, S
             updates,
             supersedes,
             sources,
-            until: valid_day(&text(record, "until")),
+            until,
+            ends_when,
         });
     }
 
@@ -544,6 +563,24 @@ fn is_looping(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_drafts_leave_the_topic_to_lasting_ones() {
+        let reply = r#"{"records":[
+            {"kind":"config","title":"Temporary","what":"Use mirror","ends_when":"service returns","topic_key":"config/source"},
+            {"kind":"config","title":"Lasting","what":"Use registry","topic_key":"config/source"},
+            {"kind":"learning","title":"Trap","what":"Avoid it","ends_when":"never"},
+            {"kind":"decision","title":"Date","what":"Wait","ends_when":"2027-01-01"},
+            {"kind":"decision","title":"Null","what":"Wait","ends_when":"null"}
+        ]}"#;
+        let parsed = parse(reply, false, 0).unwrap();
+        assert!(parsed.drafts[0].topic_key.is_empty());
+        assert_eq!(parsed.drafts[1].topic_key, "config/source");
+        assert!(parsed.drafts[2].ends_when.is_empty());
+        assert_eq!(parsed.drafts[3].until, "2027-01-01");
+        assert!(parsed.drafts[3].ends_when.is_empty());
+        assert!(parsed.drafts[4].ends_when.is_empty());
+    }
 
     const REPLY: &str = r##"Here you go:
 ```json

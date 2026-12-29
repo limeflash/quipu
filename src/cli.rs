@@ -242,11 +242,12 @@ pub fn search(args: &[String]) -> i32 {
             &r.project
         };
         println!(
-            "[{}] #{} ({}) {} — {date}, {project}, {}, found by: {}",
+            "[{}] #{} ({}) {}{} — {date}, {project}, {}, found by: {}",
             n + 1,
             short_id(r.id),
             r.kind,
             r.title,
+            crate::context::temporary_mark(r),
             origin_label(&r.origin),
             hit.stage.label()
         );
@@ -311,7 +312,13 @@ pub fn get(args: &[String]) -> i32 {
         );
         return 0;
     }
-    println!("#{} ({}) {}", id_hex(r.id), r.kind, r.title);
+    println!(
+        "#{} ({}) {}{}",
+        id_hex(r.id),
+        r.kind,
+        r.title,
+        crate::context::temporary_mark(&r)
+    );
     println!(
         "{}, {}, {}{}",
         time::iso_local(r.hlc / 1000),
@@ -329,6 +336,7 @@ pub fn get(args: &[String]) -> i32 {
         ("Where", &r.place),
         ("Learned", &r.learned),
         ("Topic", &r.topic_key),
+        ("Ends when", &r.ends_when),
     ] {
         if !text.is_empty() {
             println!("{label}: {text}");
@@ -777,7 +785,8 @@ pub fn permissions(args: &[String]) -> i32 {
         return fail("this is for the owner of the memory, by hand: run it in a terminal");
     }
     println!("{}", crate::view::inert(&found.record.title));
-    println!("{}", crate::view::inert(&found.record.what));
+    let words = crate::permission::words(&found.record);
+    println!("{}", crate::view::inert(&words));
     match crate::permission::replaces(&index, &found.record) {
         Ok(titles) => {
             for title in titles {

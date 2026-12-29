@@ -210,7 +210,11 @@ Search: mem_search(query, project=\"{name}\"); open one: mem_get(id).\n",
         for r in records {
             let title = inert_cut(&crate::clean::one_line(&r.title), TITLE_LIMIT);
             let head = heading.map_or(String::new(), |h| format!("## {h}\n"));
-            let line = format!("{head}- #{} {title}\n", short_id(r.id));
+            let line = format!(
+                "{head}- #{} {title}{}\n",
+                short_id(r.id),
+                crate::context::temporary_mark(r)
+            );
             if out.chars().count() + line.chars().count() + CLOSE.len() <= LIMIT {
                 out.push_str(&line);
                 heading = None;

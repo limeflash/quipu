@@ -228,6 +228,25 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "Fijado. Conserva su color en el mapa sea cual sea el orden",
     ),
+    // A record: temporary
+    ("Temporary, until: {event}", "Temporal, hasta que ocurra: {event}"),
+    ("temporary", "temporal"),
+    (
+        "A temporary stand-in. Agents are given it with a note to check first whether this has happened. Last confirmed {day}",
+        "Sustituto temporal. Los agentes lo reciben con una nota para que comprueben primero si esto ya ha ocurrido. Última confirmación: {day}",
+    ),
+    (
+        "It was a temporary stand-in. Kept for history. Last confirmed {day}",
+        "Fue un sustituto temporal. Se conserva como historial. Última confirmación: {day}",
+    ),
+    (
+        "Left out of the session-start block because it was deleted",
+        "Queda fuera del bloque de inicio de sesión porque fue eliminado",
+    ),
+    (
+        "Can be listed in the session-start block of {project}, as a title with its event, while it is among the newest. If long unconfirmed, it goes after the others",
+        "Puede aparecer, como título con su evento, en el bloque de inicio de sesión de {project} mientras sea de los más recientes. Si hace mucho que no se confirma, va después de los demás",
+    ),
     // Overview: agents using the memory, a column of bricks for each day
     (
         "Agents used the memory",

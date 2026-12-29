@@ -90,12 +90,21 @@ impl View<'_> {
         if let Some(found_by) = self.found_by {
             out.push_str(&format!(" match=\"{found_by}\""));
         }
+        let today = time::iso_utc(time::now_secs());
+        let active_temporary =
+            r.temporary() && self.replaced_by.is_none() && !r.deleted && !r.ended(&today[..10]);
         match self.replaced_by {
             Some(newer) => out.push_str(&format!(
                 " status=\"out of date\" replaced_by=\"{}\"",
                 short_id(newer)
             )),
             None if r.deleted => out.push_str(" status=\"deleted\""),
+            None if active_temporary => {
+                out.push_str(" status=\"temporary\"");
+                if r.weak {
+                    out.push_str(" value=\"doubted\"");
+                }
+            }
             None if r.weak => out.push_str(" status=\"current\" value=\"doubted\""),
             None => out.push_str(" status=\"current\""),
         }
@@ -111,6 +120,15 @@ impl View<'_> {
             };
             out.push_str(&format!(" {word}=\"{}\"", attribute(&r.until)));
         }
+        if r.temporary() {
+            out.push_str(&format!(" ends_when=\"{}\"", attribute(&r.ends_when)));
+            if active_temporary {
+                out.push_str(&format!(
+                    " confirmed=\"{}\"",
+                    time::local_day(r.confirmed_at())
+                ));
+            }
+        }
         if r.trust == crate::trust::EXTERNAL {
             out.push_str(" trust=\"external\"");
         }
@@ -125,6 +143,12 @@ impl View<'_> {
             out.push_str(&format!("note: {}\n", crate::trust::describe(&r.trust)));
         }
 
+        if active_temporary {
+            out.push_str(&format!(
+                "note: temporary, until: {}. Check whether this has happened before relying on it.\n",
+                inert(&crate::clean::one_line(&r.ends_when))
+            ));
+        }
         let mut shortened = !full && passage(&r.what, query).is_some();
         let mut field = |label: &str, text: &str, out: &mut String| {
             if text.is_empty() {
@@ -200,6 +224,15 @@ impl View<'_> {
             ("topic_key", s(&r.topic_key)),
             ("branch", s(&r.branch)),
             ("until", s(&r.until)),
+            ("ends_when", s(&r.ends_when)),
+            (
+                "confirmed_at",
+                if r.temporary() {
+                    Value::Str(time::iso_utc(r.confirmed_at()))
+                } else {
+                    Value::Null
+                },
+            ),
             ("sources", list(&r.sources)),
             ("recorded_again", Value::Num(f64::from(r.seen))),
             (
@@ -394,6 +427,35 @@ mod tests {
             seen: 2,
             ..Version::default()
         }
+    }
+
+    #[test]
+    fn a_temporary_record_says_what_ends_it_while_it_stands() {
+        let mut r = record();
+        r.ends_when = "the \">\nregistry answers".into();
+        let text = |r: &Version, replaced_by| {
+            View {
+                record: r,
+                found_by: None,
+                replaced_by,
+            }
+            .text(false)
+        };
+        let shown = text(&r, None);
+        let tag = shown.lines().next().unwrap();
+        assert!(
+            tag.contains("status=\"temporary\"") && tag.ends_with('>'),
+            "{tag}"
+        );
+        assert_eq!(tag.matches('>').count(), 1, "{tag}");
+        assert!(shown.contains("confirmed=\"") && shown.contains("note: temporary, until: "));
+        r.weak = true;
+        assert!(text(&r, None).contains("value=\"doubted\""));
+        r.weak = false;
+        assert!(!text(&r, Some(9)).contains("note: temporary"));
+        r.until = "2000-01-01".into();
+        let over = text(&r, None);
+        assert!(over.contains("ended=\"2000-01-01\"") && !over.contains("note: temporary"));
     }
 
     #[test]

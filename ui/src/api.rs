@@ -91,6 +91,10 @@ pub struct Record {
     pub branch: String,
     /// The last day it holds, `YYYY-MM-DD`; empty for most records.
     pub until: String,
+    /// The event that ends a temporary record; empty for a lasting one.
+    pub ends_when: String,
+    /// When a temporary record was last confirmed; absent for a lasting one.
+    pub confirmed_at: Option<String>,
     pub written_at: String,
     pub machine: String,
     pub title: String,

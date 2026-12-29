@@ -268,7 +268,13 @@ impl Session<'_> {
         }
         let mut versions = Vec::new();
         self.written.clear();
-        let outdated = parsed.drafts.iter().flat_map(|d| d.supersedes.clone());
+        // A temporary draft replaces no lasting record, though it names one.
+        let outdated = parsed.drafts.iter().flat_map(|d| {
+            let lasts = |id: &String| listed(id, &mine, &related).is_some_and(|r| !r.temporary());
+            let ids = d.supersedes.iter();
+            ids.filter(move |id| d.ends_when.is_empty() || !lasts(id))
+                .cloned()
+        });
         self.outdated = outdated.collect();
         let mut dropped = parsed.dropped;
         let mut lost_links = parsed.unread_links;
@@ -291,6 +297,7 @@ impl Session<'_> {
             ] {
                 *text = crate::redact::redact(text);
             }
+            draft.ends_when = crate::record::event_line(&draft.ends_when);
             for keyword in &mut draft.keywords {
                 *keyword = crate::redact::redact(keyword);
             }
@@ -1034,6 +1041,17 @@ mod tests {
             let (_, before) = heard[1].split_once(BEFORE).unwrap();
             assert!(before.contains("\n- make the hook fast\n"), "{before}");
             fs::remove_dir_all(&space).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_event_that_ends_a_record_is_one_clean_short_line() {
+        let secret = format!("ghp_{}", "a1B2".repeat(9));
+        for before in ["the key", &"word ".repeat(30)] {
+            let line =
+                crate::record::event_line(&format!("{before} {secret}\n\nis \u{1b}[1mreplaced"));
+            assert!(!line.contains("ghp_"), "{line}");
+            assert!(line.chars().count() <= 160 && !line.contains(['\n', '\u{1b}']));
         }
     }
 

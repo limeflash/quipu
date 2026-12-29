@@ -26,13 +26,35 @@ pub(super) fn line(record: &Version, own: bool) -> String {
     } else {
         String::new()
     };
+    let temporary = if record.temporary() {
+        format!(
+            " (temporary, ends when: {})",
+            crate::clean::one_line(&record.ends_when)
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "#{} [{}] {}{key} — {}",
+        "#{} [{}] {}{key}{temporary} — {}",
         short_id(record.id),
         record.kind,
         record.title,
         record.what.chars().take(LINE_BODY).collect::<String>()
     )
+}
+
+#[cfg(test)]
+#[test]
+fn a_line_says_what_ends_a_temporary_record() {
+    let record = Version {
+        title: "Package source".into(),
+        what: "Packages come from the mirror. ".repeat(20),
+        ends_when: "the registry answers".into(),
+        ..Version::default()
+    };
+    for own in [true, false] {
+        assert!(line(&record, own).contains(" (temporary, ends when: the registry answers) — "));
+    }
 }
 
 /// What the model reads after a tool call that failed.

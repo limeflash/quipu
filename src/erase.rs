@@ -156,7 +156,7 @@ impl Wanted {
         };
         // Not `place`: many records name the same files.
         for v in versions {
-            for field in [&v.title, &v.what, &v.why, &v.learned] {
+            for field in [&v.title, &v.what, &v.why, &v.learned, &v.ends_when] {
                 let text = plain(field);
                 let size: usize = text.chars().map(weight).sum();
                 if size >= PASSAGE {
@@ -378,7 +378,13 @@ fn plan_io(space_dir: &Path, request: &Request) -> io::Result<Result<Plan, Strin
             if v.is_mark() || !versions.insert((v.id, v.identity())) {
                 continue;
             }
-            let text = format!("{}\n{}\n{}", v.title, v.body(), v.keywords.join("\n"));
+            let text = format!(
+                "{}\n{}\n{}\n{}",
+                v.title,
+                v.body(),
+                v.ends_when,
+                v.keywords.join("\n")
+            );
             let retells = [EXCHANGE, SUMMARY].contains(&v.kind.as_str());
             let found = if wanted.named_in(&text) {
                 Why::Goes

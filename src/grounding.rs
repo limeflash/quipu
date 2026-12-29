@@ -165,6 +165,7 @@ fn record_text(record: &Version) -> String {
         &record.why,
         &record.place,
         &record.learned,
+        &record.ends_when,
     ]
     .iter()
     .map(|s| s.as_str())
