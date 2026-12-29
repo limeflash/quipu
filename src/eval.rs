@@ -270,6 +270,7 @@ pub fn run(args: &[String]) -> i32 {
             Some(frozen) => report(crate::helper_commands::measure(Path::new(frozen))),
             None => usage(),
         },
+        Some("temporary") => crate::temporary_eval::run(&args[1..]),
         Some("said") => match (args.get(1), args.get(2).map(String::as_str), args.get(3)) {
             (Some(cases), Some("--backend"), Some(backend)) => {
                 let keys = match (args.get(4).map(String::as_str), args.get(5)) {
@@ -551,6 +552,8 @@ const USAGE: &str = "usage: quipu eval <command>
                                           answered by a model: tokens against correct answers
   agent-cost --store DIR --agent <backend> --judge <backend> [--arms files,memory,both] [--max N]
                                           an agent with tools answers: tokens and correct answers
+  temporary <cases.jsonl> --backend <backend> [--keys <space>] [--rounds N]
+                                          JSONL cases: id, kind (standin|decoy|close|hold), and prompt data
   said <cases.jsonl> --backend <backend> [--keys <space>]
                                           the check on records about the user: rules kept,
                                           one-task requests let through, kappa with the labels
