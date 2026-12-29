@@ -149,7 +149,7 @@ pub fn shown(record: &Version, needle: &str) -> String {
     }
     let mut words: Vec<String> = crate::search::tokenize(needle)
         .into_iter()
-        .filter(|w| w.chars().count() >= 3)
+        .filter(|w| crate::search::telling(w))
         .collect();
     words.sort();
     words.dedup();
