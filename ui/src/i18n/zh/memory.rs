@@ -266,6 +266,22 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "已固定。无论顺序如何，它在地图上都保留颜色",
     ),
+    // A record: temporary
+    ("Temporary, until: {event}", "临时，直到：{event}"),
+    ("temporary", "临时"),
+    (
+        "A temporary stand-in. Agents are given it with a note to check first whether this has happened. Last confirmed {day}",
+        "临时替代。提供给智能体时会附上说明，请其先核实此事是否已发生。最近确认于 {day}",
+    ),
+    (
+        "It was a temporary stand-in. Kept for history. Last confirmed {day}",
+        "曾是临时替代。保留作为历史。最近确认于 {day}",
+    ),
+    ("Left out of the session-start block because it was deleted", "未列入会话启动块：已被删除"),
+    (
+        "Can be listed in the session-start block of {project}, as a title with its event, while it is among the newest. If long unconfirmed, it goes after the others",
+        "只要仍属于最新的几条，就可能以标题加事件的形式列入 {project} 的会话启动块。长时间未确认时，会排在其他记录之后",
+    ),
     // Overview: agents using the memory, a column of bricks for each day
     (
         "Agents used the memory",

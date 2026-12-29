@@ -228,6 +228,25 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "Sabitlendi. Sıra ne olursa olsun haritada rengini korur",
     ),
+    // A record: temporary
+    ("Temporary, until: {event}", "Geçici, şu olana kadar: {event}"),
+    ("temporary", "geçici"),
+    (
+        "A temporary stand-in. Agents are given it with a note to check first whether this has happened. Last confirmed {day}",
+        "Geçici olarak asıl durumun yerini tutar. Ajanlara, önce bunun gerçekleşip gerçekleşmediğini kontrol etmeleri notuyla verilir. Son doğrulama: {day}",
+    ),
+    (
+        "It was a temporary stand-in. Kept for history. Last confirmed {day}",
+        "Geçici olarak asıl durumun yerini tutuyordu. Geçmiş için saklanıyor. Son doğrulama: {day}",
+    ),
+    (
+        "Left out of the session-start block because it was deleted",
+        "Silindiği için oturum başı bloğunda yer almıyor",
+    ),
+    (
+        "Can be listed in the session-start block of {project}, as a title with its event, while it is among the newest. If long unconfirmed, it goes after the others",
+        "En yeniler arasında olduğu sürece {project} projesinin oturum başı bloğunda, olayıyla birlikte başlık olarak listelenebilir. Uzun süredir doğrulanmadıysa diğerlerinden sonra gelir",
+    ),
     // Overview: agents using the memory, a column of bricks for each day
     (
         "Agents used the memory",

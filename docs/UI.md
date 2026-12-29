@@ -333,6 +333,8 @@ In a session, `first_at` and `last_at` are the times of its first and last recor
 | `scope` | `project` or `user` | `user`: about the person, shown in every project; `project` is then `@user` |
 | `project` | text | `host/owner/repo`; empty when the session was outside any repository |
 | `session` | text | The session it came from; empty for one written by hand |
+| `ends_when` | string | Event ending a temporary record; empty for a lasting record |
+| `confirmed_at` | UTC timestamp or null | Last confirmation of a temporary record |
 | `written_at` | `2026-11-24T09:12:40Z` | UTC. Show in the viewer's zone |
 | `machine` | 16 hex characters | Which machine wrote it. Names for machines come with sync; until then show the first 4 characters |
 | `title` | up to 120 characters, one line | |

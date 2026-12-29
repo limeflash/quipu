@@ -266,6 +266,22 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "ピン留め済み。並び順に関係なくマップで色を保ちます",
     ),
+    // A record: temporary
+    ("Temporary, until: {event}", "一時的、終了の条件：{event}"),
+    ("temporary", "一時的"),
+    (
+        "A temporary stand-in. Agents are given it with a note to check first whether this has happened. Last confirmed {day}",
+        "一時的な代わりです。エージェントには、これがすでに起きたかを先に確認するよう注記を付けて渡されます。最終確認：{day}",
+    ),
+    (
+        "It was a temporary stand-in. Kept for history. Last confirmed {day}",
+        "一時的な代わりでした。履歴として残しています。最終確認：{day}",
+    ),
+    ("Left out of the session-start block because it was deleted", "削除されたため、セッション開始ブロックには含まれません"),
+    (
+        "Can be listed in the session-start block of {project}, as a title with its event, while it is among the newest. If long unconfirmed, it goes after the others",
+        "最新の記録に含まれている間は、{project} のセッション開始ブロックにタイトルと終了の条件が載ることがあります。長く確認されていない場合は、ほかの記録の後になります",
+    ),
     // Overview: agents using the memory, a column of bricks for each day
     (
         "Agents used the memory",

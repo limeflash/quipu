@@ -420,6 +420,9 @@ pub fn restore(space_dir: &Path, id: u128, hlc: Option<u64>) -> Result<Version, 
             .or(history.first().filter(|_| replaced))
             .ok_or("the record has only one version")?,
     };
+    if replaced && wanted.temporary() {
+        return Err("this record was temporary and something replaced it: restored, it would hide what holds now. Forget the record that replaced it, and this one stands again".into());
+    }
     if wanted.identity() == head.identity() && !replaced {
         return Err("that version is the current one".into());
     }
@@ -605,6 +608,29 @@ mod tests {
         assert!(!replaced.contains_key(&1), "{replaced:?}");
         assert_eq!((replaced[&2], replaced[&3]), (1, 1));
         assert!(restore(&space, 1, None).is_ok(), "the version before");
+    }
+
+    #[test]
+    fn a_temporary_record_that_is_over_is_not_restored() {
+        let base = crate::newfile::scratch("heads-temporary");
+        let space = crate::space::init_in(&base, "personal").unwrap();
+        let stand_in = Version {
+            ends_when: "the registry answers".into(),
+            ..version(1, 1, "packages come from the mirror", None)
+        };
+        let closer = Version {
+            id: 2,
+            supersedes: vec![1],
+            ..version(2, 1, "packages come from the registry", None)
+        };
+        crate::log::append(&space, 1, &[Version { id: 1, ..stand_in }, closer]).unwrap();
+        assert!(restore(&space, 1, None).is_err());
+        forget(&space, 2).unwrap();
+        let index = Index::open(&space).unwrap();
+        assert!(!index.superseded().unwrap().contains_key(&1));
+        // Taken away by hand, with nothing in its place, it can come back.
+        forget(&space, 1).unwrap();
+        assert!(restore(&space, 1, None).unwrap().temporary());
     }
 
     #[test]

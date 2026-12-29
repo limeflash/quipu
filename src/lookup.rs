@@ -65,6 +65,13 @@ pub fn page(
         ];
         if let Some(&newer) = replaced.get(&r.id) {
             fields.push(("replaced_by".to_string(), Value::Str(id_hex(newer))));
+        } else if r.temporary() {
+            fields.push((
+                "ends_when".to_string(),
+                text(&crate::view::inert(&r.ends_when)),
+            ));
+            let confirmed = Value::Str(time::iso_local(r.confirmed_at()));
+            fields.push(("confirmed".to_string(), confirmed));
         }
         Value::Obj(fields)
     });
@@ -126,8 +133,16 @@ pub fn run(args: &[String]) -> i32 {
     }
     for r in page.get("records").and_then(Value::as_array).unwrap_or(&[]) {
         let field = |name| crate::clean::one_line(r.str_at(name).unwrap_or(""));
+        let mark = match r.str_at("ends_when") {
+            Some(_) => format!(
+                " (temporary, ends when: {}; confirmed {})",
+                field("ends_when"),
+                field("confirmed")
+            ),
+            None => String::new(),
+        };
         println!(
-            "{} {} [{}] {} ({})",
+            "{} {} [{}] {}{mark} ({})",
             field("written"),
             field("id"),
             field("kind"),

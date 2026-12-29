@@ -17,7 +17,7 @@ impl Server {
                     ("id", Value::Str(record::id_hex(p.id))),
                     ("state", s(p.state.name())),
                     ("title", s(&p.record.title)),
-                    ("what", s(&p.record.what)),
+                    ("what", s(&crate::permission::words(&p.record))),
                     ("project", s(&p.record.project)),
                     ("origin", s(&p.record.origin)),
                     ("session", s(&p.record.session)),

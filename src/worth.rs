@@ -110,6 +110,7 @@ pub fn text(record: &Version) -> String {
         ("Why", &record.why),
         ("Where", &record.place),
         ("Learned", &record.learned),
+        ("Ends when", &record.ends_when),
     ] {
         if !text.is_empty() {
             out.push_str(&format!("\n{label}: {text}"));

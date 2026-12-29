@@ -260,6 +260,7 @@ impl Intake {
             shortened |= end < text.len();
             *text = redact::redact_part(text, 0, end, self.limit);
         }
+        v.ends_when = crate::record::event_line(&v.ends_when);
         self.taken.shortened += usize::from(shortened);
         v
     }

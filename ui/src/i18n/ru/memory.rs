@@ -302,6 +302,25 @@ pub const TABLE: &[(&str, &str)] = &[
         "Left out of the session-start block because it ended on {day}. It stays here for history",
         "Не попадает в блок начала сессии: истекло {day}. Остаётся здесь для истории",
     ),
+    // A record: temporary
+    ("Temporary, until: {event}", "Временно, пока не наступит: {event}"),
+    ("temporary", "временная"),
+    (
+        "A temporary stand-in. Agents are given it with a note to check first whether this has happened. Last confirmed {day}",
+        "Временная замена. Агентам выдаётся с просьбой сначала проверить, не наступило ли это событие. Последний раз подтверждена {day}",
+    ),
+    (
+        "It was a temporary stand-in. Kept for history. Last confirmed {day}",
+        "Была временной заменой. Хранится для истории. Последний раз подтверждена {day}",
+    ),
+    (
+        "Left out of the session-start block because it was deleted",
+        "Не попадает в блок начала сессии: запись удалена",
+    ),
+    (
+        "Can be listed in the session-start block of {project}, as a title with its event, while it is among the newest. If long unconfirmed, it goes after the others",
+        "Может попасть в блок начала сессии {project} заголовком вместе с событием, пока входит в число самых новых. Если давно не подтверждалась, идёт после остальных",
+    ),
     // Overview: agents using the memory, a column of bricks for each day
     (
         "search that found something led to the agent opening a record|searches that found something led to the agent opening a record",

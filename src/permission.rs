@@ -73,7 +73,17 @@ impl Listed {
 }
 
 fn text(record: &Version) -> String {
-    format!("{}. {}", record.title, record.what)
+    format!("{}. {}", record.title, words(record))
+}
+
+/// What the person is asked about: also when it ends, which is part of what
+/// they say yes to.
+pub fn words(record: &Version) -> String {
+    if record.temporary() {
+        format!("{} Ends when: {}", record.what, record.ends_when)
+    } else {
+        record.what.clone()
+    }
 }
 
 fn file(space_dir: &Path, id: u128) -> PathBuf {
@@ -210,14 +220,17 @@ fn known(
     what: &str,
     key: &str,
 ) -> io::Result<bool> {
+    // Compared without the event that ends one: with another event it is the
+    // same permission, which has its answer.
+    let plain = |r: &Version| format!("{}. {}", r.title, r.what);
     let new = format!("{title}. {what}");
     let wanted = actions(&new);
     let same = |old: &Version| {
         let no_more = || {
-            let had = actions(&text(old));
+            let had = actions(&plain(old));
             wanted.iter().all(|a| had.contains(a)) && wanted.is_empty() == had.is_empty()
         };
-        crate::drain::merge::same_fact(&text(old), &new)
+        crate::drain::merge::same_fact(&plain(old), &new)
             || (!key.is_empty() && old.topic_key == key && no_more())
     };
     let here = |r: &Version| [project, USER_SCOPE].contains(&r.project.as_str());
@@ -571,6 +584,29 @@ fn allows(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_permission_that_ends_is_asked_about_with_its_event_and_once() {
+        let base = crate::newfile::scratch("permission-event");
+        let space = crate::space::init_in(&base, "personal").unwrap();
+        let rule = |event: &str| Version {
+            id: 1,
+            hlc: 1,
+            kind: "preference".into(),
+            project: USER_SCOPE.into(),
+            title: "Pushes to main".into(),
+            what: "The agent may push to main.".into(),
+            ends_when: event.into(),
+            ..Version::default()
+        };
+        let index = Index::open(&space).unwrap();
+        let first = rule("the first public release of the new version is out");
+        assert!(words(&first).contains("the first public release"));
+        assert!(hold(&space, &index, &first, true, false, 5).unwrap());
+        assert!(hold(&space, &index, &first, true, false, 6).unwrap());
+        assert!(hold(&space, &index, &rule("the freeze begins"), true, false, 7).unwrap());
+        assert_eq!(kept(&space).unwrap().0.len(), 1, "asked once");
+    }
 
     #[test]
     fn a_permission_is_told_from_a_ban_and_from_a_rule_that_asks_for_care() {

@@ -228,6 +228,25 @@ pub const TABLE: &[(&str, &str)] = &[
         "Pinned. It keeps its colour on the map whatever the order",
         "سنجاق‌شده. ترتیب هرچه باشد رنگش روی نقشه می‌ماند",
     ),
+    // A record: temporary
+    ("Temporary, until: {event}", "موقت، تا این رویداد: {event}"),
+    ("temporary", "موقت"),
+    (
+        "A temporary stand-in. Agents are given it with a note to check first whether this has happened. Last confirmed {day}",
+        "جایگزینی موقت است. با این یادداشت به عامل‌ها داده می‌شود که اول بررسی کنند این رویداد رخ داده است یا نه. آخرین تأیید: {day}",
+    ),
+    (
+        "It was a temporary stand-in. Kept for history. Last confirmed {day}",
+        "جایگزینی موقت بود. برای تاریخچه نگه داشته می‌شود. آخرین تأیید: {day}",
+    ),
+    (
+        "Left out of the session-start block because it was deleted",
+        "چون حذف شده، در بلوک شروع نشست نمی‌آید",
+    ),
+    (
+        "Can be listed in the session-start block of {project}, as a title with its event, while it is among the newest. If long unconfirmed, it goes after the others",
+        "تا وقتی جزو تازه‌ترین‌هاست، می‌تواند در بلوک شروع نشست {project} به‌صورت عنوان همراه با رویدادش فهرست شود. اگر مدت زیادی تأیید نشده باشد، پس از بقیه می‌آید",
+    ),
     // Overview: agents using the memory, a column of bricks for each day
     (
         "Agents used the memory",

@@ -211,10 +211,11 @@ fn arg_num(args: &Value, key: &str) -> Option<usize> {
 
 fn line_of(r: &Version) -> String {
     format!(
-        "#{} [{}] {} ({})",
+        "#{} [{}] {}{} ({})",
         short_id(r.id),
         r.kind,
         crate::clean::one_line(&r.title),
+        crate::context::temporary_mark(r),
         time::local_day(r.hlc / 1000)
     )
 }

@@ -1797,6 +1797,7 @@ fn record_text(record: &Version) -> String {
         &record.why,
         &record.place,
         &record.learned,
+        &record.ends_when,
     ] {
         text.push_str(part);
         text.push_str("\n. ");
@@ -1862,6 +1863,7 @@ pub fn audit(space_dir: &std::path::Path) -> std::io::Result<String> {
             &record.why,
             &record.place,
             &record.learned,
+            &record.ends_when,
         ];
         if fields.iter().any(|f| crate::redact::redact(f) != **f)
             || record

@@ -94,10 +94,32 @@ fn memory_strip(map: api::Map, r: api::Record) -> impl IntoView {
         Some(view! { <div style="display: flex; flex-direction: column; gap: 10px"><div style="display: flex; align-items: baseline; gap: 8px"><span class="t3 mono" style="font-size: 11px">{tr("[ IN MEMORY ]")}</span><span class="t2" style="font-size: 12px">{tf("One of {n} in {project}", &[("n", fmt::count(dots.len() as u64)), ("project", fmt::project(&r.project))])}</span><button type="button" on:click=move |_| { ctx().map_focus.set(Some(key.clone())); ctx().record.set(None); ctx().go(Screen::Overview); } class="t2" style="margin-left: auto; font-size: 12px">{tr("See on the map →")}</button></div><div aria-hidden="true" style="display: grid; grid-template-columns: repeat(100, 4px); gap: 2px">{bars}</div></div> })
     })
 }
-fn start_line(r: &api::Record) -> impl IntoView + use<> {
+/// The mark of a temporary record: the event that ends it, in full, on as many
+/// lines as it takes. `over`: replaced, deleted or past its last day, so agents
+/// are no longer told to check the event.
+fn temporary_tag(r: &api::Record, over: bool) -> impl IntoView + use<> {
+    let day = fmt::date(r.confirmed_at.as_ref().unwrap_or(&r.written_at));
+    let (hint, look) = if over {
+        (
+            "It was a temporary stand-in. Kept for history. Last confirmed {day}",
+            "border: 1px dashed #3A3B41; color: #85868C",
+        )
+    } else {
+        (
+            "A temporary stand-in. Agents are given it with a note to check first whether this has happened. Last confirmed {day}",
+            "background: #0E0F11; border: 1px solid #2E2F34; color: #C9CACE",
+        )
+    };
+    let words = tr("Temporary, until: {event}");
+    let (before, after) = words.split_once("{event}").unwrap_or((words, ""));
+    view! { <span title=tf(hint, &[("day", day)]) style=format!("display: inline-flex; align-items: flex-start; gap: 4px; min-width: 0; padding: 4px 8px; border-radius: 4px; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; {look}")><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 2.5px"><path d="M6 3h12M6 21h12M8 3v4l8 10v4M16 3v4L8 17v4"></path></svg><span style="min-width: 0">{before}<bdi><Text text=r.ends_when.clone() highlight=highlights()/></bdi>{after}</span></span> }
+}
+fn start_line(r: &api::Record, deleted: bool) -> impl IntoView + use<> {
     let ended = fmt::ended(&r.until);
-    let shown = r.replaced_by.is_none() && !r.doubted && !ended && !r.project.is_empty();
-    let line = if ended {
+    let shown = r.replaced_by.is_none() && !r.doubted && !ended && !deleted && !r.project.is_empty();
+    let line = if deleted {
+        tr("Left out of the session-start block because it was deleted").into()
+    } else if ended {
         tf(
             "Left out of the session-start block because it ended on {day}. It stays here for history",
             &[("day", fmt::date(&r.until))],
@@ -110,6 +132,11 @@ fn start_line(r: &api::Record) -> impl IntoView + use<> {
         tr("Listed first in the session-start block of every project, as a title").into()
     } else if r.project.is_empty() {
         tr("No session-start block lists it: it belongs to no repository").into()
+    } else if !r.ends_when.is_empty() {
+        tf(
+            "Can be listed in the session-start block of {project}, as a title with its event, while it is among the newest. If long unconfirmed, it goes after the others",
+            &[("project", r.project.clone())],
+        )
     } else {
         tf(
             "Can be listed in the session-start block of {project}, as a title, while it is among the newest",
@@ -122,9 +149,8 @@ fn start_line(r: &api::Record) -> impl IntoView + use<> {
 /// (`POST /api/records/forget`, which keeps its history), and offers to bring
 /// it back (`/restore`) until the card is closed.
 #[component]
-fn DeleteButton(id: String) -> impl IntoView {
+fn DeleteButton(id: String, gone: RwSignal<bool>) -> impl IntoView {
     let busy = RwSignal::new(false);
-    let gone = RwSignal::new(false);
     let refused = RwSignal::new(None::<String>);
     let change = move |path: &'static str, deleted: bool| {
         let id = id.clone();
@@ -274,15 +300,19 @@ pub fn RecordModal(id: String) -> impl IntoView {
             let erase_id = r.id.clone();
             let movable = r.project != "@user" && !r.project.is_empty();
             let (move_id, move_project) = (r.id.clone(), r.project.clone());
-            let hist = history(&r); let start = start_line(&r); let strip_record = r.clone();
+            // Deleted on this card, until Undo: what the card says of it follows.
+            let gone = RwSignal::new(r.deleted);
+            let start = { let r = r.clone(); move || start_line(&r, gone.get()) };
+            let temporary = (!r.ends_when.is_empty()).then(|| { let r = r.clone(); move || temporary_tag(&r, gone.get() || r.replaced_by.is_some() || fmt::ended(&r.until)) });
+            let hist = history(&r); let strip_record = r.clone();
             view! {
               <div style="display: flex; align-items: center; gap: 8px"><span style=format!("width:8px;height:8px;border-radius:2px;background:{}", fmt::kind_color(&r.kind))></span><span>{fmt::kind_name(&r.kind)}</span><span class="t3 mono" style="font-size: 12px">"#" {r.short_id}</span><span class="t3" style="margin-left: auto; font-size: 12px">{place.map(|(at, of)| tf("{at} of {of}", &[("at", (at + 1).to_string()), ("of", of.to_string())]))}</span><button type="button" class="btn" disabled=before.is_none() on:click=move |_| if let Some(id) = before.clone() { shared.record.set(Some(id)) } aria-label=tr("Previous record") style="width: 28px; height: 28px; padding: 0; text-align: center">"↑"</button><button type="button" class="btn" disabled=after.is_none() on:click=move |_| if let Some(id) = after.clone() { shared.record.set(Some(id)) } aria-label=tr("Next record") style="width: 28px; height: 28px; padding: 0; text-align: center">"↓"</button><button type="button" class="btn" on:click=move |_| shared.record.set(None) style="height: 28px; padding: 0 10px; font-weight: 400">{tr("Close")}</button></div>
-              <div style="display: flex; flex-direction: column; gap: 8px"><h2 style=title_style><Text text=r.title highlight=highlights()/></h2><span class="t2" title=r.project.clone()>{let (project, id) = (r.project.clone(), r.id.clone()); move || if project == "@user" { tr("About you").to_string() } else { fmt::project(&moved_to.get().filter(|m| m.0 == id).map_or(project.clone(), |m| m.1)) }}" · "<fmt::MachineName id=r.machine.clone()/>" · "{fmt::date_time(&r.written_at)}</span>{(!r.branch.is_empty() || !r.until.is_empty()).then(|| { let ended = fmt::ended(&r.until); let (branch, until) = (r.branch.clone(), r.until.clone()); view! { <div style="display: flex; flex-wrap: wrap; gap: 8px">{(!branch.is_empty()).then(|| view! { <span class="mono" title=tr("Learnt on this branch. It may not hold on the default branch") style="display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; background: #0E0F11; border: 1px solid #2E2F34; color: #C9CACE"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="8" r="2"></circle><path d="M6 7v10M18 10c0 4-6 3-11 7"></path></svg>{branch.clone()}</span> })}{(!until.is_empty() && !ended).then(|| view! { <span title=tr("True for a while. After this date it is kept but no longer given to agents") style="display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; background: #0E0F11; border: 1px solid #2E2F34; color: #C9CACE"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M12 8v4l3 2"></path></svg>{tf("Holds until {day}", &[("day", fmt::date(&until))])}</span> })}{ended.then(|| view! { <span title=tr("Kept for history. Agents are no longer given it at session start") style="display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; border: 1px dashed #3A3B41; color: #85868C"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M12 8v4l3 2"></path></svg>{tf("Ended {day}", &[("day", fmt::date(&until))])}</span> })}</div> } })}{r.doubted.then(|| view! { <span class="t2">{tr("A second opinion doubted this is worth keeping. It is still found, but ranked lower")}</span> })}{r.replaced_by.map(|id| { let label = short(&id); view! { <span class="t2">{tr("Out of date. Replaced by")}" "<button type="button" style="color: #4C8DFF" on:click=move |_| shared.record.set(Some(id.clone()))>"#"{label.clone()}</button></span> } })}</div>
+              <div style="display: flex; flex-direction: column; gap: 8px"><h2 style=title_style><Text text=r.title highlight=highlights()/></h2><span class="t2" title=r.project.clone()>{let (project, id) = (r.project.clone(), r.id.clone()); move || if project == "@user" { tr("About you").to_string() } else { fmt::project(&moved_to.get().filter(|m| m.0 == id).map_or(project.clone(), |m| m.1)) }}" · "<fmt::MachineName id=r.machine.clone()/>" · "{fmt::date_time(&r.written_at)}</span>{(!r.branch.is_empty() || !r.until.is_empty() || !r.ends_when.is_empty()).then(|| { let ended = fmt::ended(&r.until); let (branch, until) = (r.branch.clone(), r.until.clone()); view! { <div style="display: flex; flex-wrap: wrap; gap: 8px">{(!branch.is_empty()).then(|| view! { <span class="mono" title=tr("Learnt on this branch. It may not hold on the default branch") style="display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; background: #0E0F11; border: 1px solid #2E2F34; color: #C9CACE"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="8" r="2"></circle><path d="M6 7v10M18 10c0 4-6 3-11 7"></path></svg>{branch.clone()}</span> })}{(!until.is_empty() && !ended).then(|| view! { <span title=tr("True for a while. After this date it is kept but no longer given to agents") style="display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; background: #0E0F11; border: 1px solid #2E2F34; color: #C9CACE"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M12 8v4l3 2"></path></svg>{tf("Holds until {day}", &[("day", fmt::date(&until))])}</span> })}{ended.then(|| view! { <span title=tr("Kept for history. Agents are no longer given it at session start") style="display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; border: 1px dashed #3A3B41; color: #85868C"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M12 8v4l3 2"></path></svg>{tf("Ended {day}", &[("day", fmt::date(&until))])}</span> })}{temporary}</div> } })}{r.doubted.then(|| view! { <span class="t2">{tr("A second opinion doubted this is worth keeping. It is still found, but ranked lower")}</span> })}{r.replaced_by.map(|id| { let label = short(&id); view! { <span class="t2">{tr("Out of date. Replaced by")}" "<button type="button" style="color: #4C8DFF" on:click=move |_| shared.record.set(Some(id.clone()))>"#"{label.clone()}</button></span> } })}</div>
               <div style="padding: 14px 16px; border-radius: 10px; background: #0E0F11; display: flex; flex-direction: column; gap: 8px"><span class="t3 mono" style="font-size: 11px">{tr("[ MEMORY TEXT, SHOWN AS WRITTEN ]")}</span>{if let Some(s) = r.summary { view! { <div style="color: #DCDCDF; line-height: 22px; display:flex; flex-direction:column; gap:8px">{section("Goal", s.goal)}{section("Discoveries", s.discoveries)}{section("Accomplished", s.accomplished)}{section("Next steps", s.next_steps)}{section("Files", s.files)}</div> }.into_any() } else { view! { <p class="pre" style="margin: 0; color: #DCDCDF; line-height: 22px"><Text text=r.what highlight=highlights()/></p> }.into_any() }}</div>
               <dl style="margin: 0; display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 10px 16px">{field("Why", r.why)}{field("Where", r.place)}{field("Learned", r.learned)}{(!r.keywords.is_empty()).then(|| view! { <dt class="t3">{tr("words")}</dt><dd style="margin: 0; display: flex; flex-wrap: wrap; gap: 4px">{r.keywords.into_iter().map(|w| view! { <span style="height: 22px; line-height: 22px; padding: 0 8px; border-radius: 6px; background: #232428; font-size: 12px; color: #C9CACE">{w}</span> }).collect_view()}</dd> })}</dl>
               <div class="t2" style="display:flex; flex-wrap:wrap; gap:8px">{(r.recorded_again > 0).then(|| tf("seen ×{n}", &[("n", r.recorded_again.to_string())]))}{(!r.sources.is_empty()).then(|| tn("rests on {n} event|rests on {n} events", r.sources.len() as u64))}{(!r.topic_key.is_empty()).then(|| view! { <span>{r.topic_key}</span> })}{r.replaces.into_iter().map(|id| { let label = short(&id); view! { <button type="button" style="color: #4C8DFF" on:click=move |_| shared.record.set(Some(id.clone()))>{tf("replaces #{id}", &[("id", label.clone())])}</button> } }).collect_view()}</div>
               {hist}{move || { let r = strip_record.clone(); map.get().map(|result| match result { Ok(m) => memory_strip(m, r).into_any(), Err(failure) => view! { <Failed failure=failure/> }.into_any() }) }}{start}
-              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid #232428"><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Edit")}</button><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Mark replaced")}</button><button type="button" class="btn" on:click=move |_| { let _ = window().navigator().clipboard().write_text(&copy_id); }>{tr("Copy id")}</button>{movable.then(|| view! { <MoveButton id=move_id project=move_project moved=Callback::new({ let id = r.id.clone(); move |to| moved_to.set(Some((id.clone(), to))) })/> })}<DeleteButton id=delete_id/></div>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -20px -20px; padding: 14px 20px; border-top: 1px solid #232428"><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Edit")}</button><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Mark replaced")}</button><button type="button" class="btn" on:click=move |_| { let _ = window().navigator().clipboard().write_text(&copy_id); }>{tr("Copy id")}</button>{movable.then(|| view! { <MoveButton id=move_id project=move_project moved=Callback::new({ let id = r.id.clone(); move |to| moved_to.set(Some((id.clone(), to))) })/> })}<DeleteButton id=delete_id gone=gone/></div>
               // Set apart from Delete, which can be undone.
               <div class="q er-danger">
                 <div><b>{tr("Something here must not exist at all?")}</b><p class="t2">{tr("Delete can be undone and keeps the text in the history. Erase removes the text and cannot be undone")}</p></div>
