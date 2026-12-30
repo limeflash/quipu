@@ -323,7 +323,9 @@ A record with `ends_when` is **temporary**: it stands in for the usual state unt
 
 **The event is text like any other field**: redacted, part of what a person is asked about in a permission (§3.10; the same permission with another event is not asked about again), read by the detector of planted orders (§7), searched by an erasure. It is not indexed; the writer names it in `what` too.
 
-**An older version of Quipu drops the field** when it takes in or rewrites a record, and the record is then an ordinary one. So the reading side is released first, and the writer sets the field only in a version after it.
+**An older version of Quipu drops the field** when it takes in or rewrites a record, and the record is then an ordinary one. So every machine that shares a space should run a version that knows the field before one of them begins to write it.
+
+**What the writer is asked** (since 2026-12-30; measured in §12.16). It fills `ends_when` only when the log says that the stand-in is temporary and names the event that ends it: never for a guess, a plan, an open bug or work that waits its turn. Two questions stand at the end of the request, where a small model still has them in mind: with the final message, whether it leaves something switched off, swapped or forbidden until an event; and when a temporary record is listed, whether this log ends it. A stand-in that became the usual state closes both records.
 
 **By hand:** taking a temporary record away is the ordinary `forget`; the lasting one beside it was never gone. `restore` refuses a temporary record that was replaced, since it would replace the state that holds now.
 
@@ -1179,6 +1181,24 @@ Frozen corpus and 276 questions, `opencode deepseek-v4.1-flash none` writing, So
 - A lower bound: half of the sample had no earlier candidate in the top 40, and the judges read cut text.
 
 **The lesson record, replayed.** Seven stretches of real sessions in which the agent repeated a known mistake (up to 120 events each, the archive's own events) went through the new writer prompt, with memory frozen before each stretch. The writer filed the trap as a `learning` record in five of seven (the BOM twice, a viewport flag of a headless browser, check scripts that pin source text, a shell loop over a string); about 15 lessons in all. It never named the earlier record in `updates`: the earlier one was not among the related records it was shown. The title rule of §3.9 linked two of the seven to the right earlier record (the BOM, then "met 3 times"; the viewport flag) and made no wrong link. The block costs 5–10 ms more to build on the full personal store (130 against 124 ms).
+
+### 12.16 Temporary records (2026-12-30)
+
+`quipu eval temporary` asks the writer about one labelled turn at a time, with the drain's own prompt, and checks the links and `ends_when` of the reply. 72 cases, 64 of them real turns of personal sessions and 8 with a turn written for them, labelled by one model and looked through by another: stand-ins, decoys (a "for now" without an event, a plan, an open bug, a lesson, something undone in the same turn), turns that end a listed stand-in, and turns beside one that still holds. They were split by project. The wording was chosen on one half; below is the other, three rounds of 36 cases, writer `deepseek-v4.1-flash`.
+
+| | Before | After |
+|---|---|---|
+| A stand-in is marked | 0 of 30 | 25 of 30 |
+| The record of the usual state is replaced by the stand-in | 14 of 30 | 0 of 30 |
+| A decoy is marked | 0 of 36 | 3 of 36 |
+| A stand-in that is over is closed | 1 of 24 | 20 of 24 |
+| One that still holds is left alone | 16 of 18 | 15 of 18 |
+
+- Rounds repeat the same cases, so these are 10, 12, 8 and 6 cases asked three times, not 108 independent ones. The three misses in the last row are one case.
+- The first wording, rules alone, marked about half of the stand-ins of the first half. The question at the end of the request brought most of the rest, and with them a quarter of the decoys, until it said that work waiting its turn is a next step.
+- After the first look at the second half the prompt changed once more, for two reviews and one record that had been filed as a preference, so that half is not wholly unseen.
+- The main corpus (§12.14's sessions and questions, one run per arm, the wording just before those last changes): 254 of 276 correct against 245, 46 of 60 records useful against 47: no loss, and the gain is inside the noise. Four records were marked, all of them rightly, and three of the four were closed later in the replay. Input tokens per call grew by 7 %.
+- Not measured: whether an agent that reads such a record acts better for it.
 
 ### 12.8 What "ready to replace quipu-archive" means
 

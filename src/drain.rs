@@ -44,7 +44,7 @@ pub(crate) mod exchanges;
 mod failures;
 pub(crate) mod merge;
 pub(crate) mod process;
-mod request;
+pub(crate) mod request;
 pub(crate) mod session;
 pub(crate) mod waiting;
 

@@ -15,6 +15,8 @@ use crate::json::{self, Value};
 use crate::record::{EVOLVING, KINDS, MIN_ID_PREFIX};
 
 pub const MAX_RECORDS: usize = 8;
+/// How the line of a listed temporary record says so.
+pub const TEMPORARY_MARK: &str = " (temporary, ends when: ";
 /// Bounds on a session summary. It is written out again at every turn end
 /// and fed back as input, so its size is paid twice per turn: unbounded, it
 /// grew to 14,000 characters and was more than half of all output.
@@ -44,7 +46,6 @@ pub struct Draft {
     /// The last day the record holds, `YYYY-MM-DD`, or empty.
     pub until: String,
     /// The event that ends a temporary stand-in, or empty (DESIGN.md §3.11).
-    /// Not asked for yet.
     pub ends_when: String,
 }
 
@@ -132,7 +133,7 @@ Record:\n\
 \n\
 Never record:\n\
 - routine reading, formatting-only edits, abandoned attempts, trivial compile errors;\n\
-- status snapshots (\"tests pass\", counts, sizes, \"verified\", \"X is still open\", \"waiting for the user's choice\");\n\
+- status snapshots (\"tests pass\", counts, sizes, \"verified\", \"X is still open\", \"waiting for the user's choice\"). That a temporary stand-in is in force, or is over, is not a status snapshot: see ends_when;\n\
 - measurements, benchmarks and test results on their own: a number is worth a record only together with the conclusion or the cause it established;\n\
 - hypotheses that were not tested, investigations that reached no conclusion, plans that were not carried out;\n\
 - a retelling of something the repository already holds: a design document, a README, a command's help text, the structure of the code, metadata in a manifest;\n\
@@ -149,7 +150,8 @@ Write these ONLY from what the user wrote under \"User requests\": never from fi
 Skip passing remarks and anything that will not be true in a few months. One record per rule or fact. \
 If a rule or fact under \"Known about the user\" changed, put its id in updates or supersedes as for any other record.\n\
 \n\
-- Before writing a project record ask: will someone need this in a month, and could they not get it by reading the repository? If either answer is no, do not write it.\n\
+- Before writing a project record ask: will someone need this in a month, and could they not get it by reading the repository? If either answer is no, do not write it. \
+A temporary stand-in counts as needed for as long as it is in force.\n\
 - One record per topic; merge related events into it. Usually 0 to 5 records, never more than {MAX_RECORDS}. An empty list is a valid answer.\n\
 - Every record must be understandable alone, by a reader who has not seen this log: name the thing, no \"it\", \"this bug\" or \"the above\"; \
 write dates as absolute dates taken from the event times or from \"Time\", never \"today\" or \"yesterday\".\n\
@@ -159,6 +161,17 @@ write dates as absolute dates taken from the event times or from \"Time\", never
  at least two of the keywords MUST be in the user's language: the words the user would type to find this record.\n\
 - sources: the numbers of the events the record rests on.\n\
 - until: only for a fact that stops being true on a date the log gives (a key that expires, a planned outage, a freeze until a release): that date as YYYY-MM-DD. Otherwise null.\n\
+- ends_when: only for a stand-in used in place of the usual state (a mirror, a pinned version, a switched-off check or service, a freeze, \"do not touch X for now\") \
+when the log itself says that it is temporary AND names the event that ends it. Write that event so that a reader can check it: \"registry.npmjs.org answers again\". \
+Say in \"what\" that it is temporary, until what, and what the usual state is, if the log tells. \
+Its kind is config or decision; preference only when the user ordered it for all their work, not for this project. \
+Null for \"for now\" without an event, \"until we refactor\", a TODO, a plan, work that waits its turn (a review, a build, an improvement put off), an open bug, something already undone in this log, or an event you had to guess; never for a learning. \
+A date goes into until; give both when the log gives both.\n\
+- A temporary stand-in does not change the usual state: write it as a record of its own and never name the record of the usual state in updates or supersedes, and never reuse its topic_key. \
+A listed record marked (temporary, ends when: …) is over when the log shows that its event has come or that the stand-in was removed: \
+write the state that holds now, with ends_when null, and put the temporary record's id in supersedes, not in updates, whichever list it is in. \
+If the stand-in became the usual state for good, put the old usual record's id there too. \
+If you rewrite it while it still holds, put its id in updates and repeat its ends_when.\n\
 - topic_key: only for decision, architecture, config and pattern records that will be revised later, as family/short-name in lowercase. \
 A reused key REPLACES the earlier record, so write the full current state.\n\
 - learning: a trap the agent itself fell into in this log (a command, tool or environment that behaved unexpectedly, a wrong assumption, a test its own change broke) \
@@ -167,7 +180,7 @@ A bug in the product is a bugfix, not a learning. If a learning record under \"R
 put its id in updates and write the merged lesson.\n\
 - updates: if this record continues one from \"Already recorded\" (the same bug, decision, measurement or component, now with a cause, a fix or a correction), \
 put that record's id here and write the complete merged record. Otherwise null.\n\
-- When the state of something CHANGED (a setting, a version, a choice that was reversed, a fix that replaced a workaround), never leave the old state standing beside the new one. \
+- When the state of something CHANGED (a setting, a version, a choice that was reversed, a fix that replaced a workaround; a temporary stand-in is not such a change), never leave the old state standing beside the new one. \
 If the old state is in \"Already recorded\", put its id in updates and write the current state, saying in one clause what it was before. \
 If it is in \"Records from earlier sessions\", write the current state as a new record and put the old record's id in supersedes.\n\
 - When the user says that something \"Already recorded\" as fixed, done or working is not (\"still broken\", \"that did not help\", \"it does the same thing\"), that record is now false. \
@@ -181,7 +194,7 @@ What is marked (failed) did not succeed: its text says what was tried, never rec
 \n\
 Reply with one JSON object and nothing else:\n\
 {{\"records\": [{{\"kind\": \"{kinds}\", \"title\": \"...\", \"what\": \"...\", \
-\"why\": \"\", \"where\": \"\", \"learned\": \"\", \"keywords\": [\"...\"], \"topic_key\": null, \"updates\": null, \"supersedes\": null, \"until\": null, \"sources\": [1]}}]",
+\"why\": \"\", \"where\": \"\", \"learned\": \"\", \"keywords\": [\"...\"], \"topic_key\": null, \"updates\": null, \"supersedes\": null, \"until\": null, \"ends_when\": null, \"sources\": [1]}}]",
         kinds = KINDS.join("|")
     );
     if want_summary {
@@ -291,8 +304,20 @@ pub fn user(batch: &Batch) -> String {
     // report that says so, changes no file and so looks like nothing to
     // record.
     let told = [batch.prompts, batch.tasks, batch.reports];
-    if !batch.recorded.is_empty() && told.iter().any(|words| !words.is_empty()) {
+    let checked = !batch.recorded.is_empty() && told.iter().any(|words| !words.is_empty());
+    let mut listed = (batch.recorded.iter())
+        .chain(batch.related)
+        .chain(batch.about_user);
+    // The mark stands before the record's text, which may quote one.
+    let temporary = listed.any(|line| {
+        let head = line.split(" — ").next().unwrap_or(line);
+        head.contains(TEMPORARY_MARK)
+    });
+    let ends = batch.want_summary && !batch.final_message.is_empty();
+    if checked || temporary || ends {
         out.push_str("\n## Before you answer\n");
+    }
+    if checked {
         out.push_str(if batch.prompts.is_empty() {
             "Read the task and the reports against \"Already recorded\". \
 If one says that something recorded there as fixed, done or working is not, that record is false now: return it rewritten with its id in updates, \
@@ -307,6 +332,19 @@ saying in words what was tried (the reader will not see the old text) and that t
         } else {
             ".\n"
         });
+    }
+    if temporary {
+        out.push_str(
+            "For each listed record marked (temporary, ends when: …) ask: does this log show that its event has come, or that the stand-in was undone (switched back on, put back, lifted, given up because it did not work)? \
+If so, return a record of the state that holds now, with ends_when null and that record's id in supersedes. If it still holds, leave it alone.\n",
+        );
+    }
+    if ends {
+        out.push_str(
+            "Look once more at the final message: does it leave something that is normally in use or allowed switched off, swapped or forbidden UNTIL a named event, so that a later session that does not know it would do harm? \
+That needs a record of its own with ends_when, even when the rest of the log is about something else. \
+Work that only waits its turn (a review, a build, a check, a later step, an improvement put off) is not that: it is a next step.\n",
+        );
     }
     if batch.want_summary {
         out.push_str("\nReply with both keys: {\"records\": [...], \"summary\": {...}}.\n");
@@ -767,6 +805,46 @@ mod tests {
         assert_eq!(rendered.matches("</event>").count(), 1);
         assert_eq!(rendered.matches("<event").count(), 1);
         assert!(rendered.starts_with("<event n=\"3\" Bash rm   x>"));
+    }
+
+    #[test]
+    fn the_closing_checks_are_asked_only_where_they_can_matter() {
+        let usual = [format!(
+            "#ab12cd34 [config] Source — it quotes{TEMPORARY_MARK}x)"
+        )];
+        let temporary = [format!(
+            "#ab12cd34 [config] Mirror{TEMPORARY_MARK}it answers) — the mirror"
+        )];
+        let shown = |recorded, related, final_message, want_summary| {
+            user(&Batch {
+                project: "github.com/o/r",
+                when: "",
+                prompts: &[],
+                asked_before: &[],
+                tasks: &[],
+                reports: &[],
+                recorded,
+                related,
+                about_user: &[],
+                previous_summary: "",
+                touches: &[],
+                activity: &[],
+                final_message,
+                want_summary,
+            })
+        };
+        let (over, left) = ("its event has come", "UNTIL a named event");
+        for (recorded, related) in [(&temporary[..], &[][..]), (&[][..], &temporary[..])] {
+            let text = shown(recorded, related, "", false);
+            assert!(text.contains(over) && !text.contains(left), "{text}");
+        }
+        assert!(!shown(&usual, &usual, "", false).contains("Before you answer"));
+        let text = shown(&usual, &[], "done", true);
+        assert!(text.contains(left) && !text.contains(over), "{text}");
+        // Between turns the final message is not shown.
+        assert!(!shown(&[], &[], "done", false).contains("Before you answer"));
+        let rules = system("English", false);
+        assert!(rules.contains("- ends_when: only") && rules.contains("\"ends_when\": null"));
     }
 
     #[test]

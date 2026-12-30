@@ -61,6 +61,7 @@ mod store;
 mod stress;
 mod sync;
 mod telegram;
+mod temporary_eval;
 mod time;
 mod trust;
 mod ui;

@@ -20,7 +20,7 @@ const LINE_BODY: usize = 110;
 /// A record as one line of the prompt, under an id the reply can name. A
 /// record of this session also shows its topic key, which a new draft may
 /// reuse.
-pub(super) fn line(record: &Version, own: bool) -> String {
+pub(crate) fn line(record: &Version, own: bool) -> String {
     let key = if own && !record.topic_key.is_empty() {
         format!(" (topic_key {})", record.topic_key)
     } else {
@@ -28,7 +28,8 @@ pub(super) fn line(record: &Version, own: bool) -> String {
     };
     let temporary = if record.temporary() {
         format!(
-            " (temporary, ends when: {})",
+            "{}{})",
+            prompt::TEMPORARY_MARK,
             crate::clean::one_line(&record.ends_when)
         )
     } else {
