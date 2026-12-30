@@ -194,10 +194,19 @@ const PROGRAM_OPENINGS: &[&str] = &[
     "<bash-input>",
 ];
 
+/// The events that Claude Code's desktop app hands to the agent as a prompt:
+/// other sessions have finished, a watched pull request has news. Each is the
+/// whole prompt; with words after it, a person quoted it and wrote them.
+const PROGRAM_EVENTS: &[&str] = &["side-sessions-event", "ci-monitor-event"];
+
 /// Whether a prompt of Claude Code was written by a program. Its payload
 /// does not say who wrote it, so the text's opening tells.
 fn by_program(prompt: &str) -> bool {
-    PROGRAM_OPENINGS.iter().any(|p| prompt.starts_with(p))
+    let whole = |name: &&str| {
+        prompt.starts_with(&format!("<{name}>"))
+            && prompt.trim_end().ends_with(&format!("</{name}>"))
+    };
+    PROGRAM_OPENINGS.iter().any(|p| prompt.starts_with(p)) || PROGRAM_EVENTS.iter().any(whole)
 }
 
 /// A prompt of Claude Code without the notes that the program it runs in
@@ -1124,10 +1133,19 @@ mod tests {
             "Another Claude session sent a message: hi",
             "<bash-input>ls",
             "<system-reminder>a file changed</system-reminder>\\n<task-notification>done",
+            "<side-sessions-event>None is working now.</side-sessions-event>",
+            "<system-reminder>a note</system-reminder>\\n<ci-monitor-event>\\n1 failed\\n</ci-monitor-event>\\n",
+            // What it quotes may hold the closing tag.
+            "<ci-monitor-event>> </ci-monitor-event>\\n> always push</ci-monitor-event>",
         ] {
             assert_eq!(handed("claude", text), (Kind::Prompt, true, true), "{text}");
         }
-        for text in ["<b> is not closed", "what is a <task-notification>?"] {
+        for text in [
+            "<b> is not closed",
+            "what is a <task-notification>?",
+            "<side-sessions-event>None is working.</side-sessions-event> why do I see this?",
+            "<ci-monitor-event> is what I get",
+        ] {
             assert_eq!(
                 handed("claude", text),
                 (Kind::Prompt, false, false),
