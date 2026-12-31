@@ -422,11 +422,19 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
             .iter()
             .zip(&counts)
             .any(|(s, c)| c.1 > 0 && !s.hooked);
+        // Its transcript does not say whether hooks were on, so a program
+        // that switches them off looks like a hook that does not run.
+        let codex = sources
+            .iter()
+            .zip(&counts)
+            .any(|(s, c)| c.1 > 0 && s.format == Format::Codex);
         out.push(format!(
             "capture: {missing} of {total} recent session(s) have no events ({}{caveat}) — {}",
             by_source.join(", "),
             if unhooked {
                 "run quipu install?"
+            } else if codex {
+                "the hooks are installed: does `quipu hook` run, or did a program start codex without hooks (`--ignore-user-config`, `--disable hooks`)?"
             } else {
                 "the hooks are installed: does `quipu hook` run?"
             }
@@ -1631,6 +1639,13 @@ mod tests {
             lines[0].starts_with("capture: 3 of 6 recent session(s) have no events"),
             "{lines:?}"
         );
+        // Codex may have been started without hooks: said beside the hook
+        // itself, but not where the install is what is missing.
+        let hint = "or did a program start codex without hooks (`--ignore-user-config`, `--disable hooks`)?";
+        assert!(lines[0].ends_with(hint), "{lines:?}");
+        w.sources[2].hooked = false;
+        let lines = w.check(&no_fences());
+        assert!(lines[0].ends_with("run quipu install?"), "{lines:?}");
     }
 
     #[test]
