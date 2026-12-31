@@ -337,7 +337,14 @@ fn check(space_dir: &Path, sources: &[Source], fences: &Fences, now: u64) -> Vec
         } else {
             hooked
         };
-        let Some(captured) = events.found(&seen.session, &tried, None, TRIES_ANY) else {
+        let mut captured = events.found(&seen.session, &tried, None, TRIES_ANY);
+        // The hooks may be younger than the prompt that was found: whatever
+        // happened last may still have left something.
+        if captured == Some(false) {
+            let last = [(seen.last, Mark::Other)];
+            captured = events.found(&seen.session, &last, None, 1);
+        }
+        let Some(captured) = captured else {
             skipped += 1;
             continue;
         };
@@ -675,6 +682,12 @@ fn hooked_tool(name: &str) -> bool {
         && !name.starts_with("mcp__quipu__")
 }
 
+/// What Claude Code writes as the person's words after Esc. No prompt hook
+/// runs at it.
+fn interrupted(text: &str) -> bool {
+    text.starts_with("[Request interrupted by user")
+}
+
 /// Text that may be Claude Code's own and not a typed prompt: a local command
 /// and its output, a reminder, a notice. Most of it runs no hook, so none of
 /// it counts as a prompt that should have been captured.
@@ -688,12 +701,15 @@ fn markup(text: &str) -> bool {
 /// file's time.
 fn claude_seen(path: &Path, since: u64) -> Option<Seen> {
     let session = path.file_stem()?.to_str()?.to_string();
+    let mut found = None;
     for bytes in [TAIL_FIRST, TAIL_LAST] {
         let (text, whole) = tail(path, bytes)?;
         let mut seen = Seen {
             session: session.clone(),
             ..Seen::default()
         };
+        // Whether the read goes back to the start of the window.
+        let mut all = whole;
         // Calls of hooked tools, so that their results can be told apart.
         let mut calls: HashSet<String> = HashSet::new();
         for line in whole_lines(&text, whole) {
@@ -725,7 +741,12 @@ fn claude_seen(path: &Path, since: u64) -> Option<Seen> {
                         .filter(|b| b.str_at("type") == Some("tool_result"))
                         .filter_map(|b| b.str_at("tool_use_id"))
                         .collect();
-                    if typed {
+                    let stopped = blocks
+                        .iter()
+                        .any(|b| b.str_at("text").is_some_and(interrupted));
+                    if stopped {
+                        Mark::Other
+                    } else if typed {
                         Mark::Prompt
                     } else if results.iter().any(|id| calls.contains(*id)) {
                         Mark::Tool
@@ -744,8 +765,12 @@ fn claude_seen(path: &Path, since: u64) -> Option<Seen> {
                             calls.insert(id.to_string());
                         }
                     }
+                    // An answer that broke off while the model thought also
+                    // says `end_turn`, and no `Stop` hook runs after it: only
+                    // words end a turn.
+                    let said = blocks.iter().any(|b| b.str_at("type") == Some("text"));
                     match message.and_then(|m| m.str_at("stop_reason")) {
-                        Some("end_turn") => Mark::End,
+                        Some("end_turn") if said => Mark::End,
                         _ => Mark::Other,
                     }
                 }
@@ -763,16 +788,21 @@ fn claude_seen(path: &Path, since: u64) -> Option<Seen> {
             }
             if at >= since {
                 seen.mark(at, mark);
+            } else {
+                all = true;
             }
         }
+        // After hours of broken connections the end may show no moment a hook
+        // runs at: the longer read looks for the work before them.
+        let hooked = seen.marks.iter().any(|m| m.1 != Mark::Other);
         if seen.last > 0 {
-            return Some(seen);
+            found = Some(seen);
         }
-        if whole {
-            return None;
+        if hooked || all {
+            break;
         }
     }
-    None
+    found
 }
 
 /// Whether `id` is a UUID as Codex writes them.
@@ -1646,6 +1676,59 @@ mod tests {
         w.sources[2].hooked = false;
         let lines = w.check(&no_fences());
         assert!(lines[0].ends_with("run quipu install?"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_claude_session_that_ends_in_broken_answers_is_judged_by_its_work() {
+        let mut w = World::new("coverage-claude-broken");
+        let proj = w.folder("proj");
+        let start = w.now - 6 * 3600;
+        let answer = |at: u64, block: &str, stop: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"role":"assistant","content":[{block}],"stop_reason":"{stop}"}},"timestamp":"{}","cwd":{}}}"#,
+                iso(at),
+                quoted(&proj)
+            )
+        };
+        // More than the short read between the work and the broken answers.
+        let filler = format!(
+            r#"{{"type":"api-request","pad":"{}"}}"#,
+            "x".repeat(TAIL_FIRST as usize)
+        );
+        let esc = claude_prompt(start + 1800, &proj, "x").replace(
+            r#""content":"x""#,
+            r#""content":[{"type":"text","text":"[Request interrupted by user]"}]"#,
+        );
+        assert!(esc.contains("interrupted"), "{esc}");
+        for session in ["kept", "late", "lost"] {
+            let lines = [
+                claude_prompt(start, &proj, "make the film"),
+                filler.clone(),
+                // Esc: written as the person's words, but no prompt.
+                esc.clone(),
+                // Cut off while it thought, then no connection at all.
+                answer(
+                    start + 3600,
+                    r#"{"type":"thinking","thinking":""}"#,
+                    "end_turn",
+                ),
+                answer(
+                    start + 7200,
+                    r#"{"type":"text","text":"API Error: Connection error."}"#,
+                    "stop_sequence",
+                ),
+            ];
+            claude_transcript(&w.sources[0].root.join("C--proj"), session, &lines);
+        }
+        w.event("kept", Kind::Prompt, start);
+        // Installed after the prompt: only the failed end was captured.
+        w.event("late", Kind::TurnEnd, start + 7200);
+        let lines = w.check(&no_fences());
+        assert!(
+            lines[0].starts_with("capture: 1 of 3 recent session(s) have no events"),
+            "{lines:?}"
+        );
+        assert!(lines[1].contains("claude lost in "), "{lines:?}");
     }
 
     #[test]
