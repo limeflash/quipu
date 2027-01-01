@@ -18,6 +18,7 @@ mod coverage;
 mod drain;
 mod erase;
 mod eval;
+mod explorer;
 mod freeze;
 mod grounding;
 mod harness;

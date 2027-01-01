@@ -778,6 +778,13 @@ The text of a failed call is cleaned before it is stored: the keys that call use
 
 **Built (2026-11-23):** `quipu mcp` (`src/mcp.rs`) with `mem_search`, `mem_get`, `mem_timeline`, `mem_projects`, `mem_status`. Search defaults to the project of the directory the agent started in. A replaced record is marked out of date and its replacement is listed before it. Its instructions tell the agent which language the records are written in, as set for the space, so that it searches with words of that language. While it runs, the server drains the spool and tidies the index once a minute.
 
+**Prototype, not built (2027-01-01): a page inside the agent's window.** MCP Apps (extension `io.modelcontextprotocol/ui`, specification 2026-01-26) lets a server hand a host a page to draw in the conversation. The question is which hosts draw one that comes from a local stdio server, so the prototype shows made-up records only and never opens the memory.
+
+- To a client that names the extension and `text/html;profile=mcp-app` in `initialize`, and to no other, the server announces `resources`, one page `ui://quipu/explorer` (`src/data/explorer.html`: one file, no outside address, empty CSP) and one tool, `mem_explorer`, whose `_meta.ui.resourceUri` names the page. Every other client sees the tools it saw before.
+- The tool answers the model with a short text and the page with `structuredContent`. The specification says that a host keeps the latter from the model; the prototype checks whether it does.
+- The page puts every text in with `textContent` and takes messages only from the window that holds it.
+- **Source:** the idea of a memory explorer in the conversation is from second-brain-cloudflare (rahilp/second-brain-cloudflare, MIT); no code is taken from it.
+
 ### 10.2 CLI
 
 `hook`, `context`, `mcp`, `drain [--dry-run]`, `search`, `get`, `forget`, `restore`, `erase`, `status`, `doctor`, `probe`, `sync`, `pair show|join`, `rotate`, `init`, `install`, `uninstall`, `import`, `export`, `reindex`, `eval …`.

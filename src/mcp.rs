@@ -27,7 +27,7 @@ use crate::project;
 use crate::record::{SUMMARY, Version, short_id};
 use crate::search::Query;
 use crate::view::{self, View};
-use crate::{drain, note, space, time, trust};
+use crate::{drain, explorer, note, space, time, trust};
 
 const PROTOCOL: &str = "2025-06-18";
 /// The session id, as Claude Code names it in the environment.
@@ -181,6 +181,9 @@ struct Server {
     /// A record that rests on outside text was served: what the agent notes
     /// after that may rest on it too.
     read_external: Cell<bool>,
+    /// The client said that it draws pages (MCP Apps): only then is the
+    /// prototype explorer offered.
+    draws: Cell<bool>,
 }
 
 /// What the log itself has lost, for an agent that would take a gap for an
@@ -544,6 +547,7 @@ impl Server {
             "mem_timeline" => self.timeline(args),
             "mem_projects" => self.projects(),
             "mem_status" => Ok(self.status()),
+            explorer::TOOL_NAME if self.draws.get() => Ok(explorer::answer(args).0),
             "mem_note" if self.notes() => note::write(
                 &note::Desk {
                     space_dir: &self.space_dir,
@@ -572,41 +576,58 @@ impl Server {
             )
         };
         let result = match request.str_at("method").unwrap_or("") {
-            "initialize" => Ok(obj(vec![
-                (
-                    "protocolVersion",
-                    Value::Str(
-                        params
-                            .str_at("protocolVersion")
-                            .unwrap_or(PROTOCOL)
-                            .to_string(),
+            "initialize" => {
+                self.draws.set(explorer::drawn_by(params));
+                let mut can = vec![("tools", obj(vec![]))];
+                if self.draws.get() {
+                    can.push(("resources", obj(vec![])));
+                }
+                Ok(obj(vec![
+                    (
+                        "protocolVersion",
+                        Value::Str(
+                            params
+                                .str_at("protocolVersion")
+                                .unwrap_or(PROTOCOL)
+                                .to_string(),
+                        ),
                     ),
-                ),
-                ("capabilities", obj(vec![("tools", obj(vec![]))])),
-                (
-                    "serverInfo",
-                    obj(vec![
-                        ("name", Value::Str("quipu".into())),
-                        ("version", Value::Str(env!("CARGO_PKG_VERSION").into())),
-                    ]),
-                ),
-                (
-                    "instructions",
-                    Value::Str(instructions(&self.space_dir, self.notes())),
-                ),
-            ])),
+                    ("capabilities", obj(can)),
+                    (
+                        "serverInfo",
+                        obj(vec![
+                            ("name", Value::Str("quipu".into())),
+                            ("version", Value::Str(env!("CARGO_PKG_VERSION").into())),
+                        ]),
+                    ),
+                    (
+                        "instructions",
+                        Value::Str(instructions(&self.space_dir, self.notes())),
+                    ),
+                ]))
+            }
             "ping" => Ok(obj(vec![])),
-            "tools/list" => Ok(obj(vec![("tools", tools(self.notes()))])),
+            "tools/list" => {
+                let mut tools = tools(self.notes());
+                if let (true, Value::Arr(list)) = (self.draws.get(), &mut tools) {
+                    list.push(explorer::tool());
+                }
+                Ok(obj(vec![("tools", tools)]))
+            }
+            "resources/list" if self.draws.get() => Ok(explorer::resources()),
+            "resources/read" if self.draws.get() => {
+                explorer::read(params.str_at("uri").unwrap_or(""))
+                    .ok_or_else(|| "no such resource".to_string())
+            }
             "tools/call" => {
-                let outcome = self.call(
-                    params.str_at("name").unwrap_or(""),
-                    params.get("arguments").unwrap_or(&empty),
-                );
+                let name = params.str_at("name").unwrap_or("");
+                let args = params.get("arguments").unwrap_or(&empty);
+                let outcome = self.call(name, args);
                 let (text, failed) = match outcome {
                     Ok(text) => (fenced(&text), false),
                     Err(why) => (why, true),
                 };
-                Ok(obj(vec![
+                let mut answer = vec![
                     (
                         "content",
                         Value::Arr(vec![obj(vec![
@@ -615,7 +636,11 @@ impl Server {
                         ])]),
                     ),
                     ("isError", Value::Bool(failed)),
-                ]))
+                ];
+                if name == explorer::TOOL_NAME && !failed {
+                    answer.push(("structuredContent", explorer::answer(args).1));
+                }
+                Ok(obj(answer))
             }
             other => Err(format!("method not found: {other}")),
         };
@@ -696,6 +721,7 @@ pub fn run(args: &[String]) -> i32 {
         session: std::env::var(SESSION_ENV).unwrap_or_default(),
         cwd: std::env::current_dir().unwrap_or_default(),
         read_external: Cell::new(false),
+        draws: Cell::new(false),
     };
 
     let error = |code: f64, message: &str| {
@@ -830,6 +856,7 @@ mod tests {
             session: String::new(),
             cwd: std::env::temp_dir(),
             read_external: Cell::new(false),
+            draws: Cell::new(false),
         }
     }
 
@@ -842,6 +869,47 @@ mod tests {
             .unwrap()
             .to_string();
         (text, result.get("isError") == Some(&Value::Bool(true)))
+    }
+
+    #[test]
+    fn the_explorer_is_offered_only_to_a_client_that_draws_pages() {
+        let s = server();
+        let ask = |method: &str, params: &str| {
+            let text =
+                format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{params}}}"#);
+            s.handle(&json::parse(&text).unwrap()).unwrap()
+        };
+        let plain = ask("initialize", r#"{"capabilities":{}}"#);
+        assert!(!json::to_string(&plain).contains(r#""resources""#));
+        assert!(!json::to_string(&ask("tools/list", "{}")).contains("mem_explorer"));
+        assert!(ask("resources/list", "{}").get("error").is_some());
+        assert!(call(&s, "mem_explorer", "{}").1);
+
+        let init = ask(
+            "initialize",
+            r#"{"capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}}}"#,
+        );
+        assert!(json::to_string(&init).contains(r#""resources""#));
+        assert!(json::to_string(&ask("tools/list", "{}")).contains("ui://quipu/explorer"));
+        let page = json::to_string(&ask("resources/read", r#"{"uri":"ui://quipu/explorer"}"#));
+        assert!(page.contains("text/html;profile=mcp-app") && page.contains("<!DOCTYPE html>"));
+        assert!(
+            ask("resources/read", r#"{"uri":"ui://quipu/other"}"#)
+                .get("error")
+                .is_some()
+        );
+
+        // The text for the model names no record; the page gets them all.
+        let answer = ask(
+            "tools/call",
+            r#"{"name":"mem_explorer","arguments":{"query":"cart"}}"#,
+        );
+        let result = answer.get("result").unwrap();
+        let said = json::to_string(result.get("content").unwrap());
+        assert!(said.contains("1 made-up record") && !said.contains("b27e9a10"));
+        let data = result.get("structuredContent").unwrap();
+        assert_eq!(data.get("records").unwrap().as_array().unwrap().len(), 1);
+        std::fs::remove_dir_all(&s.space_dir).unwrap();
     }
 
     #[test]
