@@ -82,26 +82,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("set aside", "保留"),
     ("done", "完了"),
     // overview.rs
-    (
-        "Install the hooks into an agent",
-        "エージェントにフックをインストール",
-    ),
-    (
-        "Claude Code or Codex. This is what captures a session",
-        "Claude Code または Codex に入れます。セッションを取り込むのはこのフックです",
-    ),
     ("Not available yet", "まだ利用できません"),
-    ("Install hooks", "フックをインストール"),
     ("Choose a model", "モデルを選択"),
-    (
-        "It turns captured sessions into records. You can do this later, capture works without it",
-        "取り込んだセッションを記録にまとめます。あとで設定しても構いません。モデルがなくても取り込みは動きます",
-    ),
     ("Connect a store", "ストレージを接続"),
-    (
-        "Only needed for a second machine. Local only is a complete setup",
-        "2台目のマシンを使うときだけ必要です。ローカルのみでも完全な構成です",
-    ),
     ("Needs attention", "要対応"),
     ("[ NEEDS ATTENTION ]", "[ 要対応 ]"),
     ("Retry", "再試行"),

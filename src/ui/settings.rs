@@ -410,6 +410,13 @@ impl Server {
                     ("any", Value::Bool(st.any())),
                     ("captures", Value::Bool(self.captures(id, &self.agents))),
                     (
+                        "elsewhere",
+                        crate::agents::spaces(id, &self.agents)
+                            .iter()
+                            .find(|x| **x != self.space)
+                            .map_or(Value::Null, |x| s(x)),
+                    ),
+                    (
                         "hooks",
                         obj(vec![("found", n(st.hooks.0)), ("expected", n(st.hooks.1))]),
                     ),
@@ -887,6 +894,12 @@ mod tests {
             let named = |space: &str| crate::agents::spaces(agent, roots) == [space];
             crate::agents::install(agent, roots, &binary, "work", &backups).unwrap();
             assert!(!server.captures(agent, roots), "{agent} writes to work");
+            let (_, list) = ask(&server, "GET", "/api/agents", "");
+            let listed = list.get("agents").and_then(Value::as_array).unwrap();
+            for a in listed {
+                let other = (a.str_at("id") == Some(agent)).then_some("work");
+                assert_eq!(a.str_at("elsewhere"), other, "{agent}");
+            }
             for change in ["install", "uninstall"] {
                 let path = format!("/api/agents/{change}");
                 let (status, answer) = post(&server, &path, &format!(",\"agent\":\"{agent}\""));

@@ -70,23 +70,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("waiting", "منتظر"),
     ("set aside", "کنار گذاشته شد"),
     ("done", "انجام شد"),
-    ("Install the hooks into an agent", "هوک‌ها را در یک عامل نصب کنید"),
-    (
-        "Claude Code or Codex. This is what captures a session",
-        "Claude Code یا Codex. همین است که نشست را ضبط می‌کند",
-    ),
     ("Not available yet", "هنوز در دسترس نیست"),
-    ("Install hooks", "نصب هوک‌ها"),
     ("Choose a model", "یک مدل انتخاب کنید"),
-    (
-        "It turns captured sessions into records. You can do this later, capture works without it",
-        "نشست‌های ضبط‌شده را به رکورد تبدیل می‌کند. می‌توانید بعداً انجام دهید، ضبط بدون آن کار می‌کند",
-    ),
     ("Connect a store", "یک مخزن متصل کنید"),
-    (
-        "Only needed for a second machine. Local only is a complete setup",
-        "فقط برای ماشین دوم لازم است. «فقط محلی» یک راه‌اندازی کامل است",
-    ),
     ("Needs attention", "نیاز به توجه دارد"),
     ("[ NEEDS ATTENTION ]", "[ نیاز به توجه دارد ]"),
     ("Retry", "تلاش دوباره"),

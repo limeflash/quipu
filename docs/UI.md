@@ -73,7 +73,16 @@ For each screen: what it shows, what can be done, and the states to draw. Every 
   - **Store** — records, projects, disk size.
 - **Attention list**: one row per problem, each with the fix beside it — "model `x` was retired: choose another", "3 batches parked: retry / view", "this machine has not synced for 2 days", "disk encryption is off".
 - **Recent activity**: the last sessions across machines (same row as screen 2).
-- States: first run (nothing captured yet → a checklist: install hooks, choose a model, connect a store, and as an option the command that counts past Claude Code sessions. Each of the three opens its screen and is ticked by what is true, not by a click: an agent's hooks write to this space; a model can answer, or the space writes without one; a store is connected and paired, or there is none, which is complete. Under them stands whether the first event has arrived. The list goes away with the first record); everything healthy; one or more problems; no model configured ("capturing, not compressing").
+- States: first run (below); everything healthy; one or more problems; no model configured ("capturing, not compressing").
+- **First run.** A space with no record shows one screen in place of the map, the cards and the recent sessions; permissions and problems keep their place above and below it. It has one title, one main action, and the way of a session into the memory in three cards: agent session → model → memory. Every mark is set by what is true, not by a click:
+  - *Connect an agent*: a tile per agent, connected from here; a tile that failed says why and can be tried again. Connected means that the agent's hooks write to this space. One that works for another space says which, and is not offered.
+  - *Pick a model*, or *The model cannot answer now*: both lead to Models. A space that writes without a model skips this.
+  - *Start a session*: the command of the connected agent. The page asks again every 20 seconds.
+  - *The first event has arrived*: a file waits in the spool, or a session is listed. Once seen it stays. If that session was set aside, the title says so.
+  - *The first record is written*: the record itself is shown, and the screen stays until Open Overview is pressed. A page opened later shows the overview at once, and so does a space whose records came from another machine. Where no model writes the records, an exchange counts as one.
+  - Optional, under the way: the command that counts past Claude Code sessions (or how many are queued), and a second computer: connect a store, or the two pairing commands when this machine has no key.
+  - A missing or silent model is a step here, so the header and the problems do not repeat it while there is no record. A refused key is still a problem.
+  - Without a connection the screen keeps what was known last, says so, and gives the command that starts the page.
 
 #### 2. Sessions
 
@@ -441,7 +450,7 @@ Healthy:
     { "name": "ollama:deepseek-v4.1-flash", "role": "main", "state": "ready", "calls_this_hour": 4, "hourly_limit": null, "detail": "" },
     { "name": "codex:gpt-6.1-terra", "role": "backup 1", "state": "ready", "calls_this_hour": 0, "hourly_limit": 20, "detail": "" }
   ],
-  "store": { "records": 1284, "projects": 9, "index_files": 3, "segments_not_indexed": 2, "damaged": 0 },
+  "store": { "records": 1284, "exchanges": 0, "projects": 9, "index_files": 3, "segments_not_indexed": 2, "damaged": 0 },
   "problems": []
 }
 ```
@@ -460,9 +469,9 @@ With something wrong — the same shape, and `problems` filled. Each problem is 
     { "name": "ollama:deepseek-v4.1-flash", "role": "main", "state": "waiting", "until": "2026-11-24T10:20:00Z", "calls_this_hour": 0, "hourly_limit": null, "detail": "curl failed: connection timed out" },
     { "name": "codex:gpt-6.1-terra", "role": "backup 1", "state": "switched_off", "until": "2026-11-25T09:40:00Z", "calls_this_hour": 0, "hourly_limit": 20, "detail": "model not found: gpt-6.1-terra" }
   ],
-  "store": { "records": 1284, "projects": 9, "index_files": 3, "segments_not_indexed": 2, "damaged": 1 },
+  "store": { "records": 1284, "exchanges": 0, "projects": 9, "index_files": 3, "segments_not_indexed": 2, "damaged": 1 },
   "problems": [
-    { "what": "No model can be reached, so 212 captured events are waiting and only what was asked and answered is being recorded.", "action": null },
+    { "what": "No model can be reached, so 212 captured events are waiting and only what was asked and answered is being recorded.", "action": "models" },
     { "what": "2 sessions could not be turned into records and were set aside.", "action": "retry_parked" },
     { "what": "1 part(s) of the log are damaged and were read only in part.", "action": null }
   ]
@@ -561,7 +570,7 @@ Built in `src/ui/store.rs`. These are the first requests that change the machine
 | `POST /api/settings/language`, `/writer`, `/second-opinion`, `/deny` | `code`; `name` (one of `options`); `on`, `service`, `model`, `threshold` (never on in a `work` space; its key joins the keys card); `patterns` (the whole list, lower-cased, de-duplicated). Written at once. |
 | `POST /api/settings/pace`, `/start-chars`, `/helper-commands`, `/arrival` | `minutes`; `chars`; `name` (one of `options`); `on`. The default takes the line out of the config. |
 | `GET /api/import/waiting` | Imported records that wait for a translation: `count`, `language` (of the space), `command` (what hands them out). |
-| `GET /api/agents`, `POST /api/agents/install`, `/uninstall` | Where capture is installed for Claude Code and Codex (`installed`, `any`, `captures`: its hooks are whole, run a program that is there and write to this space, `hooks.found` of `expected`, `mcp`, `paragraph`); install and uninstall put in or take out exactly three things, told by their mark, the changed files copied to `state/agent-backups` first. |
+| `GET /api/agents`, `POST /api/agents/install`, `/uninstall` | Where capture is installed for Claude Code and Codex (`installed`, `any`, `captures`: its hooks are whole, run a program that is there and write to this space, `elsewhere`: the other space it works for, `hooks.found` of `expected`, `mcp`, `paragraph`); install and uninstall put in or take out exactly three things, told by their mark, the changed files copied to `state/agent-backups` first. |
 | `GET /api/quality` | The last measurements, read only: hook ms per event, recall, record audit (a snapshot, or the space's own `quality.json`). |
 
 A secret typed into the page goes once, in a request's body, to the owner-only file, and is in no answer. What is typed wrongly (an endpoint that is not `https://host`, a key with a line break) is refused with 400 before any request leaves the machine.

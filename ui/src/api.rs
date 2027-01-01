@@ -379,6 +379,29 @@ impl Status {
             )
     }
 
+    /// How many records there are. Where a model writes them, an exchange is
+    /// only kept until it does; in the other spaces it is the record.
+    pub fn kept(&self) -> u64 {
+        let by_model = matches!(self.writer.as_str(), "" | "model");
+        self.store.as_ref().map_or(0, |store| {
+            store.records as u64 + if by_model { 0 } else { store.exchanges as u64 }
+        })
+    }
+
+    /// No record yet.
+    pub fn empty(&self) -> bool {
+        self.store.is_some() && self.kept() == 0
+    }
+
+    /// The problems to show as such. In an empty space a model that is missing
+    /// or silent is a step of the first screen, not a fault.
+    pub fn faults(&self) -> impl Iterator<Item = &Problem> {
+        let empty = self.empty();
+        self.problems
+            .iter()
+            .filter(move |p| !(empty && p.action.as_deref() == Some("models")))
+    }
+
     /// The space records without a model, so having none is no fault.
     pub fn modelless(&self) -> bool {
         matches!(self.writer.as_str(), "agent" | "exchanges")
@@ -408,6 +431,8 @@ impl Model {
 #[serde(default)]
 pub struct Store {
     pub records: usize,
+    /// What was asked and answered, kept without a model.
+    pub exchanges: usize,
     pub projects: usize,
     pub index_files: usize,
     pub segments_not_indexed: usize,
@@ -1108,6 +1133,8 @@ pub struct AgentInfo {
     pub any: bool,
     /// Its hooks are whole and write to this page's space.
     pub captures: bool,
+    /// The other space it works for: changed only from there.
+    pub elsewhere: Option<String>,
     pub hooks: HookCount,
     pub mcp: bool,
     pub paragraph: bool,
