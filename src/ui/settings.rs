@@ -383,6 +383,15 @@ impl Server {
         ]))
     }
 
+    /// Whether the agent's hooks are whole, run a program that is there, and
+    /// write to this space and no other.
+    fn captures(&self, agent: &str, roots: &crate::agents::Roots) -> bool {
+        let (found, expected) = crate::agents::standing(agent, roots).hooks;
+        let gone = crate::outdated::of(agent, roots)
+            .is_some_and(|o| matches!(o.what, crate::outdated::What::Program(_)));
+        found >= expected && !gone && crate::agents::spaces(agent, roots) == [self.space.as_str()]
+    }
+
     /// `GET /api/agents`: where capture is installed.
     pub(super) fn agents(&self) -> Answer {
         let list = crate::agents::AGENTS
@@ -399,6 +408,14 @@ impl Server {
                         Value::Bool(st.installed() && outdated.is_none()),
                     ),
                     ("any", Value::Bool(st.any())),
+                    ("captures", Value::Bool(self.captures(id, &self.agents))),
+                    (
+                        "elsewhere",
+                        crate::agents::spaces(id, &self.agents)
+                            .iter()
+                            .find(|x| **x != self.space)
+                            .map_or(Value::Null, |x| s(x)),
+                    ),
                     (
                         "hooks",
                         obj(vec![("found", n(st.hooks.0)), ("expected", n(st.hooks.1))]),
@@ -445,6 +462,10 @@ impl Server {
                         Value::Bool(st.installed() && outdated.is_none()),
                     ),
                     ("any", Value::Bool(st.any())),
+                    (
+                        "captures",
+                        Value::Bool(self.captures("claude-code", &roots)),
+                    ),
                     (
                         "hooks",
                         obj(vec![("found", n(st.hooks.0)), ("expected", n(st.hooks.1))]),
@@ -837,6 +858,7 @@ mod tests {
             .unwrap()
             .clone();
         assert_eq!(codex.get("installed"), Some(&Value::Bool(true)));
+        assert_eq!(codex.get("captures"), Some(&Value::Bool(true)));
         assert_eq!(
             post(&server, "/api/agents/uninstall", ",\"agent\":\"codex\"").0,
             200
@@ -871,6 +893,13 @@ mod tests {
             let roots = &server.agents;
             let named = |space: &str| crate::agents::spaces(agent, roots) == [space];
             crate::agents::install(agent, roots, &binary, "work", &backups).unwrap();
+            assert!(!server.captures(agent, roots), "{agent} writes to work");
+            let (_, list) = ask(&server, "GET", "/api/agents", "");
+            let listed = list.get("agents").and_then(Value::as_array).unwrap();
+            for a in listed {
+                let other = (a.str_at("id") == Some(agent)).then_some("work");
+                assert_eq!(a.str_at("elsewhere"), other, "{agent}");
+            }
             for change in ["install", "uninstall"] {
                 let path = format!("/api/agents/{change}");
                 let (status, answer) = post(&server, &path, &format!(",\"agent\":\"{agent}\""));

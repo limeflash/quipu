@@ -82,26 +82,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("set aside", "已搁置"),
     ("done", "已完成"),
     // overview.rs
-    (
-        "Install the hooks into an agent",
-        "在智能体中安装钩子",
-    ),
-    (
-        "Claude Code or Codex. This is what captures a session",
-        "支持 Claude Code 或 Codex。会话正是靠钩子捕获的",
-    ),
     ("Not available yet", "暂不可用"),
-    ("Install hooks", "安装钩子"),
     ("Choose a model", "选择模型"),
-    (
-        "It turns captured sessions into records. You can do this later, capture works without it",
-        "它会把捕获的会话整理成记录。可以稍后再做，没有它捕获也能正常工作",
-    ),
     ("Connect a store", "连接存储"),
-    (
-        "Only needed for a second machine. Local only is a complete setup",
-        "只有使用第二台设备时才需要。仅限本地同样是完整的配置",
-    ),
     ("Needs attention", "需要处理"),
     ("[ NEEDS ATTENTION ]", "[ 需要处理 ]"),
     ("Retry", "重试"),

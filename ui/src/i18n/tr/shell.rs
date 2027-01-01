@@ -70,23 +70,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("waiting", "bekliyor"),
     ("set aside", "kenara alındı"),
     ("done", "bitti"),
-    ("Install the hooks into an agent", "Kancaları bir ajana kurun"),
-    (
-        "Claude Code or Codex. This is what captures a session",
-        "Claude Code veya Codex. Bir oturumu yakalayan budur",
-    ),
     ("Not available yet", "Henüz kullanılamıyor"),
-    ("Install hooks", "Kancaları kur"),
     ("Choose a model", "Bir model seçin"),
-    (
-        "It turns captured sessions into records. You can do this later, capture works without it",
-        "Yakalanan oturumları kayıtlara dönüştürür. Bunu sonra yapabilirsiniz, yakalama onsuz da çalışır",
-    ),
     ("Connect a store", "Bir depo bağlayın"),
-    (
-        "Only needed for a second machine. Local only is a complete setup",
-        "Yalnızca ikinci bir makine için gerekir. Yalnızca yerel, eksiksiz bir kurulumdur",
-    ),
     ("Needs attention", "İlgi gerekiyor"),
     ("[ NEEDS ATTENTION ]", "[ İLGİ GEREKİYOR ]"),
     ("Retry", "Yeniden dene"),

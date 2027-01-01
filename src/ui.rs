@@ -613,7 +613,7 @@ impl Server {
                     "No model is connected, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
                     waiting
                 ),
-                None,
+                Some("models"),
             );
         } else if waiting > 0 && none_ready {
             problem(
@@ -621,7 +621,7 @@ impl Server {
                     "No model can be reached, so {} captured event(s) are waiting and only what was asked and answered is being recorded.",
                     waiting
                 ),
-                None,
+                Some("models"),
             );
         }
         if health.parked > 0 {
@@ -699,6 +699,11 @@ impl Server {
                             .iter()
                             .filter(|e| e.meta.kind != summary && e.meta.kind != exchange)
                             .count()),
+                    ),
+                    // What a space that writes without a model holds instead.
+                    (
+                        "exchanges",
+                        n(live.iter().filter(|e| e.meta.kind == exchange).count()),
                     ),
                     ("projects", n(projects.len())),
                     ("index_files", n(runs)),

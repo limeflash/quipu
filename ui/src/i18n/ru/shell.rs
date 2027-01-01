@@ -83,26 +83,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("set aside", "отложена"),
     ("done", "готова"),
     // overview.rs
-    (
-        "Install the hooks into an agent",
-        "Установите хуки в агента",
-    ),
-    (
-        "Claude Code or Codex. This is what captures a session",
-        "Claude Code или Codex. Именно хуки захватывают сессию",
-    ),
     ("Not available yet", "Пока недоступно"),
-    ("Install hooks", "Установить хуки"),
     ("Choose a model", "Выбрать модель"),
-    (
-        "It turns captured sessions into records. You can do this later, capture works without it",
-        "Она превращает захваченные сессии в записи. Можно сделать позже, захват работает и без неё",
-    ),
     ("Connect a store", "Подключить хранилище"),
-    (
-        "Only needed for a second machine. Local only is a complete setup",
-        "Нужно только для второй машины. Только локально — тоже полноценная настройка",
-    ),
     ("Needs attention", "Требует внимания"),
     ("[ NEEDS ATTENTION ]", "[ ТРЕБУЕТ ВНИМАНИЯ ]"),
     ("Retry", "Повторить"),
