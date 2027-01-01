@@ -672,23 +672,24 @@ impl Server {
                     .ok_or_else(|| "no such resource".to_string())
             }
             "tools/call" if self.draws.get() && params.str_at("name") == Some(explorer::DATA) => {
-                let (data, said) = match self.explore(params.get("arguments").unwrap_or(&empty)) {
-                    Ok(data) => (data, None),
-                    Err((closed, why)) => {
-                        let closed = Value::Str(closed.to_string());
-                        (obj(vec![("closed", closed)]), Some(why))
-                    }
+                // A refusal is an answer too: a host may hand the page the bare
+                // text of a failed call, and the page could not say why.
+                let data = match self.explore(params.get("arguments").unwrap_or(&empty)) {
+                    Ok(data) => data,
+                    Err((closed, why)) => obj(vec![
+                        ("closed", Value::Str(closed.to_string())),
+                        ("failed", Value::Str(why)),
+                    ]),
                 };
-                let failed = said.is_some();
-                let said = said.unwrap_or_else(|| "Data for the page.".to_string());
+                // Said twice: not every host passes `structuredContent` on.
                 let text = obj(vec![
                     ("type", Value::Str("text".into())),
-                    ("text", Value::Str(said)),
+                    ("text", Value::Str(json::to_string(&data))),
                 ]);
                 Ok(obj(vec![
                     ("content", Value::Arr(vec![text])),
                     ("structuredContent", data),
-                    ("isError", Value::Bool(failed)),
+                    ("isError", Value::Bool(false)),
                 ]))
             }
             "tools/call" => {
@@ -953,8 +954,14 @@ mod tests {
         let params = format!(r#"{{"name":"mem_explorer_page","arguments":{args}}}"#);
         let reply = ask(s, "tools/call", &params);
         let result = reply.get("result").unwrap();
-        let failed = result.get("isError") == Some(&Value::Bool(true));
-        (result.get("structuredContent").unwrap().clone(), failed)
+        assert_eq!(result.get("isError"), Some(&Value::Bool(false)));
+        let data = result.get("structuredContent").unwrap().clone();
+        // A host that passes only the text on gives the page the same.
+        let content = result.get("content").unwrap().as_array().unwrap();
+        let said = json::parse(content[0].str_at("text").unwrap()).unwrap();
+        assert_eq!(json::to_string(&said), json::to_string(&data));
+        let failed = data.get("failed").is_some();
+        (data, failed)
     }
 
     fn titles(data: &Value) -> Vec<&str> {

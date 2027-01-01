@@ -150,11 +150,22 @@ function ask(method, params) {
     post({ id, method, params });
   });
 }
-/** Asks Quipu. What fails has `closed` when the memory is closed here. */
+/** What Quipu answered. Hosts differ in what of a result they pass on: its data, or only its text. */
+function answered(result) {
+  const ours = (data) => data && typeof data === "object" && ("note" in data || "failed" in data);
+  const content = result?.content ?? result;
+  const texts = typeof content === "string" ? [content] : Array.isArray(content) ? content.map((part) => part?.text) : [];
+  for (const data of [result?.structuredContent, result]) if (ours(data)) return data;
+  for (const text of texts) {
+    try { const data = JSON.parse(text); if (ours(data)) return data; } catch { /* not the data */ }
+  }
+  return null;
+}
+/** Asks Quipu. What is refused has `closed` when the memory is closed here. */
 async function quipu(view, args = {}) {
-  const result = await ask("tools/call", { name: "mem_explorer_page", arguments: { view, ...args } });
-  const data = result?.structuredContent;
-  if (result?.isError || !data) throw Object.assign(new Error("refused"), { refused: true, closed: data?.closed });
+  const data = answered(await ask("tools/call", { name: "mem_explorer_page", arguments: { view, ...args } }));
+  if (!data) throw new Error("no data in the answer");
+  if ("failed" in data) throw Object.assign(new Error("refused"), { refused: true, closed: data.closed });
   return data;
 }
 
