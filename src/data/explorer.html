@@ -44,6 +44,8 @@ function ask(method, params) {
   });
 }
 function probe() {
+  facts.size = innerWidth + " x " + innerHeight + ", host gives " + JSON.stringify(context.containerDimensions ?? null);
+  facts.platform = context.platform ?? "-";
   $("probe").textContent = Object.entries(facts).map(([k, v]) => k + ": " + v).join("\n");
 }
 function el(tag, text, className) {
@@ -120,6 +122,7 @@ async function search() {
 $("search").addEventListener("click", search);
 $("query").addEventListener("keydown", (event) => { if (event.key === "Enter") search(); });
 
+addEventListener("resize", probe);
 probe();
 ask("ui/initialize", { protocolVersion: "2026-01-26",
   appInfo: { name: "quipu-explorer", version: "0" }, appCapabilities: { availableDisplayModes: ["inline"] } })
