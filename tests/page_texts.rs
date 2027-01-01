@@ -92,6 +92,7 @@ fn every_language_of_the_page_has_every_text_of_the_choices() {
         "waiting",
         "permissions",
         "erase",
+        "first_run",
         "model_ops",
     ] {
         let source = fs::read_to_string(ui.join(format!("screens/{screen}.rs"))).unwrap();

@@ -389,4 +389,31 @@ pub const TABLE: &[(&str, &str)] = &[
         "Nothing here is called or paid for. The list is kept in case you go back",
         "هیچ‌کدام فراخوانی نمی‌شود و هزینه‌ای ندارد. فهرست می‌ماند تا اگر برگشتید آماده باشد",
     ),
+    (
+        "Sessions are captured here from: {agents}",
+        "نشست‌ها در اینجا از این‌ها ثبت می‌شوند: {agents}",
+    ),
+    ("Connected: {model}", "متصل: {model}"),
+    (
+        "A model is connected, but none can answer now. Its screen says why",
+        "مدلی متصل است، اما اکنون هیچ‌کدام نمی‌تواند پاسخ دهد. دلیلش در صفحهٔ خودش آمده است",
+    ),
+    (
+        "A store is connected, and this machine has its key",
+        "مخزنی متصل است و این ماشین کلید آن را دارد",
+    ),
+    ("Bring in past Claude Code sessions", "آوردن نشست‌های گذشتهٔ Claude Code"),
+    (
+        "So that the memory is not empty on the first day. This command only counts them. Without --dry-run it takes them in, and turning them into records spends model calls",
+        "تا حافظه در روز نخست خالی نباشد. این فرمان فقط آن‌ها را می‌شمارد. بدون ‎--dry-run‎ آن‌ها را وارد می‌کند و تبدیلشان به رکورد فراخوانی مدل مصرف می‌کند",
+    ),
+    ("The first event has arrived", "نخستین رویداد رسید"),
+    (
+        "No event yet. Start a session in an agent that has the hooks",
+        "هنوز رویدادی نیست. در عاملی که هوک‌ها را دارد نشستی آغاز کنید",
+    ),
+    (
+        "No record yet. This list goes away when the first one is written",
+        "هنوز رکوردی نیست. با نوشته شدن نخستین رکورد این فهرست برداشته می‌شود",
+    ),
 ];
