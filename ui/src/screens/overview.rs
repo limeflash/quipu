@@ -4,7 +4,7 @@ use crate::{
     app::{Failed, Screen, ctx},
     fmt,
     i18n::{tf, tn, tr},
-    screens::{limit_hint, map::MemoryMap},
+    screens::{first_run::FirstRun, limit_hint, map::MemoryMap},
 };
 use leptos::prelude::*;
 
@@ -18,20 +18,21 @@ pub fn Overview() -> impl IntoView {
     // same as the last one redraws nothing.
     let status = Memo::new(move |_| ctx().status.get());
     let answered = Memo::new(move |_| ctx().status.with(|s| matches!(s, Some(Ok(_)))));
+    let first = Memo::new(move |_| {
+        ctx().status.with(|s| {
+            let Some(Ok(s)) = s else { return false };
+            s.store.as_ref().is_some_and(|store| store.records == 0)
+        })
+    });
     view! { <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px">
         <crate::screens::waiting::Asks/>
         <Show when=move || answered.get()><MemoryMap/></Show>
+        <Show when=move || first.get()><FirstRun sessions=sessions/></Show>
         {move || status.get().map(|result| match result {
             Err(failure) => view! { <Failed failure=failure/> }.into_any(),
             Ok(s) => {
-                let first = s.store.as_ref().is_some_and(|store| store.records == 0);
                 let problems = s.problems.clone();
                 view! {
-                    {first.then(|| view! { <section class="card"><div style="display: flex; flex-direction: column; margin: -16px 0 0; border-top: 1px solid #232428">
-                            <div style="display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid #232428"><span class="mono t3">"1"</span><div style="flex: 1; display: flex; flex-direction: column"><span style="font-weight: 500">{tr("Install the hooks into an agent")}</span><span class="t2">{tr("Claude Code or Codex. This is what captures a session")}</span></div><button type="button" class="btn" disabled title=tr("Not available yet") style="background: #F2F2F3; color: #0E0F11">{tr("Install hooks")}</button></div>
-                            <div style="display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid #232428"><span class="mono t3">"2"</span><div style="flex: 1; display: flex; flex-direction: column"><span style="font-weight: 500">{tr("Choose a model")}</span><span class="t2">{tr("It turns captured sessions into records. You can do this later, capture works without it")}</span></div><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Choose a model")}</button></div>
-                            <div style="display: flex; align-items: center; gap: 12px; padding: 14px 20px"><span class="mono t3">"3"</span><div style="flex: 1; display: flex; flex-direction: column"><span style="font-weight: 500">{tr("Connect a store")}</span><span class="t2">{tr("Only needed for a second machine. Local only is a complete setup")}</span></div><button type="button" class="btn" disabled title=tr("Not available yet")>{tr("Connect a store")}</button></div>
-                        </div></section> })}
                     {(!problems.is_empty()).then(|| view! { <section class="card" aria-label=tr("Needs attention") style="padding: 16px 20px 6px; display: flex; flex-direction: column"><span class="t3 mono" style="font-size: 12px; padding-bottom: 6px">{tr("[ NEEDS ATTENTION ]")}</span>{problems.into_iter().map(|p| view! { <div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #232428"><span style="width:8px;height:8px;border-radius:2px;flex:none;background:#FF6B6B"></span><span style="flex: 1">{p.what}</span>{p.action.and_then(|a| match a.as_str() { "security" => Some(view! { <button type="button" class="t2" on:click=move |_| ctx().go(Screen::Security)>{tr("Open Security →")}</button> }.into_any()), "retry_parked" => Some(not_yet(tr("Retry"))), "reindex" => Some(not_yet(tr("Rebuild index"))), _ => None })}</div> }).collect_view()}</section> })}
                 }.into_any()
             },

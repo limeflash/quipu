@@ -73,7 +73,7 @@ For each screen: what it shows, what can be done, and the states to draw. Every 
   - **Store** — records, projects, disk size.
 - **Attention list**: one row per problem, each with the fix beside it — "model `x` was retired: choose another", "3 batches parked: retry / view", "this machine has not synced for 2 days", "disk encryption is off".
 - **Recent activity**: the last sessions across machines (same row as screen 2).
-- States: first run (nothing captured yet → a three-step checklist: install hooks, choose a model, connect a store); everything healthy; one or more problems; no model configured ("capturing, not compressing").
+- States: first run (nothing captured yet → a checklist: install hooks, choose a model, connect a store, and as an option the command that counts past Claude Code sessions. Each of the three opens its screen and is ticked by what is true, not by a click: an agent's hooks write to this space; a model can answer, or the space writes without one; a store is connected and paired, or there is none, which is complete. Under them stands whether the first event has arrived. The list goes away with the first record); everything healthy; one or more problems; no model configured ("capturing, not compressing").
 
 #### 2. Sessions
 
@@ -561,7 +561,7 @@ Built in `src/ui/store.rs`. These are the first requests that change the machine
 | `POST /api/settings/language`, `/writer`, `/second-opinion`, `/deny` | `code`; `name` (one of `options`); `on`, `service`, `model`, `threshold` (never on in a `work` space; its key joins the keys card); `patterns` (the whole list, lower-cased, de-duplicated). Written at once. |
 | `POST /api/settings/pace`, `/start-chars`, `/helper-commands`, `/arrival` | `minutes`; `chars`; `name` (one of `options`); `on`. The default takes the line out of the config. |
 | `GET /api/import/waiting` | Imported records that wait for a translation: `count`, `language` (of the space), `command` (what hands them out). |
-| `GET /api/agents`, `POST /api/agents/install`, `/uninstall` | Where capture is installed for Claude Code and Codex (`installed`, `any`, `hooks.found` of `expected`, `mcp`, `paragraph`); install and uninstall put in or take out exactly three things, told by their mark, the changed files copied to `state/agent-backups` first. |
+| `GET /api/agents`, `POST /api/agents/install`, `/uninstall` | Where capture is installed for Claude Code and Codex (`installed`, `any`, `captures`: its hooks are whole, run a program that is there and write to this space, `hooks.found` of `expected`, `mcp`, `paragraph`); install and uninstall put in or take out exactly three things, told by their mark, the changed files copied to `state/agent-backups` first. |
 | `GET /api/quality` | The last measurements, read only: hook ms per event, recall, record audit (a snapshot, or the space's own `quality.json`). |
 
 A secret typed into the page goes once, in a request's body, to the owner-only file, and is in no answer. What is typed wrongly (an endpoint that is not `https://host`, a key with a line break) is refused with 400 before any request leaves the machine.

@@ -1062,6 +1062,15 @@ pub struct AgentsInfo {
     pub monocode: Vec<MonocodeAccount>,
 }
 
+impl AgentsInfo {
+    /// The names of the agents whose sessions this space captures.
+    pub fn capturing(&self) -> Vec<String> {
+        let agents = self.agents.iter().filter(|a| a.captures).map(|a| a.name.clone());
+        let monocode = self.monocode.iter().any(|a| a.captures).then(|| "Monocode".to_string());
+        agents.chain(monocode).collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct MonocodeAccount {
@@ -1078,6 +1087,8 @@ pub struct MonocodeAccount {
     pub outdated: Option<String>,
     pub installed: bool,
     pub any: bool,
+    /// Its hooks are whole and write to this page's space.
+    pub captures: bool,
     pub hooks: HookCount,
     pub mcp: bool,
     pub paragraph: bool,
@@ -1095,6 +1106,8 @@ pub struct AgentInfo {
     pub installed: bool,
     /// At least one of them is.
     pub any: bool,
+    /// Its hooks are whole and write to this page's space.
+    pub captures: bool,
     pub hooks: HookCount,
     pub mcp: bool,
     pub paragraph: bool,

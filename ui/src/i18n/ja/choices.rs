@@ -323,4 +323,25 @@ pub const TABLE: &[(&str, &str)] = &[
         "Nothing here is called or paid for. The list is kept in case you go back",
         "ここにあるものは呼び出されず、費用もかかりません。戻すときのために一覧は残ります",
     ),
+    ("Sessions are captured here from: {agents}", "ここに記録されるセッションの取得元: {agents}"),
+    ("Connected: {model}", "接続済み: {model}"),
+    (
+        "A model is connected, but none can answer now. Its screen says why",
+        "モデルは接続されていますが、今応答できるものがありません。理由はモデルの画面にあります",
+    ),
+    ("A store is connected, and this machine has its key", "ストレージが接続され、このマシンにその鍵があります"),
+    ("Bring in past Claude Code sessions", "過去の Claude Code セッションを取り込む"),
+    (
+        "So that the memory is not empty on the first day. This command only counts them. Without --dry-run it takes them in, and turning them into records spends model calls",
+        "初日からメモリが空にならないようにします。このコマンドは数えるだけです。--dry-run を外すと取り込み、記録にする際にモデル呼び出しを消費します",
+    ),
+    ("The first event has arrived", "最初のイベントが届きました"),
+    (
+        "No event yet. Start a session in an agent that has the hooks",
+        "イベントはまだありません。フックを入れたエージェントでセッションを始めてください",
+    ),
+    (
+        "No record yet. This list goes away when the first one is written",
+        "記録はまだありません。最初の記録が書かれると、この一覧は消えます",
+    ),
 ];

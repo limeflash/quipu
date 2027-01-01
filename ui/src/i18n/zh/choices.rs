@@ -296,4 +296,19 @@ pub const TABLE: &[(&str, &str)] = &[
         "Nothing here is called or paid for. The list is kept in case you go back",
         "这里的模型不会被调用，也不会产生费用。列表会保留，以便你改回来",
     ),
+    ("Sessions are captured here from: {agents}", "此处捕获以下智能体的会话：{agents}"),
+    ("Connected: {model}", "已连接：{model}"),
+    (
+        "A model is connected, but none can answer now. Its screen says why",
+        "已连接模型，但目前没有一个能应答。原因见模型页面",
+    ),
+    ("A store is connected, and this machine has its key", "已连接存储，且本机有它的密钥"),
+    ("Bring in past Claude Code sessions", "导入过去的 Claude Code 会话"),
+    (
+        "So that the memory is not empty on the first day. This command only counts them. Without --dry-run it takes them in, and turning them into records spends model calls",
+        "让记忆在第一天就不是空的。此命令只统计数量。去掉 --dry-run 就会导入，把它们变成记录会消耗模型调用",
+    ),
+    ("The first event has arrived", "第一个事件已到达"),
+    ("No event yet. Start a session in an agent that has the hooks", "还没有事件。请在装有钩子的智能体中开始一个会话"),
+    ("No record yet. This list goes away when the first one is written", "还没有记录。写下第一条后，此列表就会消失"),
 ];

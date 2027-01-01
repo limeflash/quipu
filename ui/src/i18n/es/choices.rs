@@ -413,4 +413,28 @@ pub const TABLE: &[(&str, &str)] = &[
         "Nothing here is called or paid for. The list is kept in case you go back",
         "Nada de aquí se llama ni se paga. La lista se conserva por si vuelves",
     ),
+    ("Sessions are captured here from: {agents}", "Aquí se capturan las sesiones de: {agents}"),
+    ("Connected: {model}", "Conectado: {model}"),
+    (
+        "A model is connected, but none can answer now. Its screen says why",
+        "Hay un modelo conectado, pero ninguno puede responder ahora. Su pantalla dice por qué",
+    ),
+    (
+        "A store is connected, and this machine has its key",
+        "Hay un almacén conectado y este dispositivo tiene su clave",
+    ),
+    ("Bring in past Claude Code sessions", "Traer sesiones pasadas de Claude Code"),
+    (
+        "So that the memory is not empty on the first day. This command only counts them. Without --dry-run it takes them in, and turning them into records spends model calls",
+        "Para que la memoria no esté vacía el primer día. Este comando solo las cuenta. Sin --dry-run las importa, y convertirlas en registros gasta llamadas al modelo",
+    ),
+    ("The first event has arrived", "Ha llegado el primer evento"),
+    (
+        "No event yet. Start a session in an agent that has the hooks",
+        "Aún no hay eventos. Empieza una sesión en un agente que tenga los hooks",
+    ),
+    (
+        "No record yet. This list goes away when the first one is written",
+        "Aún no hay registros. Esta lista desaparece cuando se escribe el primero",
+    ),
 ];

@@ -389,4 +389,31 @@ pub const TABLE: &[(&str, &str)] = &[
         "Nothing here is called or paid for. The list is kept in case you go back",
         "Buradaki hiçbir şey çağrılmaz, ücret de ödenmez. Geri dönerseniz diye liste saklanır",
     ),
+    (
+        "Sessions are captured here from: {agents}",
+        "Oturumlar buraya şuradan yakalanıyor: {agents}",
+    ),
+    ("Connected: {model}", "Bağlı: {model}"),
+    (
+        "A model is connected, but none can answer now. Its screen says why",
+        "Bir model bağlı, ama şu anda hiçbiri yanıt veremiyor. Nedeni kendi ekranında yazıyor",
+    ),
+    (
+        "A store is connected, and this machine has its key",
+        "Bir depo bağlı ve bu makinede anahtarı var",
+    ),
+    ("Bring in past Claude Code sessions", "Geçmiş Claude Code oturumlarını al"),
+    (
+        "So that the memory is not empty on the first day. This command only counts them. Without --dry-run it takes them in, and turning them into records spends model calls",
+        "Bellek ilk gün boş kalmasın diye. Bu komut onları yalnızca sayar. --dry-run olmadan içeri alır ve kayda dönüştürmek model çağrısı harcar",
+    ),
+    ("The first event has arrived", "İlk olay geldi"),
+    (
+        "No event yet. Start a session in an agent that has the hooks",
+        "Henüz olay yok. Kancaların kurulu olduğu bir ajanda oturum başlatın",
+    ),
+    (
+        "No record yet. This list goes away when the first one is written",
+        "Henüz kayıt yok. İlki yazılınca bu liste kaybolur",
+    ),
 ];

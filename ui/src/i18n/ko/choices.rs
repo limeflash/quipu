@@ -329,4 +329,25 @@ pub const TABLE: &[(&str, &str)] = &[
         "Nothing here is called or paid for. The list is kept in case you go back",
         "여기 있는 모델은 호출되지 않고 비용도 들지 않습니다. 되돌릴 때를 위해 목록은 남겨 둡니다",
     ),
+    ("Sessions are captured here from: {agents}", "여기에 세션이 캡처되는 에이전트: {agents}"),
+    ("Connected: {model}", "연결됨: {model}"),
+    (
+        "A model is connected, but none can answer now. Its screen says why",
+        "모델이 연결되어 있지만 지금 응답할 수 있는 모델이 없어요. 이유는 모델 화면에 있어요",
+    ),
+    ("A store is connected, and this machine has its key", "저장소가 연결되어 있고 이 기기에 그 키가 있어요"),
+    ("Bring in past Claude Code sessions", "지난 Claude Code 세션 가져오기"),
+    (
+        "So that the memory is not empty on the first day. This command only counts them. Without --dry-run it takes them in, and turning them into records spends model calls",
+        "첫날부터 메모리가 비어 있지 않게 해요. 이 명령은 개수만 세요. --dry-run을 빼면 세션을 가져오고, 기록으로 만드는 데 모델 호출을 써요",
+    ),
+    ("The first event has arrived", "첫 이벤트가 도착했어요"),
+    (
+        "No event yet. Start a session in an agent that has the hooks",
+        "아직 이벤트가 없어요. 훅이 설치된 에이전트에서 세션을 시작하세요",
+    ),
+    (
+        "No record yet. This list goes away when the first one is written",
+        "아직 기록이 없어요. 첫 기록이 작성되면 이 목록은 사라져요",
+    ),
 ];
