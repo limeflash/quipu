@@ -267,6 +267,8 @@ quipu ui --space personal
 
 The page opens in the browser. If it does not (a browser installed as a snap, like Ubuntu's Firefox, may not read the file it is opened with), open the address that the command prints. Under Settings, press **Install** for each agent you use, and set the model and its key there too. From a terminal, `quipu install <agent> --space personal` does the same (`claude-code`, `codex`, `opencode`, `vibe`, `antigravity`), and `quipu agents --space personal` shows what is connected.
 
+Until the first record is written, the Overview lists these steps and ticks what is done. To start with past Claude Code sessions instead of an empty memory, look at what would be taken first: `quipu import sessions claude --space personal --dry-run`. The same command without `--dry-run` imports them, which spends model calls.
+
 | Agent | What Install connects |
 |---|---|
 | Claude Code | hooks, the MCP server, a paragraph in `CLAUDE.md` |
@@ -298,6 +300,7 @@ Every command takes `--space <name>`. `quipu` with no arguments prints the full 
 | `sync` · `store check` | publish and take packs; test the store |
 | `pair show` · `pair join` · `rotate --yes` | let another machine join the space; issue a new key |
 | `reindex` | rebuild the search index from the log |
+| `import sessions claude [--since DATE] [--project K] [--dry-run \| --cancel]` | take past Claude Code sessions in, so that the memory is not empty on the first day. `--dry-run` only counts them and the model calls they need; the import itself spends those calls. `--cancel` empties the queue |
 | `import engram <export.json>` | take an engram memory in from its own export |
 | `import recallium [--map FILE] [--dry-run]` | take over the memories of a Recallium that runs on this machine ([guide for an agent](docs/MOVE-FROM-RECALLIUM.md)) |
 | `import translate --next <n>` · `--apply <file>` · `--keep <id>…` | records not in the space's language wait for a translation: a batch of them, the way back, and letting some in as they are |

@@ -60,6 +60,8 @@ pub struct Ctx {
     pub pins: RwSignal<u32>,
     /// How many permissions wait for the person's yes or no.
     pub asks: RwSignal<u64>,
+    /// What the first screen waits for, for the header; empty when nothing.
+    pub first: RwSignal<&'static str>,
     /// The last answer of `/api/status`; `None` until the first one.
     pub status: RwSignal<Option<Result<Status, Failure>>>,
 }
@@ -227,7 +229,7 @@ const NAV: [(&str, &[(&str, &str, Screen)]); 3] = [
 ];
 
 /// The color and the words of the header's health mark.
-fn health(status: &Option<Result<Status, Failure>>) -> (&'static str, bool, String) {
+fn health(status: &Option<Result<Status, Failure>>, first: &'static str) -> (&'static str, bool, String) {
     const GREEN: &str = "#3DDC6E";
     const RED: &str = "#FF6B6B";
     const ORANGE: &str = "#FF8A3D";
@@ -235,10 +237,10 @@ fn health(status: &Option<Result<Status, Failure>>) -> (&'static str, bool, Stri
     match status {
         None => (GREY, true, tr("Connecting").to_string()),
         Some(Err(_)) => (GREY, true, tr("Not connected").to_string()),
-        Some(Ok(s)) if !s.problems.is_empty() => (
+        Some(Ok(s)) if s.faults().next().is_some() => (
             RED,
             false,
-            tn("{n} problem|{n} problems", s.problems.len() as u64),
+            tn("{n} problem|{n} problems", s.faults().count() as u64),
         ),
         Some(Ok(s)) if s.none_answers() && s.locked() > 0 => {
             (RED, false, tr("No model can answer").to_string())
@@ -248,10 +250,14 @@ fn health(status: &Option<Result<Status, Failure>>) -> (&'static str, bool, Stri
             false,
             tn("{n} problem|{n} problems", s.locked() as u64),
         ),
+        // An empty space is no fault: it says what it waits for.
+        Some(Ok(s)) if !first.is_empty() && s.empty() => {
+            (GREY, true, first.to_string())
+        }
         Some(Ok(s)) if s.models.is_empty() && !s.modelless() => {
             (ORANGE, false, tr("Capturing, not compressing").to_string())
         }
-        Some(Ok(s)) if s.store.as_ref().is_none_or(|st| st.records == 0) => {
+        Some(Ok(s)) if s.store.is_none() || s.empty() => {
             (GREY, true, tr("Nothing captured yet").to_string())
         }
         Some(Ok(_)) => (GREEN, false, tr("Memory is being written").to_string()),
@@ -272,6 +278,7 @@ pub fn App() -> impl IntoView {
         map_focus: RwSignal::new(None),
         pins: RwSignal::new(0),
         asks: RwSignal::new(0),
+        first: RwSignal::new(""),
         status: RwSignal::new(None),
     };
     provide_context(shared);
@@ -321,7 +328,7 @@ pub fn App() -> impl IntoView {
             match (label, &s.store) {
                 ("Records", Some(store)) => fmt::count(store.records as u64),
                 ("Projects", Some(store)) => store.projects.to_string(),
-                ("Overview", _) if !s.problems.is_empty() => s.problems.len().to_string(),
+                ("Overview", _) if s.faults().next().is_some() => s.faults().count().to_string(),
                 _ => String::new(),
             }
         })
@@ -366,14 +373,14 @@ pub fn App() -> impl IntoView {
                 </label>
                 <span class="t2" style="margin-left: auto; display: flex; align-items: center; gap: 8px">
                     <span style=move || {
-                        let (color, hollow, _) = shared.status.with(health);
+                        let (color, hollow, _) = shared.status.with(|s| health(s, shared.first.get()));
                         if hollow {
                             format!("width: 8px; height: 8px; border-radius: 2px; box-sizing: border-box; border: 1px solid {color}")
                         } else {
                             format!("width: 8px; height: 8px; border-radius: 2px; background: {color}")
                         }
                     }></span>
-                    {move || shared.status.with(health).2}
+                    {move || shared.status.with(|s| health(s, shared.first.get())).2}
                 </span>
             </header>
 

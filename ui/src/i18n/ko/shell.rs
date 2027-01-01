@@ -67,23 +67,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("waiting", "대기 중"),
     ("set aside", "보류됨"),
     ("done", "완료"),
-    ("Install the hooks into an agent", "에이전트에 훅 설치"),
-    (
-        "Claude Code or Codex. This is what captures a session",
-        "Claude Code 또는 Codex. 이 훅이 세션을 수집해요",
-    ),
     ("Not available yet", "아직 사용할 수 없어요"),
-    ("Install hooks", "훅 설치"),
     ("Choose a model", "모델 선택"),
-    (
-        "It turns captured sessions into records. You can do this later, capture works without it",
-        "수집된 세션을 기록으로 바꿔요. 나중에 해도 돼요. 수집은 모델 없이도 작동해요",
-    ),
     ("Connect a store", "저장소 연결"),
-    (
-        "Only needed for a second machine. Local only is a complete setup",
-        "두 번째 기기가 있을 때만 필요해요. 로컬 전용도 완전한 구성이에요",
-    ),
     ("Needs attention", "확인 필요"),
     ("[ NEEDS ATTENTION ]", "[ 확인 필요 ]"),
     ("Retry", "다시 시도"),
