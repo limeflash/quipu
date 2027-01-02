@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="en" data-t="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quipu</title>
+<style>
+:root{--ground:#282827;color-scheme:dark}:root[data-t=light]{--ground:#FFFFFF;color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--ground);font:400 14px/20px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;overflow-x:clip}
+h2,h3,p,ul,dl,dd,dt{margin:0;padding:0}ul{list-style:none}button,input{font:inherit;color:inherit}button{background:none;border:0;padding:0;cursor:pointer;text-align:start}button:disabled{cursor:default}svg{flex:none;display:block}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+[hidden]{display:none!important}
+
+/* The widget. Drawn by the owner; the page is checked against that drawing. */
+.w{--fg:#F2F2F0;--t2:#B0AFA9;--t3:#92918B;--ln:rgba(255,255,255,.09);--h:rgba(255,255,255,.05);--h2:rgba(255,255,255,.1);--btn:#F2F2F0;--btnt:#1B1B1A;--sel:rgba(226,168,90,.13);--gold:#E2A85A;--bad:#FF7B7B;--hit:rgba(226,168,90,.3);
+--blue:#5B96FF;--violet:#A37BFF;--red:#FF6B6B;--green:#3DDC6E;--cyan:#22C7D9;--yellow:#F5C518;--pink:#F2468E;--orange:#FF8A3D;--e:cubic-bezier(.2,.7,.2,1);--mono:ui-monospace,'SF Mono',Menlo,Consolas,monospace;color:var(--fg);container-type:inline-size}
+[data-t=light] .w{--fg:#1B1B1A;--t2:#5B5A55;--t3:#6F6E68;--ln:rgba(0,0,0,.1);--h:rgba(0,0,0,.04);--h2:rgba(0,0,0,.08);--btn:#1B1B1A;--btnt:#FFFFFF;--sel:rgba(190,120,20,.1);--gold:#94600F;--bad:#C22F2F;--hit:rgba(226,168,90,.42);
+--blue:#2F6FE4;--violet:#7C4FE0;--red:#DB3B3B;--green:#1C9B47;--cyan:#0D8C9B;--yellow:#AD8500;--pink:#D02470;--orange:#D05F12}
+.w :focus-visible{outline:2px solid var(--fg);outline-offset:1px}.w [tabindex="-1"]:focus,.w .find input:focus-visible{outline:0}
+.w .q{flex:none;width:8px;height:8px;border-radius:2px;background:currentColor}.w .q.o{background:none;border:1.5px solid currentColor}
+.mono{font-family:var(--mono);font-size:12px}
+.b{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:32px;padding:5px 12px;border-radius:8px;background:var(--h2);font-weight:500;font-size:13px;white-space:nowrap;transition:background-color .15s var(--e),color .15s var(--e)}.b:hover{background:var(--ln)}.b:active{transform:scale(.98)}
+.b.m{background:var(--btn);color:var(--btnt)}.b.m:hover{opacity:.9}.b.on{background:var(--sel);color:var(--gold)}
+.lk{color:var(--t2);text-decoration:underline;text-decoration-color:var(--h2);text-underline-offset:3px;border-radius:4px}.lk:hover{color:var(--fg);text-decoration-color:currentColor}
+
+.bar{display:flex;gap:8px;padding:12px 12px 0}
+.find{flex:1;display:flex;align-items:center;gap:8px;height:40px;padding:0 4px 0 12px;border-radius:10px;background:var(--h);border:1px solid var(--ln);transition:border-color .15s var(--e)}.find:has(input:focus){border-color:var(--t2);background:var(--h2)}.find>svg{color:var(--t3);transition:color .15s var(--e)}.find:has(input:focus)>svg{color:var(--fg)}
+.find input{flex:1;height:38px;border:0;background:none;outline:0;font-size:14px}.find input::placeholder{color:var(--t3)}
+.x{display:grid;place-items:center;width:32px;height:32px;border-radius:7px;color:var(--t2)}.x:hover{background:var(--h2);color:var(--fg)}.x:disabled{color:var(--t3);opacity:.4;background:none}
+.prj{display:flex;align-items:center;gap:8px;height:40px;max-width:220px;padding:0 10px 0 12px;border-radius:10px;border:1px solid var(--ln);background:var(--h);font-size:13px;transition:background-color .15s var(--e)}.prj:hover,.prj[aria-expanded=true]{background:var(--h2)}.prj span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.prj em{font-style:normal;color:var(--t3);font-variant-numeric:tabular-nums}.prj svg{color:var(--t3);transition:transform .2s var(--e)}.prj[aria-expanded=true] svg{transform:rotate(180deg)}
+
+/* One line: what is shown, or what is picked. */
+.stat{display:flex;align-items:center;gap:8px;min-height:32px;margin:8px 12px 4px;padding:0 4px 0 12px;border-radius:8px;font-size:12px;line-height:16px;color:var(--t2);transition:background-color .2s var(--e)}
+.stat .sp{margin-inline-start:auto;display:flex;align-items:center;gap:6px;padding-inline-end:8px;color:var(--gold)}.stat .sp i{width:6px;height:6px;border-radius:2px;background:currentColor}
+.stat.sel{background:var(--sel);color:var(--fg)}.stat.sel i{flex:none;font-style:normal;color:var(--t2)}.stat.sel b{min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto;color:var(--gold)}.stat.sel>span:not(.q){flex:none;color:var(--t2)}.stat.err{background:none;box-shadow:inset 0 0 0 1px var(--bad)}.stat.err>span:not(.q){color:var(--bad)}
+.stat button{flex:none;margin-inline-start:auto;min-height:28px;padding:0 10px;border-radius:6px;font-weight:500}.stat button:hover{background:var(--h2)}.stat button+button{margin:0}
+
+.list{padding:0 8px 8px}
+.r{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;border-radius:10px;transition:background-color .12s var(--e)}
+.r:hover{background:var(--h)}.r.sel{background:var(--sel)}
+.op{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:2px 12px;align-items:baseline;padding:8px 4px 8px 16px;border-radius:10px;text-align:start}
+.op>.q{align-self:start;margin-top:6px}.op h3{font-size:14px;line-height:20px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.op time{font-size:12px;color:var(--t3);white-space:nowrap}
+.cord .r::before{content:'';position:absolute;inset-inline-start:19px;top:0;bottom:0;width:2px;background:linear-gradient(var(--h2) 0 10px,transparent 10px 26px,var(--h2) 26px)}
+.cord .r:first-child::before{top:26px;background:var(--h2)}.cord.fin .r:last-child::before{bottom:calc(100% - 10px);background:var(--h2)}.cord.fin .r:only-child::before{display:none}
+.cord .r,.cord .sk{margin-inline-start:108px}
+.dy{position:absolute;inset-inline-start:-92px;top:10px;font-size:12px;line-height:16px;color:var(--t2);white-space:nowrap;pointer-events:none}.op time .nr{display:none}
+.cp .op{padding-block:6px;min-height:32px}.cp .op h3{font-size:13px}.cp .dy{top:8px}.cp .op>.q{margin-top:6px}.kd{font-size:12px;color:var(--t3);white-space:nowrap}.kd.mk2{color:var(--fg)}
+.cp.cord .r::before{background:linear-gradient(var(--h2) 0 8px,transparent 8px 24px,var(--h2) 24px)}.cp.cord .r:first-child::before{top:24px;background:var(--h2)}.cp.cord.fin .r:last-child::before{bottom:calc(100% - 8px);background:var(--h2)}
+.cp .r .b.ask{min-height:28px;padding-block:3px}.cp .op p.sn{-webkit-line-clamp:1;margin:0}.cp .sk{padding-block:12px}.cp .sk i:nth-child(4){display:none}
+.op p{grid-column:2/-1;font-size:12px;line-height:16px;color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.op p.sn{color:var(--t3);white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-top:2px;line-height:18px}
+.old h3{color:var(--t2);font-weight:400}
+mark{background:var(--hit);color:inherit;border-radius:3px;padding:0 1px}
+.mk{color:var(--fg)}.mk::before{content:'· '}
+.r .b.ask{justify-content:flex-end;min-width:36px;min-height:36px;margin-inline:4px 8px;padding:0 10px;color:var(--t3);background:none}.ask span{display:none}
+.r .b.ask.on{color:var(--gold)}.ask.on span{display:inline}
+@media(hover:hover){.r:hover .b.ask:not(.on),.r .b.ask:focus-visible{position:absolute;inset-inline-end:0;background:var(--btn);color:var(--btnt)}.r:hover .ask span,.ask:focus-visible span{display:inline}.r:hover:not(.sel),.r:focus-within:not(.sel){padding-inline-end:48px}.r:hover:not(.sel) time,.r:has(.ask:focus-visible):not(.sel) time,.r:hover:not(.sel) .kd,.r:has(.ask:focus-visible):not(.sel) .kd{opacity:0}}
+@media(hover:none){.r .b.ask{min-width:44px;min-height:44px}}
+.end{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 4px 4px 8px;color:var(--t3);font-size:12px}.end .b{color:var(--fg)}
+
+.ps.cord .r::before{background:linear-gradient(var(--h2) 0 10px,transparent 10px 26px,var(--h2) 26px)}.ps.cp.cord .r::before{background:linear-gradient(var(--h2) 0 8px,transparent 8px 24px,var(--h2) 24px)}.ps.cord .r:first-child::before{background:var(--h2)}
+
+/* Projects. */
+.tp{display:flex;flex-wrap:wrap;gap:4px;padding:4px 12px 8px}.tp .b{background:var(--h);font-weight:400}.tp .b:hover{background:var(--h2)}.tp .b em{font-style:normal;color:var(--t3);font-variant-numeric:tabular-nums}.tp .b[aria-pressed=true]{background:var(--sel);color:var(--gold);font-weight:500}.tp .b[aria-pressed=true] em{color:inherit}
+.p{display:grid;grid-template-columns:8px 148px minmax(0,1fr) auto;gap:0 12px;align-items:center;min-height:36px;padding:0 16px;border-radius:10px;text-align:start}
+.p b{font-size:14px;line-height:20px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.p span.la{font-size:12px;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.p em{min-width:32px;text-align:end;font-style:normal;font-size:12px;color:var(--t2);font-variant-numeric:tabular-nums}.r:hover .la{color:var(--t2)}
+.p[aria-pressed=true] b,.p[aria-pressed=true] em{color:var(--gold)}.list.ps .r{grid-template-columns:minmax(0,1fr)}.list.ps .r:hover,.list.ps .r:focus-within{padding-inline-end:0!important}
+.cp .p{min-height:32px;grid-template-columns:8px 120px minmax(0,1fr) auto}.cp .p b{font-size:13px}
+
+/* A record. */
+.nav{display:flex;align-items:center;gap:4px;padding:12px 12px 0}.nav .b:first-child{padding-inline:8px 12px;background:none;color:var(--t2)}.nav .b:first-child:hover{background:var(--h2);color:var(--fg)}.nav .n{margin-inline-start:auto;font-size:12px;color:var(--t3);font-variant-numeric:tabular-nums;white-space:nowrap}.nav .b.ask2{margin-inline-start:8px;min-height:36px;padding-inline:16px}
+.rec{padding:12px 24px 24px}
+.kind{display:flex;flex-wrap:wrap;align-items:center;gap:0 6px;font-size:12px;line-height:20px;color:var(--t2)}.kind .q+span{margin-inline-start:2px}.kind .q{margin-inline-end:0}
+.rec h2{margin-top:4px;font-size:20px;line-height:28px;font-weight:600;letter-spacing:-.01em;text-wrap:balance;max-width:34em}
+.warn{display:grid;position:relative;grid-template-columns:8px minmax(0,1fr) auto;gap:0 12px;align-items:center;margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--h);font-size:13px}.warn .q{align-self:start;margin-top:6px}.warn .ty{align-self:stretch;display:flex;flex-direction:column;align-items:center;padding:6px 0}.warn .ty .q{margin:0;align-self:center}.warn .ty i{flex:1;width:2px;margin:2px 0;background:var(--h2)}.warn .two{display:flex;flex-wrap:wrap;gap:8px}.warn p{color:var(--t2)}.warn p b{display:block;color:var(--fg);font-weight:500}
+.sec{display:grid;grid-template-columns:112px minmax(0,1fr);gap:12px 16px;margin-top:20px}.sec dt{font-size:13px;line-height:24px;color:var(--t3)}.sec dd{font-size:15px;line-height:24px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:66ch}.sec dd.s2{font-size:14px;line-height:24px;color:var(--t2)}
+.sec .clip{max-height:192px;overflow:hidden;-webkit-mask:linear-gradient(#000 70%,transparent);mask:linear-gradient(#000 70%,transparent)}
+.files li{display:flex;align-items:center;gap:8px;line-height:24px;color:var(--t2)}.kw{display:flex;flex-wrap:wrap;gap:4px}.kw button{min-height:28px;padding:0 10px;border-radius:7px;background:var(--h);font-size:13px;color:var(--t2)}.kw button:hover{background:var(--h2);color:var(--fg)}
+.meta{display:flex;flex-wrap:wrap;gap:4px 20px;margin-top:20px;padding-top:12px;border-top:1px solid var(--ln);font-size:12px;color:var(--t3)}.meta button{color:inherit}.meta button:hover{color:var(--fg)}
+
+/* Nothing to list. */
+.void{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:24px}.void h2{font-size:16px;line-height:24px;font-weight:600}.void p{color:var(--t2);max-width:52ch;text-wrap:pretty}.void div{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.gr{display:grid!important;grid-template-columns:repeat(auto-fill,10px);grid-auto-rows:10px;gap:4px!important;width:100%;height:38px;overflow:hidden;margin:0 0 16px!important}.gr i{border:1px solid var(--h2);border-radius:2.5px}
+.sk{display:grid;grid-template-columns:8px 1fr 40px;gap:8px 12px;padding:12px 16px}.sk i{height:8px;border-radius:2px;background:var(--h2);animation:sk 1.4s var(--e) infinite alternate}.sk i:nth-child(1){background:none;border:1.5px solid var(--h2)}.sk i:nth-child(4){grid-column:2}
+.in{animation:in .2s var(--e)}
+@keyframes sk{to{opacity:.45}}@keyframes in{from{opacity:0;transform:translateY(4px)}}
+@container (max-width:520px){.bar{flex-wrap:wrap}.find{flex:1 1 100%}.prj{flex:1;max-width:none;justify-content:flex-start}.prj svg{margin-inline-start:auto}.find{height:44px}.prj{height:44px}
+.op h3{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.r .ask.on span{display:none}.p{min-height:52px;grid-template-columns:8px minmax(0,1fr) auto;padding-block:6px}.p .q{align-self:start;margin-top:8px}.p .la{grid-area:2/2/auto/-1}.tp .b{min-height:40px;padding-inline:9px;gap:6px}.sec{grid-template-columns:minmax(0,1fr);gap:0}.sec dt:not(:first-child){margin-top:12px}.rec{padding:12px 20px 20px}.nav{flex-wrap:wrap}.nav .b.ask2{flex:1 1 100%;margin:8px 0 0;min-height:44px}.warn{grid-template-columns:8px minmax(0,1fr)}.warn .two{grid-column:2;margin-top:8px}.cord .r,.cord .sk{margin-inline-start:0}.dy,.op time .wd{display:none}.op time .nr{display:inline}
+.stat.sel>span.hint{display:none}.x{width:40px;height:40px}}
+.end{padding:0 12px 12px 24px}
+/* A host that takes no records has no button to make room for. */
+@media(hover:hover){.r.mute:hover:not(.sel),.r.mute:focus-within:not(.sel){padding-inline-end:0}.r.mute:hover time,.r.mute:hover .kd{opacity:1!important}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<section class="w" id="w"></section>
+<div class="sr" id="live" aria-live="polite"></div>
+<script>
+"use strict";
+{
+// Every text goes in as text: nothing here makes markup of a string.
+const SVG = "http://www.w3.org/2000/svg";
+const $ = (q) => document.querySelector(q);
+function h(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(props ?? {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (name === "data") Object.assign(node.dataset, value);
+    else if (name === "style") for (const [k, v] of Object.entries(value)) node.style.setProperty(k, v);
+    else node.setAttribute(name, value === true ? "" : value);
+  }
+  node.append(...kids.flat(9).filter((kid) => kid || kid === 0));
+  return node;
+}
+function icon(path, size = 16) {
+  const svg = document.createElementNS(SVG, "svg");
+  const set = { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+    "stroke-width": "1.7", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" };
+  for (const [k, v] of Object.entries(set)) svg.setAttribute(k, v);
+  const line = document.createElementNS(SVG, "path");
+  line.setAttribute("d", path);
+  svg.append(line);
+  return svg;
+}
+const I = { plus: "M12 5v14M5 12h14", search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-3.5-3.5", close: "M6 6l12 12M18 6L6 18",
+  down: "M6 9l6 6 6-6", back: "M15 6l-6 6 6 6", up: "M6 15l6-6 6 6", check: "M5 12.5l4.5 4.5L19 7", right: "M9 6l6 6-6 6",
+  ask: "M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" };
+// A kind: in Russian, in English, its color.
+const KINDS = { decision: ["решение", "decision", "blue"], architecture: ["архитектура", "architecture", "violet"],
+  bugfix: ["исправление", "bugfix", "red"], feature: ["функция", "feature", "green"], refactor: ["рефакторинг", "refactor", "cyan"],
+  config: ["конфигурация", "config", "yellow"], pattern: ["паттерн", "pattern", "pink"], discovery: ["находка", "discovery", "cyan"],
+  learning: ["урок", "learning", "orange"], preference: ["правило", "rule", "fg"], user_fact: ["факт о вас", "fact about you", "fg"],
+  summary: ["итог сессии", "session summary", "t3"], exchange: ["дословный разговор", "conversation", "t3"] };
+const PARTS = { goal: "Цель", findings: "Находки", discoveries: "Находки", done: "Сделано", accomplished: "Сделано",
+  next: "Дальше", next_steps: "Дальше", files: "Файлы" };
+const PARTS_EN = { goal: "Goal", findings: "Findings", discoveries: "Findings", done: "Done", accomplished: "Done",
+  next: "Next", next_steps: "Next", files: "Files" };
+const STEP = 6, LONG = 700, MOST = 20;
+
+// ---------- the host ----------
+const waiting = new Map();
+let calls = 0;
+const post = (message) => parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+function ask(method, params) {
+  const id = ++calls;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { waiting.delete(id); reject(new Error("no answer")); }, 15000);
+    waiting.set(id, { resolve, reject, timer });
+    post({ id, method, params });
+  });
+}
+/** What Quipu answered. Hosts differ in what of a result they pass on: its data, or only its text. */
+function answered(result) {
+  const ours = (data) => data && typeof data === "object" && ("note" in data || "failed" in data);
+  const content = result?.content ?? result;
+  const texts = typeof content === "string" ? [content] : Array.isArray(content) ? content.map((part) => part?.text) : [];
+  for (const data of [result?.structuredContent, result]) if (ours(data)) return data;
+  for (const text of texts) {
+    try { const data = JSON.parse(text); if (ours(data)) return data; } catch { /* not the data */ }
+  }
+  return null;
+}
+/** Asks Quipu. What is refused has `closed` when the memory is closed here. A long answer comes in parts. */
+async function quipu(view, args = {}) {
+  const first = await once(view, args);
+  if (!("piece" in first)) return first;
+  let whole = first.piece;
+  for (let part = 1; part < first.parts; part++) {
+    const next = await once(view, { ...args, part });
+    if (next.size !== first.size) throw new Error("the answer changed");
+    whole += next.piece;
+  }
+  return JSON.parse(whole);
+}
+async function once(view, args) {
+  const data = answered(await ask("tools/call", { name: "mem_explorer_page", arguments: { view, ...args } }));
+  if (!data) throw new Error("no data in the answer");
+  if ("failed" in data) throw Object.assign(new Error("refused"), { refused: true, closed: data.closed });
+  return data;
+}
+
+// ---------- what is shown ----------
+// What the host holds for the next message.
+let taken = [];
+let lang = "en", canAsk = false, compact = false, turn = 0, wanted = {}, context = {};
+// The list: its rows, the cursor after them, and what was searched for.
+let D = { rows: [], next: null, words: [], count: 0, all: 0, space: "", language: "", projects: [] };
+const S = { v: "loading", q: "", typed: "", p: null, pf: "", pa: false, n: STEP, rec: null, sel: [], err: false,
+  from: null, full: false, copied: false, wait: false, closed: "", again: null, next: null };
+
+const L = (ru, en) => lang === "ru" ? ru : en;
+const num = (x) => x.toLocaleString("en").replace(/,/g, lang === "ru" ? "\u00a0" : ",");
+const plural = (k, one, few, many) => {
+  const m = k % 10, c = k % 100;
+  return m === 1 && c !== 11 ? one : m > 1 && m < 5 && (c < 12 || c > 14) ? few : many;
+};
+const words = (q) => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+const real = (p) => p !== "" && p !== "@user";
+const short = (p) => p.split("/").pop();
+// `github.com/acme/app` is `acme/app`; a folder without a remote is its name.
+const long = (p) => p.startsWith("local/") ? short(p) : p.split("/").slice(1).join("/") || p;
+const name = (p) => p === null ? L("Все проекты", "All projects") : p === "@user" ? L("О вас", "About you")
+  : p === "" ? L("Без проекта", "No project") : long(p);
+const button = (p) => p !== null && real(p) ? short(p) : name(p);
+const kind = (r) => KINDS[r.kind]?.[lang === "ru" ? 0 : 1] ?? r.kind;
+const square = (r) => h("span", { class: "q" + (r.old ? " o" : ""), style: { color: `var(--${KINDS[r.kind]?.[2] ?? "t3"})` } });
+
+// Days, in the person's own time.
+const MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+const MONTHS_LONG = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS_EN_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/** The year is named only where the day alone could be taken for another year's. */
+function day(at, whole) {
+  const d = new Date(at), year = Math.abs(Date.now() - at) < 183 * 86400000 ? "" : d.getFullYear();
+  return L(`${d.getDate()} ${(whole ? MONTHS_LONG : MONTHS)[d.getMonth()]}${year && " " + year}`,
+    `${(whole ? MONTHS_EN_LONG : MONTHS_EN)[d.getMonth()]} ${d.getDate()}${year && ", " + year}`);
+}
+const local = (date) => { const [y, m, d] = date.split("-").map(Number); return new Date(y, m - 1, d).getTime(); };
+/** How many days ago: 0 today, 1 yesterday. */
+function ago(at) {
+  const midnight = (t) => { const d = new Date(t); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); };
+  return Math.max(0, Math.round((midnight(Date.now()) - midnight(at)) / 86400000));
+}
+/** 0 today, 1 yesterday, 2 this week, 3 last week, 4 earlier. Weeks start on Monday. */
+function when(at) {
+  const days = ago(at), monday = (new Date().getDay() + 6) % 7;
+  return days < 2 ? days : days <= monday ? 2 : days <= monday + 7 ? 3 : 4;
+}
+const group = (at) => [L("Сегодня", "Today"), L("Вчера", "Yesterday"), L("Эта неделя", "This week"),
+  L("Прошлая неделя", "Last week"), L("Раньше", "Earlier")][when(at)];
+const weekday = (at) => when(at) < 2 ? "" : when(at) > 3 ? day(at)
+  : L(["вс", "пн", "вт", "ср", "чт", "пт", "сб"], ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"])[new Date(at).getDay()];
+
+const until = (r) => r.ended ? L("действовала до ", "ended ") + day(local(r.until)) : L("до ", "until ") + day(local(r.until));
+const marks = (r) => [r.old && L("устарела", "outdated"), r.ends_when && L("временная", "temporary"), r.until && until(r),
+  r.doubted && L("сомнительная", "doubtful"), r.external && L("из внешнего источника", "external source")].filter(Boolean);
+const firstMark = (r) => r.external && marks(r).length === 1 ? L("внешняя", "external") : marks(r)[0] ?? "";
+const has = (id) => (S.err ? taken : S.sel).some((r) => r.id === id);
+
+/** The text with the searched words marked. */
+function hit(text, q) {
+  const list = words(q).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (!list.length) return [text];
+  return text.split(new RegExp("(" + list.join("|") + ")", "gi")).map((part, i) => i % 2 ? h("mark", {}, part) : part);
+}
+const shown = () => S.q ? D.rows.slice(0, S.n) : D.rows;
+const more = () => S.q ? D.rows.length > S.n : D.next !== null;
+const total = () => S.q ? D.rows.length : D.count;
+
+// ---------- parts ----------
+const act = (k, label, main, props = {}) => h("button", { type: "button", class: "b" + (main ? " m" : ""), data: { k }, ...props }, label);
+
+function bar() {
+  const loading = S.v === "loading", p = loading ? S.next : S.p;
+  const projects = S.v === "projects", value = projects ? S.pf : S.typed;
+  const find = L("Найти проект", "Find a project");
+  const input = h("input", { id: "find", type: "text", autocomplete: "off", spellcheck: "false", enterkeyhint: "search",
+    "aria-label": projects ? find : L("Поиск по памяти", "Search memory"),
+    placeholder: projects ? find : L("Слова или номер записи", "Words or a record number") });
+  input.value = value;
+  // Not a form: a sandbox without allow-forms drops its submit without a word.
+  return h("div", { class: "bar", role: "search" },
+    h("div", { class: "find" }, icon(I.search), input,
+      h("button", { type: "button", class: "x", data: { k: "clear" }, "aria-label": L("Очистить", "Clear"), hidden: !value }, icon(I.close, 14)),
+      h("button", { type: "button", class: "b", id: "go", data: { k: "go" }, hidden: projects || loading || S.typed.trim() === S.q }, L("Найти", "Search"))),
+    h("button", { type: "button", class: "prj", data: { k: "projects" }, "aria-expanded": String(projects) },
+      h("span", {}, button(p)), D.space && (p === null || p === S.p) && h("em", {}, num(p === null ? D.all : D.count)), icon(I.down, 14)));
+}
+function stat() {
+  if (S.sel.length) {
+    const c = S.sel.length, title = (r) => h("b", S.err ? { style: { color: "var(--fg)" } } : {}, r.title);
+    const names = [title(S.sel[0]), c === 2 ? [h("i", {}, L("и", "and")), title(S.sel[1])]
+      : c > 2 ? h("i", {}, L("и ещё ", "and ") + (c - 1) + L("", " more")) : ""];
+    const drop = (label) => h("button", { type: "button", data: { k: "drop" } }, label);
+    if (S.err) return h("div", { class: "stat sel err", role: "alert" }, h("span", { class: "q", style: { color: "var(--bad)" } }),
+      h("span", {}, L("Claude не принял выбор", "Claude did not take the selection")), names,
+      h("button", { type: "button", data: { k: "retry" } }, L("Повторить", "Try again")), drop(L("Снять", "Clear")));
+    return h("div", { class: "stat sel" }, h("span", { class: "q", style: { color: "var(--gold)" } }),
+      h("span", {}, c > 1 ? L("Выбраны", "Selected") : L("Выбрана", "Selected")), names,
+      c === 1 && h("span", { class: "hint" }, L("Задайте вопрос в поле Claude", "Ask in the Claude field")),
+      drop(c > 1 ? L("Снять все", "Clear all") : L("Снять", "Clear")));
+  }
+  let text = [L("Недавние записи, новые сверху", "Recent records, newest first")];
+  if (S.v === "projects") text = [L("Проекты, где недавно писали, сверху", "Projects with recent records first")];
+  else if (S.v === "loading") text = [L("Загружаем записи", "Loading records")];
+  else if (S.q && !D.rows.length) text = [L("Поиск: ", "Search: ") + S.q];
+  else if (S.q) text = [L("Нашлось: ", "Found: ") + D.rows.length, D.words.length ? L(", совпало: ", ", matched: ") : "",
+    D.words.map((w, i) => [i ? " " : "", h("mark", {}, w)])];
+  return h("div", { class: "stat" }, h("span", {}, text),
+    D.space && h("span", { class: "sp", title: L("Пространство памяти", "Memory space") }, h("i"), D.space));
+}
+function asker(r, big) {
+  if (!canAsk) return "";
+  const on = has(r.id);
+  if (!on && !S.err && S.sel.length >= MOST) return "";
+  const add = S.sel.length && !S.err;
+  const label = add ? L("Добавить к вопросу", "Add to the question") : L("Спросить об этом", "Ask about this");
+  const brief = add ? L("Добавить", "Add") : L("Спросить", "Ask");
+  return h("button", { type: "button", class: "b " + (big ? "ask2" + (on ? " on" : " m") : "ask" + (on ? " on" : "")),
+    data: { k: "ask", id: r.id }, "aria-pressed": String(on), "aria-label": (on ? L("Снять выбор", "Clear the selection") : label) + ": " + r.title },
+  on ? [icon(I.check), h("span", {}, L("Выбрана", "Selected"))] : big ? label : [h("span", {}, brief), icon(add ? I.plus : I.ask)]);
+}
+function rows() {
+  const list = shown();
+  const items = list.map((r, i) => {
+    const first = !S.q && (!i || when(list[i - 1].at) !== when(r.at)), mark = firstMark(r);
+    const place = real(r.project) ? (S.p === null ? short(r.project) : r.id.slice(0, 8)) : name(r.project).toLowerCase();
+    const tail = compact
+      ? [h("span", { class: "kd" + (mark ? " mk2" : "") }, mark ? [h("span", { class: "sr" }, kind(r) + ", "), mark] : kind(r)), h("span", { class: "sr" }, day(r.at))]
+      : [h("time", {}, h("span", { class: "sr" }, day(r.at)), h("span", { class: "wd", "aria-hidden": "true" }, S.q ? day(r.at) : weekday(r.at)),
+        h("span", { class: "nr", "aria-hidden": "true" }, !S.q && when(r.at) < 2 ? group(r.at) : day(r.at))),
+      h("p", {}, `${kind(r)} · ${place}`, marks(r).map((m) => [" ", h("span", { class: "mk" }, m)]))];
+    return h("li", { class: "r" + (has(r.id) ? " sel" : "") + (r.old ? " old" : "") + (canAsk ? "" : " mute") },
+      first && h("span", { class: "dy", "aria-hidden": "true" }, group(r.at)),
+      h("button", { type: "button", class: "op", data: { k: "open", id: r.id } }, square(r), h("h3", {}, hit(r.title, S.q)), tail,
+        S.q && h("p", { class: "sn" }, hit(r.snippet ?? "", S.q))),
+      asker(r));
+  });
+  return [h("ul", { class: "list" + (S.q ? "" : " cord") + (compact ? " cp" : "") + (more() ? "" : " fin") }, items),
+    more() && h("div", { class: "end" }, h("span", {}, L("Показано ", "Shown ") + list.length + L(" из ", " of ") + num(total())),
+      act("more", L("Показать ещё", "Show more"), false))];
+}
+/** Names for the list of projects: short when one owner has them all, whole where two would look the same. */
+function names() {
+  const keys = D.projects.map((x) => x.key).filter(real);
+  const one = new Set(keys.map((k) => k.slice(0, k.lastIndexOf("/")))).size < 2, label = one ? short : long, seen = new Map();
+  for (const k of keys) seen.set(label(k), (seen.get(label(k)) ?? 0) + 1);
+  return (k) => seen.get(label(k)) > 1 ? k : label(k);
+}
+function projects() {
+  const f = S.pf.trim().toLowerCase(), label = names();
+  const fits = (x) => !f || ((x.key ?? "") + " " + name(x.key)).toLowerCase().includes(f);
+  const top = [{ key: null, count: D.all }, ...["@user", ""].flatMap((k) => D.projects.filter((x) => x.key === k))].filter(fits);
+  const list = D.projects.filter((x) => real(x.key)).filter(fits);
+  const all = f || S.pa || list.findIndex((x) => x.key === S.p) > 5, some = all ? list : list.slice(0, 6);
+  if (!top.length && !list.length) return h("div", { class: "void" }, h("h2", {}, L("Такого проекта нет", "No such project")),
+    h("p", {}, L("Проверьте имя или посмотрите все", "Check the name or see them all")), h("div", {}, act("clear", L("Показать все проекты", "Show all projects"))));
+  // `null` has no place in a data attribute: no `p` there is all projects.
+  const pick = (x) => x.key === null ? { k: "pick" } : { k: "pick", p: x.key };
+  return [top.length > 0 && h("div", { class: "tp" }, top.map((x) => h("button", { type: "button", class: "b", data: pick(x), "aria-pressed": String(S.p === x.key) },
+    name(x.key), h("em", {}, num(x.count))))),
+  some.length > 0 && h("ul", { class: "list ps cord" + (compact ? " cp" : "") + (some.length === list.length ? " fin" : "") }, some.map((x, i) =>
+    h("li", { class: "r" + (S.p === x.key ? " sel" : "") },
+      (!i || when(some[i - 1].last.at) !== when(x.last.at)) && h("span", { class: "dy", "aria-hidden": "true" }, group(x.last.at)),
+      h("button", { type: "button", class: "p", data: pick(x), "aria-pressed": String(S.p === x.key) },
+        square(x.last), h("b", {}, hit(label(x.key), f)),
+        h("span", { class: "la" }, h("span", { class: "sr" }, `${L("последняя запись", "last record")} ${day(x.last.at)}: `), x.last.title), h("em", {}, num(x.count)))))),
+  some.length < list.length && h("div", { class: "end" }, h("span", {}, L("Показано ", "Shown ") + some.length + L(" из ", " of ") + list.length),
+    act("allp", L("Показать ещё ", "Show ") + (list.length - some.length) + L("", " more")))];
+}
+/** Paths one under another, when that is all the text holds. */
+function paths(text) {
+  const list = text.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean);
+  return list.every((x) => !/\s/.test(x)) ? list : text.split("\n").filter((x) => x.trim());
+}
+function record() {
+  const { row: r, full: x, newer } = S.rec, at = D.rows.findIndex((y) => y.id === r.id), list = D.rows;
+  const section = (title, body, cls = "") => body && [h("dt", {}, title), h("dd", { class: cls }, body)];
+  const note = (title, text, extra, mark) => h("div", { class: "warn" }, mark ?? h("span", { class: "q o" }), h("p", {}, h("b", {}, title), text), extra);
+  const notes = [];
+  if (r.old) {
+    const both = newer && has(r.id) && has(newer.id);
+    notes.push(newer ? note(L("Устарела, её заменила другая запись", "Outdated, another record replaced it"), newer.title,
+      h("div", { class: "two" }, canAsk && h("button", { type: "button", class: "b" + (both ? " on" : ""), data: { k: "both" }, "aria-pressed": String(both) },
+        both ? [icon(I.check), L("Выбраны обе", "Both selected")] : L("Спросить про обе", "Ask about both")),
+      h("button", { type: "button", class: "b", data: { k: "open", id: newer.id, go: "1" } }, L("Открыть новую", "Open the new one"), icon(I.right, 14))),
+      h("span", { class: "ty", "aria-hidden": "true" }, square(r), h("i"), square(newer)))
+      : note(L("Устарела, её заменила другая запись", "Outdated, another record replaced it"), L("Новой записи здесь нет", "The new one is not shown here")));
+  }
+  if (r.ends_when) notes.push(note(L("Временная", "Temporary"), L("Действует до события: ", "Holds until: ") + r.ends_when));
+  if (r.until) notes.push(r.ended
+    ? note(L("Действовала до ", "Held until ") + day(local(r.until), true), L("Срок вышел, запись хранится для истории", "Its time is over, the record is kept for history"))
+    : note(L("Действует до ", "Holds until ") + day(local(r.until), true), L("Это последний день", "That is the last day")));
+  if (r.doubted) notes.push(note(L("Сомнительная", "Doubtful"), L("Вторая модель сочла её малоценной", "A second model found little value in it")));
+  if (r.external) notes.push(note(L("Из внешнего источника", "From an external source"),
+    L("Основана на тексте не с этого компьютера, стоит проверить", "Based on text from outside this computer, worth checking")));
+  const parts = Object.entries(x.summary ?? {}).filter(([, lines]) => lines.length);
+  const isLong = x.what.length > LONG, again = x.recorded_again;
+  const text = h("div", { class: isLong && !S.full ? "clip" : null }, hit(x.what, S.q));
+  const before = at > 0, after = at >= 0 && (at < list.length - 1 || (!S.q && D.next !== null));
+  const step = (on, by, label, path) => h("button", { type: "button", class: "x", data: { k: "step", by }, disabled: !on, "aria-label": label }, icon(path));
+  return [h("div", { class: "nav" },
+    h("button", { type: "button", class: "b", data: { k: "back" } }, icon(I.back),
+      S.from ? L("К прежней записи", "To the earlier record") : S.q ? L("К результатам", "To the results") : L("К списку", "To the list")),
+    at >= 0 && total() > 1 ? [h("span", { class: "n" }, at + 1 + L(" из ", " of ") + (S.q ? list.length : num(total()))),
+      step(before, "-1", L("Предыдущая запись", "Previous record"), I.up), step(after, "1", L("Следующая запись", "Next record"), I.down)]
+      : h("span", { class: "n" }), asker(r, true)),
+  S.sel.length > 0 && stat(),
+  h("article", { class: "rec in" },
+    h("p", { class: "kind" }, square(r), h("span", {}, kind(r)), h("span", {}, "· " + name(r.project)), h("span", {}, "· " + day(r.at))),
+    h("h2", { id: "rt", tabindex: "-1" }, hit(r.title, S.q)), notes,
+    h("dl", { class: "sec" }, parts.length
+      ? parts.map(([k, lines]) => section(L(PARTS[k], PARTS_EN[k]) ?? k, lines.join("\n"), k === "files" ? "mono s2" : ""))
+      : section(r.kind === "exchange" ? L("Разговор", "Conversation") : L("Что", "What"), x.what && [text,
+        isLong && h("button", { type: "button", class: "b", data: { k: "full" }, style: { "margin-top": "8px" } },
+          S.full ? L("Свернуть", "Collapse") : L("Показать целиком", "Show all of it"))]),
+    section(L("Почему", "Why"), x.why && hit(x.why, S.q)),
+    section(L("Чему научились", "Learned"), x.learned && hit(x.learned, S.q)),
+    section(L("Где", "Where"), x.where && h("ul", { class: "files mono" }, paths(x.where).map((p) => h("li", {}, p))), "s2"),
+    section(L("Слова", "Keywords"), x.keywords.length > 0 && h("div", { class: "kw" }, x.keywords.map((w) =>
+      h("button", { type: "button", data: { k: "word", w }, "aria-label": `${L("Искать", "Search")}: ${w}` }, w))))),
+    h("div", { class: "meta" },
+      h("button", { type: "button", class: "mono", data: { k: "num" }, title: L("Скопировать номер", "Copy the number") },
+        S.copied ? L("номер скопирован", "number copied") : x.short_id),
+      x.branch && h("span", {}, L("ветка ", "branch "), h("span", { class: "mono" }, x.branch)),
+      again > 0 && h("span", {}, L(`записано снова ${again} ${plural(again, "раз", "раза", "раз")}`, `recorded again ${again} ${again === 1 ? "time" : "times"}`))))];
+}
+const blank = (title, text, acts, grid) => h("div", { class: "void in" }, grid, h("h2", {}, title), h("p", {}, text), acts && h("div", {}, acts));
+const CLOSED = {
+  folder: () => [L("Память закрыта для этой папки", "The memory is closed for this folder"),
+    L("Quipu не показывает здесь записи. Это задано в настройках Quipu", "Quipu shows no records here. This is set in the Quipu settings")],
+  session: () => [L("Память закрыта для этого разговора", "The memory is closed for this conversation"),
+    L("В нём была названа папка, которую Quipu обходит, или это не удалось проверить. В новом разговоре память доступна",
+      "It named a folder that Quipu keeps out of, or that could not be checked. A new conversation has the memory")],
+  checking: () => [L("Память пока закрыта для этого разговора", "The memory is closed for now"),
+    L("Quipu проверяет последнее действие. Обычно это секунды", "Quipu is checking the last action. It usually takes seconds"),
+    act("reconnect", S.wait ? L("Проверяем…", "Checking…") : L("Повторить", "Try again"), true)],
+};
+function widget() {
+  if (S.v === "empty") return blank(L("Память пока пустая", "The memory is empty"),
+    L("Записи появятся здесь после первой сессии с агентом", "Records appear here after the first session with an agent"), null,
+    h("div", { class: "gr", "aria-hidden": "true" }, Array.from({ length: 180 }, () => h("i"))));
+  if (S.v === "closed") return blank(...(CLOSED[S.closed] ?? CLOSED.folder)());
+  if (S.v === "offline") return blank(L("Нет связи с Quipu", "No connection to Quipu"),
+    L("Проверьте, что программа запущена на этом компьютере. Записи на месте", "Check that the program is running on this computer. The records are safe"),
+    act("reconnect", S.wait ? L("Проверяем…", "Checking…") : L("Повторить", "Try again"), true));
+  if (S.v === "record") return record();
+  if (S.v === "loading") {
+    const bone = (a, b) => h("div", { class: "sk" }, h("i"), h("i", { style: { width: a } }), h("i"), h("i", { style: { width: b } }));
+    return [bar(), stat(), h("div", { class: "list cord" + (compact ? " cp" : ""), "aria-busy": "true" },
+      bone("58%", "26%"), bone("42%", "22%"), bone("58%", "26%"), bone("42%", "22%"))];
+  }
+  if (S.v === "projects") return [bar(), stat(), projects()];
+  if (D.rows.length) return [bar(), stat(), rows()];
+  const recent = act("reset", L("Показать недавние", "Show recent records"));
+  const language = D.language === "English" ? ". Записи обычно на английском" : "";
+  return [bar(), stat(), !S.q ? blank(L("Здесь записей нет", "No records here"), L("Посмотрите другой проект", "Look in another project"),
+    act("everywhere", L("Показать все проекты", "Show all projects"), true))
+    : S.p === null ? blank(L("Ничего не нашлось", "Nothing found"), L("Попробуйте другое слово или номер записи" + language, "Try another word or a record number"), recent)
+      : blank(L("Ничего не нашлось в ", "Nothing found in ") + button(S.p), L("Можно поискать то же самое во всех проектах", "You can look for the same in all projects"),
+        [act("everywhere", L("Искать во всех проектах", "Search all projects"), true), recent])];
+}
+
+// ---------- drawing ----------
+const root = $("#w"), live = $("#live");
+const say = (text) => { live.textContent = text; };
+const same = (a) => [...root.querySelectorAll("[data-k]")].find((b) => b.dataset.k === a.k && b.dataset.id === a.id && b.dataset.p === a.p && b.dataset.by === a.by);
+function draw(focus, still) {
+  const a = document.activeElement, keep = a?.id === "find" ? [a.selectionStart, a.selectionEnd] : null, key = a?.dataset?.k ? { ...a.dataset } : null;
+  document.documentElement.lang = lang;
+  root.setAttribute("aria-label", L("Память Quipu", "Quipu memory"));
+  root.replaceChildren(...[widget()].flat(9).filter(Boolean));
+  if (still) root.querySelectorAll(".in").forEach((e) => e.classList.remove("in"));
+  const next = typeof focus === "function" ? focus() : focus ? $(focus) : keep ? $("#find") : key ? same(key) : null;
+  if (!next) return;
+  next.focus({ preventScroll: focus !== "#rt" });
+  if (keep && !focus) next.setSelectionRange(...keep);
+}
+const set = (change, focus, words) => { Object.assign(S, change); draw(focus); if (words) say(words); };
+const opener = (id) => () => [...root.querySelectorAll(".op")].find((b) => b.dataset.id === id) ?? $("#find");
+
+// ---------- asking ----------
+/** Runs `work`, whose answer shows itself; only the last one asked for does. */
+async function run(work) {
+  const mine = ++turn;
+  try {
+    const show = await work();
+    if (mine === turn) { S.wait = false; show(); }
+  } catch (error) {
+    if (mine !== turn) return;
+    set({ v: error.closed ? "closed" : "offline", closed: error.closed ?? "", wait: false, again: () => run(work) });
+  }
+}
+function take(data, added) {
+  D = { ...D, space: data.space, language: data.language, count: data.count, all: data.all, next: data.next, words: data.words ?? [],
+    rows: added ? [...D.rows, ...data.records.filter((r) => !D.rows.some((y) => y.id === r.id))] : data.records };
+  S.p = data.project;
+}
+const where = (p) => p === null ? {} : { project: p };
+/** Shows the list, of a search when there is one. */
+function load(change, focus, words, start) {
+  const q = (change.q ?? S.q).trim(), p = change.p === undefined ? S.p : change.p;
+  // What answers at once is not preceded by a flash of the waiting list.
+  const mine = turn + 1;
+  const slow = setTimeout(() => { if (mine === turn) set({ v: "loading", typed: q, next: p }); }, start ? 0 : 150);
+  run(async () => {
+    try {
+      const args = { ...where(p), ...(start ? { start: true } : {}) };
+      const data = await (q ? quipu("search", { ...args, query: q }) : quipu("list", args));
+      return () => {
+        take(data);
+        set({ v: data.all ? "list" : "empty", q, typed: q, n: STEP, from: null, rec: null, pf: "", pa: false }, focus,
+          words ?? (q ? L("Нашлось: ", "Found: ") + data.records.length : L("Записи загружены", "Records loaded")));
+      };
+    } finally { clearTimeout(slow); }
+  });
+}
+const search = (q, change = {}, focus) => load({ q, ...change }, focus);
+const further = () => quipu("list", { ...where(S.p), cursor: D.next });
+function open(id, from = null) {
+  run(async () => {
+    const data = await quipu("record", { id }).catch((error) => {
+      // A record that is gone since: the list is read anew. A closed memory says so itself.
+      if (error.refused && !error.closed) return null;
+      throw error;
+    });
+    if (!data) return () => load({});
+    return () => set({ v: "record", rec: { row: data.row, full: data.record, newer: data.newer }, full: false, copied: false, from }, "#rt");
+  });
+}
+function back() {
+  turn++;
+  if (S.from) return open(S.from);
+  const id = S.rec.row.id;
+  set({ v: "list", rec: null, n: Math.max(S.n, D.rows.findIndex((r) => r.id === id) + 1) }, opener(id));
+}
+
+// What is picked goes to the host, one choice at a time; the last one counts.
+let sending = false, pending = false;
+async function give() {
+  if (sending) { pending = true; return; }
+  sending = true;
+  do {
+    pending = false;
+    const picked = S.sel;
+    try {
+      const { text, ids } = picked.length ? await quipu("pick", { ids: picked.map((r) => r.id) }) : { text: "", ids: [] };
+      await ask("ui/update-model-context", { content: ids.length ? [{ type: "text", text }] : [] });
+      taken = picked.filter((r) => ids.includes(r.id));
+      // A record that is gone since was not given, so it is not shown as picked.
+      if (!pending && (S.err || taken.length < picked.length)) set({ sel: taken, err: false });
+    } catch (error) {
+      if (pending) continue;
+      if (error.closed) set({ v: "closed", closed: error.closed, sel: taken, again: () => load({}) });
+      // A choice that could not be taken back still stands.
+      else if (picked.length) set({ err: true }, null, L("Claude не принял выбор", "Claude did not take the selection"));
+      else set({ sel: taken, err: false });
+    }
+  } while (pending);
+  sending = false;
+}
+function choose(sel, words, focus) {
+  if (sel.length > MOST) return say(L(`Можно выбрать не больше ${MOST}`, `At most ${MOST} can be selected`));
+  set({ sel, err: false }, focus, words);
+  give();
+}
+const chosen = (sel) => sel.length > 1 ? L("Выбрано записей: ", "Records selected: ") + sel.length : L("Запись выбрана", "Record selected");
+const dropped = () => L("Выбор снят", "Selection cleared");
+const brief = (r) => ({ id: r.id, title: r.title });
+
+// The clipboard proper needs a permission that the page does not ask for.
+function copy(text) {
+  const box = h("textarea", { class: "sr", "aria-hidden": "true" });
+  box.value = text;
+  document.body.append(box);
+  box.select();
+  let done = false;
+  try { done = document.execCommand("copy"); } catch { /* not allowed here */ }
+  box.remove();
+  return done;
+}
+/** From the projects back to the list, which may not have come yet. */
+function leave(focus) {
+  turn++;
+  if (!D.space) return load({}, focus, undefined, true);
+  set({ v: "list", pf: "" }, focus);
+}
+const ACTS = {
+  go() { if (S.typed.trim() !== S.q) search(S.typed, {}, "#find"); },
+  clear() {
+    if (S.v === "projects") set({ pf: "" }, "#find");
+    else if (S.q) search("", {}, "#find");
+    else set({ typed: "" }, "#find");
+  },
+  projects() {
+    if (S.v === "projects") return leave();
+    run(async () => {
+      const data = await quipu("projects");
+      return () => { D.projects = data.projects; D.all = data.all; set({ v: "projects", pf: "", pa: false }, "#find"); };
+    });
+  },
+  pick(b) { const p = b.p ?? null; load({ p }, ".prj", name(p)); },
+  allp() { set({ pa: true }, ".ps .r:nth-child(7) .p"); },
+  reset() { search("", {}, "#find"); },
+  everywhere() { load({ p: null }, "#find"); },
+  more() {
+    const at = shown().length, focus = `.r:nth-child(${at + 1}) .op`;
+    if (S.q) return set({ n: S.n + STEP }, focus);
+    run(async () => { const data = await further(); return () => { take(data, true); set({ v: "list" }, focus); }; });
+  },
+  open(b) { open(b.id, b.go ? S.rec.row.id : null); },
+  step(b) {
+    const at = D.rows.findIndex((r) => r.id === S.rec.row.id) + Number(b.by);
+    if (D.rows[at]) return open(D.rows[at].id);
+    run(async () => {
+      const data = await further();
+      return () => { take(data, true); if (D.rows[at]) open(D.rows[at].id); };
+    });
+  },
+  back,
+  full() { set({ full: !S.full }); },
+  ask(b) {
+    if (has(b.id)) return choose((S.err ? taken : S.sel).filter((r) => r.id !== b.id), dropped());
+    const r = S.v === "record" ? S.rec.row : D.rows.find((y) => y.id === b.id), sel = [...(S.err ? taken : S.sel), brief(r)].filter((y, i, all) => all.findIndex((z) => z.id === y.id) === i);
+    choose(sel, chosen(sel));
+  },
+  both() {
+    const two = [S.rec.row, S.rec.newer], ids = two.map((r) => r.id), rest = (S.err ? taken : S.sel).filter((r) => !ids.includes(r.id));
+    if (ids.every(has)) return choose(rest, dropped());
+    const sel = [...rest, ...two.map(brief)];
+    choose(sel, chosen(sel));
+  },
+  drop() { choose([], dropped(), S.v === "record" ? ".ask2" : opener(S.sel[0].id)); },
+  retry() { choose(S.sel, chosen(S.sel)); },
+  word(b) { search(b.w, {}, "#find"); },
+  num() {
+    if (!copy(S.rec.full.short_id)) return;
+    set({ copied: true }, '[data-k="num"]');
+    setTimeout(() => { if (S.v === "record") set({ copied: false }); }, 1400);
+  },
+  reconnect() { S.wait = true; draw(); S.again?.(); },
+};
+root.addEventListener("click", (event) => {
+  const b = event.target.closest("button");
+  if (b && !b.disabled) ACTS[b.dataset.k]?.(b.dataset);
+});
+root.addEventListener("input", (event) => {
+  if (event.target.id !== "find") return;
+  const value = event.target.value;
+  if (S.v === "projects") { S.pf = value; if (!event.isComposing) draw(null, true); return; }
+  S.typed = value;
+  $("#go").hidden = value.trim() === S.q;
+  $(".find [data-k=clear]").hidden = !value;
+});
+root.addEventListener("compositionend", () => { if (S.v === "projects") draw(null, true); });
+addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target.id === "find" && !event.isComposing) {
+    event.preventDefault();
+    if (S.v === "projects") ((S.pf.trim() && $(".ps .p")) || $("[data-k=pick]"))?.click(); else ACTS.go();
+  } else if (event.key === "Escape") {
+    if (S.v === "projects") leave(".prj"); else if (S.v === "record") back();
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    const at = event.target.closest?.(".op,.ps .p");
+    if (!at) return;
+    event.preventDefault();
+    const all = [...root.querySelectorAll(".op,.ps .p")];
+    all[all.indexOf(at) + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+  }
+});
+
+// ---------- start ----------
+function wear(change) {
+  context = { ...context, ...change };
+  document.documentElement.dataset.t = context.theme === "light" ? "light" : "dark";
+  const ground = context.styles?.variables?.["--color-background-primary"];
+  if (ground) document.documentElement.style.setProperty("--ground", ground);
+}
+function fit() {
+  // The tight list of the design is for the width the Code tab gives.
+  const now = innerWidth > 520 && innerWidth <= 680;
+  if (now !== compact) { compact = now; draw(null, true); }
+}
+let begun = false;
+function begin(args = {}) {
+  if (begun) return;
+  begun = true;
+  wanted = args;
+  lang = ["ru", "en"].includes(wanted.language) ? wanted.language : (context.locale ?? navigator.language ?? "").startsWith("ru") ? "ru" : "en";
+  const q = typeof wanted.query === "string" ? wanted.query.trim() : "";
+  S.q = S.typed = q;
+  draw();
+  load({ q }, null, undefined, true);
+}
+addEventListener("message", (event) => {
+  const m = event.data;
+  if (event.source !== parent || !m || m.jsonrpc !== "2.0") return;
+  if (m.method === undefined) {
+    const call = waiting.get(m.id);
+    if (!call) return;
+    waiting.delete(m.id);
+    clearTimeout(call.timer);
+    if (m.error) call.reject(new Error(m.error.message)); else call.resolve(m.result);
+  } else if (m.method === "ui/notifications/tool-input") begin(m.params?.arguments);
+  else if (m.method === "ui/notifications/tool-result") begin();
+  else if (m.method === "ui/notifications/host-context-changed") wear(m.params ?? {});
+  else if (m.method === "ping" || m.method === "ui/resource-teardown") post({ id: m.id, result: {} });
+  else if (m.id !== undefined) post({ id: m.id, error: { code: -32601, message: "method not found" } });
+});
+addEventListener("resize", fit);
+ask("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "quipu-explorer", version: "1" },
+  appCapabilities: { availableDisplayModes: ["inline"] } }).then((answer) => {
+  canAsk = Boolean(answer.hostCapabilities?.updateModelContext);
+  wear(answer.hostContext ?? {});
+  compact = innerWidth > 520 && innerWidth <= 680;
+  post({ method: "ui/notifications/initialized", params: {} });
+  new ResizeObserver(() => post({ method: "ui/notifications/size-changed",
+    params: { width: document.documentElement.scrollWidth, height: Math.ceil(document.body.getBoundingClientRect().height) } })).observe(document.body);
+  // A host that says nothing of how the tool was called does not hold the page up.
+  setTimeout(begin, 1000);
+}, () => { S.again = () => location.reload(); set({ v: "offline" }); });
+}
+</script>
+</body>
+</html>
