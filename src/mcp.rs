@@ -674,8 +674,9 @@ impl Server {
             "tools/call" if self.draws.get() && params.str_at("name") == Some(explorer::DATA) => {
                 // A refusal is an answer too: a host may hand the page the bare
                 // text of a failed call, and the page could not say why.
-                let data = match self.explore(params.get("arguments").unwrap_or(&empty)) {
-                    Ok(data) => data,
+                let args = params.get("arguments").unwrap_or(&empty);
+                let data = match self.explore(args) {
+                    Ok(data) => explorer::part(data, args),
                     Err((closed, why)) => obj(vec![
                         ("closed", Value::Str(closed.to_string())),
                         ("failed", Value::Str(why)),
@@ -1204,6 +1205,43 @@ mod tests {
         assert!(!s.read_external.get(), "only the person has seen it");
         assert!(!page(&s, &format!(r#"{{"view":"pick","ids":["{id}"]}}"#)).1);
         assert!(s.read_external.get());
+        std::fs::remove_dir_all(&s.space_dir).unwrap();
+    }
+
+    #[test]
+    fn a_long_record_reaches_the_page_in_parts() {
+        let s = server();
+        ask(&s, "initialize", DRAWS);
+        let what = "Вопрос \"a\\b\" 🙂\n".repeat(4000);
+        let long = Version {
+            id: 0x77 << 96,
+            hlc: 9_000,
+            machine: 1,
+            kind: crate::record::EXCHANGE.into(),
+            project: "github.com/o/r".into(),
+            title: "A long talk".into(),
+            what: what.clone(),
+            ..Version::default()
+        };
+        log::append(&s.space_dir, 1, &[long]).unwrap();
+        let id = crate::record::id_hex(0x77 << 96);
+        let of = |n: usize| {
+            page(
+                &s,
+                &format!(r#"{{"view":"record","id":"{id}","part":{n}}}"#),
+            )
+            .0
+        };
+        let Some(Value::Num(parts)) = of(0).get("parts").cloned() else {
+            panic!("the answer is in parts")
+        };
+        assert!(parts > 1.0);
+        let whole: String = (0..parts as usize)
+            .map(|n| of(n).str_at("piece").unwrap().to_string())
+            .collect();
+        let whole = json::parse(&whole).unwrap();
+        assert_eq!(whole.get("record").unwrap().str_at("what"), Some(&*what));
+        assert_eq!(of(parts as usize).str_at("piece"), Some(""));
         std::fs::remove_dir_all(&s.space_dir).unwrap();
     }
 

@@ -161,8 +161,19 @@ function answered(result) {
   }
   return null;
 }
-/** Asks Quipu. What is refused has `closed` when the memory is closed here. */
+/** Asks Quipu. What is refused has `closed` when the memory is closed here. A long answer comes in parts. */
 async function quipu(view, args = {}) {
+  const first = await once(view, args);
+  if (!("piece" in first)) return first;
+  let whole = first.piece;
+  for (let part = 1; part < first.parts; part++) {
+    const next = await once(view, { ...args, part });
+    if (next.size !== first.size) throw new Error("the answer changed");
+    whole += next.piece;
+  }
+  return JSON.parse(whole);
+}
+async function once(view, args) {
   const data = answered(await ask("tools/call", { name: "mem_explorer_page", arguments: { view, ...args } }));
   if (!data) throw new Error("no data in the answer");
   if ("failed" in data) throw Object.assign(new Error("refused"), { refused: true, closed: data.closed });
